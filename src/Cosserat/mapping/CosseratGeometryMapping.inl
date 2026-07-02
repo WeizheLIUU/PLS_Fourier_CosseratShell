@@ -31,13 +31,15 @@ namespace Cosserat::mapping {
 								   "Curvilinear abscissa of the output frames along the rod")),
 		d_debug(initData(&d_debug, false, "debug", "Enable debug output")), m_strain_state(nullptr),
 		m_rigid_base(nullptr), m_frames(nullptr) {
-		msg_info("CosseratGeometryMappingng") << "CosseratGeometryMapping constructor called  !!!";
+		if (d_debug.getValue())
+			msg_info("CosseratGeometryMapping") << "CosseratGeometryMapping constructor called";
 	}
 
 	template<class TIn1, class TIn2, class TOut>
 	void CosseratGeometryMapping<TIn1, TIn2, TOut>::init() {//@appa: make the init func more generic
 		// Initialize pointers to nullptr
-		msg_info("CosseratGeometryMapping") << "Initializing CosseratGeometryMapping...";
+		if (d_debug.getValue())
+			msg_info("CosseratGeometryMapping") << "Initializing CosseratGeometryMapping...";
 
 		m_strain_state = nullptr;
 		m_rigid_base = nullptr;

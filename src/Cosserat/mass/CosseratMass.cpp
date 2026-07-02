@@ -17,7 +17,6 @@
 #include <sofa/linearalgebra/BaseMatrix.h>
 
 #include <Eigen/Dense>
-#include <unsupported/Eigen/MatrixFunctions>
 
 #include <algorithm>
 #include <array>
@@ -449,12 +448,23 @@ public:
 		return result;
 	}
 
+	bool velocityIsZero(const VecDeriv &v, const std::size_t expectedSize) const
+	{
+		for (std::size_t i = 0; i < v.size() && i < expectedSize; ++i)
+			for (int c = 0; c < 6; ++c)
+				if (v[i][c] != 0.0)
+					return false;
+		return true;
+	}
+
 	Eigen::VectorXd assembleConvectiveInertia(const VecCoord &x, const VecDeriv &v) const
 	{
 		Eigen::VectorXd c = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
 		if (useDiagonalStrainMass)
 			return c;
 		if (x.size() != nRods * nSections)
+			return c;
+		if (velocityIsZero(v, x.size()))
 			return c;
 
 		const auto q = toSections(x);
@@ -843,6 +853,8 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_useContextGravity(initData(&d_useContextGravity, true, "useContextGravity", "Use the node context gravity instead of the gravity data."))
 	, d_gravity(initData(&d_gravity, Vec3(0.0, 0.0, -9.81), "gravity", "Gravity vector used when useContextGravity is false."))
 	, d_useGravityTangent(initData(&d_useGravityTangent, true, "useGravityTangent", "Assemble the analytic gravity tangent."))
+	, d_cacheGravityTangentOnForce(initData(&d_cacheGravityTangentOnForce, false, "cacheGravityTangentOnForce",
+											"In addForce, also assemble and cache the exact gravity tangent for reuse by implicit solvers."))
 	, d_useConstantGravityForce(initData(&d_useConstantGravityForce, false, "useConstantGravityForce",
 										 "Project gravity once and reuse the same generalized force for faster linearized implicit scenes."))
 	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, false, "enableConvectiveInertia",
@@ -1040,7 +1052,10 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 		const Vec3d gravity = d_useContextGravity.getValue()
 								  ? sofaVec3ToEigen(this->getContext()->getGravity())
 								  : sofaVec3ToEigen(d_gravity.getValue());
-		const GravityAssembly &gravityAssembly = m_impl->assembleGravityCached(x, gravity, d_enableDiagnostics.getValue());
+		const bool precomputeTangent = d_cacheGravityTangentOnForce.getValue()
+									&& d_useGravityTangent.getValue();
+		const GravityAssembly &gravityAssembly = m_impl->assembleGravityCached(
+				x, gravity, d_enableDiagnostics.getValue() || precomputeTangent);
 		force += gravityAssembly.force;
 		if (d_enableDiagnostics.getValue()) {
 			writeVectorData(d_lastGravityForce, gravityAssembly.force);

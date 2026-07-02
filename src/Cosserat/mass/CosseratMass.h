@@ -101,6 +101,7 @@ protected:
 	sofa::Data<bool> d_useContextGravity;
 	sofa::Data<Vec3> d_gravity;
 	sofa::Data<bool> d_useGravityTangent;
+	sofa::Data<bool> d_cacheGravityTangentOnForce;
 	sofa::Data<bool> d_useConstantGravityForce;
 	sofa::Data<bool> d_enableConvectiveInertia;
 	sofa::Data<bool> d_includeZDot;

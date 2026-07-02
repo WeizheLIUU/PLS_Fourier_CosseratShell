@@ -65,10 +65,10 @@ namespace Cosserat::mapping {
 		// Register callback for updating frame transformations when geometry changes
 		this->addUpdateCallback("updateFrames", {&d_curv_abs_section, &d_curv_abs_frames, &d_debug},
 								[this](const sofa::core::DataTracker &t) {
-									msg_info() << "Strain2RigidCosseratMapping updateFrames callback called";
 									SOFA_UNUSED(t);
 									this->updateGeometryInfo();
-									std::cout << "====> Update Callback <====" << std::endl;
+									if (d_debug.getValue())
+										msg_info() << "Strain2RigidCosseratMapping updateFrames callback called";
 									const sofa::VecCoord_t<In1> &strain_state =
 											m_strain_state->read(sofa::core::vec_id::read_access::position)->getValue();
 

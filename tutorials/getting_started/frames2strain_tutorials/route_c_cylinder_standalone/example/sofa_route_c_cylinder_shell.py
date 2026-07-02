@@ -45,6 +45,7 @@ CONVECTIVE_INERTIA = True
 CONVECTIVE_ZDOT = True
 CONVECTIVE_AD = True
 TIME_INTEGRATOR = SHELL_TIME_INTEGRATOR.lower()
+IMPLICIT_MODE = TIME_INTEGRATOR not in ("explicit", "forward", "euler_explicit")
 IMPLICIT_PRESET = SHELL_IMPLICIT_PRESET.lower()
 ACTIVE_GRAVITY = GRAVITY_ENABLED
 LINEAR_SOLVER = "cg"
@@ -59,6 +60,8 @@ IMPLICIT_RAYLEIGH_STIFFNESS = 0.0 if IMPLICIT_PRESET == "fast" else 0.1
 GRAVITY_TANGENT = IMPLICIT_PRESET != "fast"
 CONSTANT_GRAVITY_FORCE = False
 LOAD_TANGENT = IMPLICIT_PRESET != "fast"
+CACHE_TANGENT_ON_FORCE = IMPLICIT_MODE  # exact cache: avoid duplicate nonlinear tangent assembly in implicit solves
+CACHE_GRAVITY_TANGENT_ON_FORCE = IMPLICIT_MODE and GRAVITY_TANGENT  # exact cache for gravity tangent reuse
 
 
 def _has_point_wrench():
@@ -367,6 +370,7 @@ def createScene(root):
         shearCorrection=5.0 / 6.0,
         drillingCorrection=4,
         useGeometricStiffness=True,
+        cacheTangentOnForce=CACHE_TANGENT_ON_FORCE,
         useLinearizedStiffness=LINEARIZED_SHELL,
     )
     shell_q.addObject(
@@ -394,6 +398,7 @@ def createScene(root):
         useContextGravity=False,
         gravity=GRAVITY,
         useGravityTangent=GRAVITY_TANGENT,
+        cacheGravityTangentOnForce=CACHE_GRAVITY_TANGENT_ON_FORCE,
         useConstantGravityForce=CONSTANT_GRAVITY_FORCE,
         enableConvectiveInertia=CONVECTIVE_INERTIA and not DIAGONAL_STRAIN_MASS,
         includeZDot=CONVECTIVE_ZDOT,
@@ -422,6 +427,7 @@ def createScene(root):
             scale=LOAD_SCALE,
             wrenchIsTotal=True,
             useFollowerTangent=LOAD_TANGENT,
+            cacheTangentOnForce=CACHE_TANGENT_ON_FORCE and LOAD_TANGENT,
         )
 
     shell = solver.addChild("shell_surface")

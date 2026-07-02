@@ -17,7 +17,6 @@
 #include <sofa/linearalgebra/BaseMatrix.h>
 
 #include <Eigen/Dense>
-#include <unsupported/Eigen/MatrixFunctions>
 
 #include <algorithm>
 #include <array>
@@ -38,6 +37,7 @@ using Mat6d = Eigen::Matrix<double, 6, 6>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
 using Transform = Cosserat::shell::Transform;
+using Cosserat::shell::adjointExpSE3;
 using Cosserat::shell::coordToVec6;
 using Cosserat::shell::hat3;
 using Cosserat::shell::multiply;
@@ -386,6 +386,11 @@ private:
 		std::vector<Tensor6> ZStarts;
 	};
 
+	struct ExactSectionStep {
+		Mat6d P = Mat6d::Identity();
+		Mat6d Jloc = Mat6d::Identity();
+	};
+
 	std::pair<unsigned int, double> findSection(const double x) const
 	{
 		if (x >= xNodes.back())
@@ -587,8 +592,10 @@ private:
 	zetaTraceExactLocal(const std::vector<std::vector<Vec6d>> &q,
 						const unsigned int rod,
 						const std::vector<int> &activePos,
-						const Eigen::Index m) const
+						const Eigen::Index m,
+						const std::vector<ExactSectionStep> &exactSteps) const
 	{
+		SOFA_UNUSED(q);
 		MatX6d zetaStart = MatX6d::Zero(m, 6);
 		std::vector<MatX6d> starts;
 		std::vector<MatX6d> ends;
@@ -597,17 +604,27 @@ private:
 
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
-			const Mat6d A = adSE3(q[rod][sec]);
 			const auto secLocal = sectionLocalIndices(rod, sec, activePos);
 			const MatX6d dxi = localDxiRows(secLocal, m);
-			const Mat6d P = (-Lk * A).exp();
-			const Mat6d Jloc = Lk * rightJacobianSE3(Lk * q[rod][sec]);
+			const Mat6d &P = exactSteps[sec].P;
+			const Mat6d &Jloc = exactSteps[sec].Jloc;
 			MatX6d zetaEnd = zetaStart * P.transpose() + dxi * Jloc.transpose();
 			ends.push_back(zetaEnd);
 			zetaStart = zetaEnd;
 		}
 		return {starts, ends};
+	}
+
+	std::vector<ExactSectionStep> buildExactStepCache(const std::vector<std::vector<Vec6d>> &q,
+													  const unsigned int rod) const
+	{
+		std::vector<ExactSectionStep> cache(nSections);
+		for (unsigned int sec = 0; sec < nSections; ++sec) {
+			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			cache[sec].P = adjointExpSE3(q[rod][sec], -Lk);
+			cache[sec].Jloc = Lk * rightJacobianSE3(Lk * q[rod][sec]);
+		}
+		return cache;
 	}
 
 	ZetaFirst zetaExactLocalAtX(const std::vector<std::vector<Vec6d>> &q,
@@ -618,10 +635,9 @@ private:
 								const std::vector<MatX6d> &traceStarts) const
 	{
 		const auto [sec, s] = findSection(x);
-		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(rod, sec, activePos);
 		const MatX6d dxi = localDxiRows(secLocal, m);
-		const Mat6d P = (-s * A).exp();
+		const Mat6d P = adjointExpSE3(q[rod][sec], -s);
 		const Mat6d Jloc = s * rightJacobianSE3(s * q[rod][sec]);
 
 		ZetaFirst out;
@@ -719,7 +735,8 @@ private:
 		if (needTangent) {
 			const SecondTrace trace = zetaTraceTaylor1SecondLocal(q, load.rod, activePos, m);
 			const ZetaSecond data = zetaTaylor1SecondLocalAtX(q, load.rod, xLoad, activePos, m, trace);
-			const auto exactTrace = zetaTraceExactLocal(q, load.rod, activePos, m);
+			const auto exactSteps = buildExactStepCache(q, load.rod);
+			const auto exactTrace = zetaTraceExactLocal(q, load.rod, activePos, m, exactSteps);
 			const ZetaFirst poseData = zetaExactLocalAtX(q, load.rod, xLoad, activePos, m, exactTrace.first);
 			const WrenchDerivative wd = endpointBodyWrenchAndDerivativeRows(q, starts, load, poseData.zeta);
 
@@ -770,6 +787,8 @@ ShellPointWrenchForceField<DataTypes>::ShellPointWrenchForceField()
 							   "Divide force and moment across selected rods."))
 	, d_useFollowerTangent(initData(&d_useFollowerTangent, true, "useFollowerTangent",
 									"Assemble the analytic follower-load tangent in addDForce."))
+	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, false, "cacheTangentOnForce",
+									 "In addForce, also assemble and cache the exact follower tangent for reuse by implicit solvers."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",
 									"Store the last assembled endpoint force/tangent for Python validation."))
 	, d_lastDofCount(initData(&d_lastDofCount, 0u, "lastDofCount",
@@ -855,8 +874,9 @@ void ShellPointWrenchForceField<DataTypes>::addForce(const sofa::core::Mechanica
 		return;
 	}
 
+	const bool precomputeTangent = d_cacheTangentOnForce.getValue() && m_impl->useFollowerTangent;
 	const Eigen::VectorXd fext = m_impl->mode == LoadMode::Follower
-									 ? m_impl->assembleCached(x, false).force
+									 ? m_impl->assembleCached(x, precomputeTangent).force
 									 : m_impl->deadForce;
 	const double scale = static_cast<double>(d_scale.getValue());
 	if (d_enableDiagnostics.getValue()) {

@@ -18,6 +18,7 @@ namespace Cosserat::shell {
 using Vec3d = Eigen::Vector3d;
 using Vec6d = Eigen::Matrix<double, 6, 1>;
 using Mat3d = Eigen::Matrix3d;
+using Mat6d = Eigen::Matrix<double, 6, 6>;
 
 struct Transform {
 	Mat3d R = Mat3d::Identity();
@@ -134,6 +135,21 @@ inline Transform se3Exp(const Vec6d &xi, const double x)
 	out.R = R;
 	out.r = V * (x * v);
 	return out;
+}
+
+inline Mat6d adjointSE3(const Transform &g)
+{
+	Mat6d out = Mat6d::Zero();
+	out.template block<3, 3>(0, 0) = g.R;
+	out.template block<3, 3>(3, 0) = hat3(g.r) * g.R;
+	out.template block<3, 3>(3, 3) = g.R;
+	return out;
+}
+
+inline Mat6d adjointExpSE3(const Vec6d &xi, const double x)
+{
+	// exp(x * ad_xi) = Ad_{Exp(x * xi)} for the angular-first [omega, v] convention.
+	return adjointSE3(se3Exp(xi, x));
 }
 
 template<class Coord>

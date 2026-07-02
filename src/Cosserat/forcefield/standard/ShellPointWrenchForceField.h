@@ -83,6 +83,7 @@ protected:
 	sofa::Data<Real> d_scale;
 	sofa::Data<bool> d_wrenchIsTotal;
 	sofa::Data<bool> d_useFollowerTangent;
+	sofa::Data<bool> d_cacheTangentOnForce;
 	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<sofa::type::vector<Real>> d_lastExternalForce;

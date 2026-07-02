@@ -18,7 +18,6 @@
 #include <sofa/linearalgebra/BaseMatrix.h>
 
 #include <Eigen/Dense>
-#include <unsupported/Eigen/MatrixFunctions>
 
 #include <array>
 #include <cmath>
@@ -41,6 +40,7 @@ using Mat12x = Eigen::Matrix<double, 12, Eigen::Dynamic>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
 using Transform = Cosserat::shell::Transform;
+using Cosserat::shell::adjointExpSE3;
 using Cosserat::shell::coordToVec6;
 using Cosserat::shell::hat3;
 using Cosserat::shell::multiply;
@@ -510,6 +510,13 @@ public:
 
 	using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
 
+	struct ExactSectionStep {
+		Mat6d P = Mat6d::Identity();
+		Mat6d Jloc = Mat6d::Identity();
+	};
+
+	using ExactStepCache = std::vector<std::vector<ExactSectionStep>>;
+
 	struct StripAssemblyContext {
 		std::vector<int> active;
 		std::vector<int> activePos;
@@ -531,10 +538,11 @@ public:
 
 		const auto q = toSections(x);
 		const auto starts = rodStartPoses(q);
+		const ExactStepCache exactSteps = needTangent ? buildExactStepCache(q) : ExactStepCache{};
 		std::vector<StripAssemblyContext> stripContexts;
 		stripContexts.reserve(stripCount());
 		for (unsigned int strip = 0; strip < stripCount(); ++strip)
-			stripContexts.push_back(buildStripContext(q, strip, needTangent));
+			stripContexts.push_back(buildStripContext(q, strip, needTangent, exactSteps));
 
 		for (std::size_t gpIndex = 0; gpIndex < gaussPoints.size(); ++gpIndex) {
 			const auto &gp = gaussPoints[gpIndex];
@@ -721,12 +729,27 @@ private:
 		return out;
 	}
 
+	ExactStepCache buildExactStepCache(const std::vector<std::vector<Vec6d>> &q) const
+	{
+		ExactStepCache cache(nRods, std::vector<ExactSectionStep>(nSections));
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				cache[rod][sec].P = adjointExpSE3(q[rod][sec], -Lk);
+				cache[rod][sec].Jloc = Lk * rightJacobianSE3(Lk * q[rod][sec]);
+			}
+		}
+		return cache;
+	}
+
 	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
 	zetaTraceExactLocal(const std::vector<std::vector<Vec6d>> &q,
 						const unsigned int rod,
 						const std::vector<int> &active,
-						const std::vector<int> &activePos) const
+						const std::vector<int> &activePos,
+						const ExactStepCache &exactSteps) const
 	{
+		SOFA_UNUSED(q);
 		const Eigen::Index m = static_cast<Eigen::Index>(active.size());
 		MatX6d zetaStart = MatX6d::Zero(m, 6);
 		std::vector<MatX6d> starts;
@@ -736,12 +759,10 @@ private:
 
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
-			const Mat6d A = adSE3(q[rod][sec]);
 			const auto secLocal = sectionLocalIndices(rod, sec, activePos);
 			const MatX6d dxi = localDxiRows(secLocal, m);
-			const Mat6d P = (-Lk * A).exp();
-			const Mat6d Jloc = Lk * rightJacobianSE3(Lk * q[rod][sec]);
+			const Mat6d &P = exactSteps[rod][sec].P;
+			const Mat6d &Jloc = exactSteps[rod][sec].Jloc;
 			MatX6d zetaEnd = zetaStart * P.transpose() + dxi * Jloc.transpose();
 			ends.push_back(zetaEnd);
 			zetaStart = zetaEnd;
@@ -761,7 +782,7 @@ private:
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(rod, sec, activePos);
 		const MatX6d dxi = localDxiRows(secLocal, m);
-		const Mat6d P = (-s * A).exp();
+		const Mat6d P = adjointExpSE3(q[rod][sec], -s);
 		const Mat6d Jloc = s * rightJacobianSE3(s * q[rod][sec]);
 
 		ZetaFirst out;
@@ -856,7 +877,8 @@ private:
 
 	StripAssemblyContext buildStripContext(const std::vector<std::vector<Vec6d>> &q,
 										   const unsigned int strip,
-										   const bool needTangent) const
+										   const bool needTangent,
+										   const ExactStepCache &exactSteps) const
 	{
 		const auto [left, right] = stripPair(strip);
 		StripAssemblyContext context;
@@ -864,8 +886,8 @@ private:
 		context.activePos = activePositions(context.active);
 		context.m = static_cast<Eigen::Index>(context.active.size());
 		if (needTangent) {
-			context.exactLeft = zetaTraceExactLocal(q, left, context.active, context.activePos);
-			context.exactRight = zetaTraceExactLocal(q, right, context.active, context.activePos);
+			context.exactLeft = zetaTraceExactLocal(q, left, context.active, context.activePos, exactSteps);
+			context.exactRight = zetaTraceExactLocal(q, right, context.active, context.activePos, exactSteps);
 			context.secondLeft = zetaTraceTaylor1SecondLocal(q, left, context.activePos, context.m);
 			context.secondRight = zetaTraceTaylor1SecondLocal(q, right, context.activePos, context.m);
 		} else {
@@ -1130,6 +1152,8 @@ ShellHookeLawForceField<DataTypes>::ShellHookeLawForceField()
 	, d_drillingCorrection(initData(&d_drillingCorrection, Real(0.70), "drillingCorrection", "Drilling correction alpha_t."))
 	, d_useGeometricStiffness(initData(&d_useGeometricStiffness, true, "useGeometricStiffness",
 									   "Assemble the Python Kgeo terms in addDForce."))
+	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, false, "cacheTangentOnForce",
+									 "In addForce, also assemble and cache the exact tangent for reuse by implicit solvers."))
 	, d_useLinearizedStiffness(initData(&d_useLinearizedStiffness, false, "useLinearizedStiffness",
 										"Use the first-order shell stiffness linearized at the reference q."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",
@@ -1205,7 +1229,9 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 		return;
 	}
 
-	const AssemblyResult &assembled = m_impl->assembleCached(x, false, false);
+	const bool precomputeTangent = d_cacheTangentOnForce.getValue();
+	const AssemblyResult &assembled = m_impl->assembleCached(
+			x, precomputeTangent, precomputeTangent && d_useGeometricStiffness.getValue());
 	if (d_enableDiagnostics.getValue()) {
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));

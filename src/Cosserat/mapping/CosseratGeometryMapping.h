@@ -73,8 +73,6 @@ namespace Cosserat::mapping {
 		// Accesseurs de base
 		double getLength() const { return sec_length_; }
 		void setLength(double length) {
-			// Verify the length of the beam !!!
-			std::cout << "Setting section length to: " << length << std::endl;
 			if (length <= 0)
 				throw std::invalid_argument("_Length must be positive_");
 			sec_length_ = length;
@@ -808,6 +806,8 @@ namespace Cosserat::mapping {
 		// This method is used to log the completion of the geometry update process.
 		void logCompletionInfo() const {
 			if constexpr (ENABLE_GEOMETRY_LOGGING) { // Constante de compilation
+				if (!d_debug.getValue())
+					return;
 				std::cout << "HookeSeratBaseMapping updateGeometryInfo completed: m_indices_vectors: "
 						  << m_indices_vectors.size() << std::endl;
 				std::cout << " elements m_frames_length_vectors: " << m_frames_length_vectors.size() << " elements"

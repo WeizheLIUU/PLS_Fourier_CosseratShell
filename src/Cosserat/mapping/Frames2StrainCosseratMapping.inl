@@ -72,10 +72,10 @@ namespace Cosserat::mapping {
     {
         this->addUpdateCallback("updateFrames", {&d_curv_abs_section, &d_curv_abs_frames, &d_debug},
 								[this](const sofa::core::DataTracker &t) {
-									msg_info() << "Frames2StrainCosseratMapping updateFrames callback called";
 									SOFA_UNUSED(t);
 									this->updateGeometryInfo();
-									std::cout << "====> Update Callback <====" << std::endl;
+									if (d_debug.getValue())
+										msg_info() << "Frames2StrainCosseratMapping updateFrames callback called";
 									return sofa::core::objectmodel::ComponentState::Valid;
 								},
 								{});

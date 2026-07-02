@@ -79,6 +79,7 @@ protected:
 	sofa::Data<Real> d_shearCorrection;
 	sofa::Data<Real> d_drillingCorrection;
 	sofa::Data<bool> d_useGeometricStiffness;
+	sofa::Data<bool> d_cacheTangentOnForce;
 	sofa::Data<bool> d_useLinearizedStiffness;
 	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
