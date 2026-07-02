@@ -106,6 +106,9 @@ protected:
 	sofa::Data<bool> d_enableConvectiveInertia;
 	sofa::Data<bool> d_includeZDot;
 	sofa::Data<bool> d_includeAd;
+	sofa::Data<bool> d_parallelAssembly;
+	sofa::Data<unsigned int> d_parallelAssemblyThreads;
+	sofa::Data<unsigned int> d_parallelAssemblyMinGaussPoints;
 	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<sofa::type::vector<Real>> d_lastMassMatrix;

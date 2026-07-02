@@ -4,7 +4,7 @@ import math
 
 
 N_RODS = 6
-N_SECTIONS = 4
+N_SECTIONS = 8
 RADIUS = 0.05
 SHELL_GEOMETRY = "cylinder"  # options: "cylinder", "plate", "custom"
 SHELL_CLOSED = True          # options: True closed loop, False open strip chain for plate/custom
@@ -31,8 +31,8 @@ DYN_LUMPED_MASS = True
 DYN_MASS_FLOOR = 1.0e-8
 
 SHELL_TIME_INTEGRATOR = "implicit"  # options: "implicit" stable default, "explicit" fastest but needs small dt
-SHELL_STIFFNESS_MODEL = "nonlinear" # options: "nonlinear" full shell energy, "linear" faster first-order shell
-SHELL_MASS_MODEL = "zeta"           # options: "zeta" full zeta mass/inertia, "diagonal" faster approximate mass
+SHELL_STIFFNESS_MODEL = "linear" # options: "nonlinear" full shell energy, "linear" faster first-order shell
+SHELL_MASS_MODEL = "diagonal"           # options: "zeta" full zeta mass/inertia, "diagonal" faster approximate mass
 SHELL_IMPLICIT_PRESET = "strict"    # options: "strict" stable solve, "fast" looser interactive implicit
 
 MASS_MODEL = SHELL_MASS_MODEL.lower()
@@ -52,16 +52,19 @@ LINEAR_SOLVER = "cg"
 CG_ITERATIONS = 25 if IMPLICIT_PRESET == "fast" else 100
 CG_TOLERANCE = 1.0e-5 if IMPLICIT_PRESET == "fast" else 1.0e-9
 CG_THRESHOLD = 1.0e-12 if IMPLICIT_PRESET == "fast" else 1.0e-9
-CG_WARM_START = IMPLICIT_PRESET == "fast"
+CG_WARM_START = False
 CG_TEMPLATE = "CompressedRowSparseMatrixd"  # options: "CompressedRowSparseMatrixd" assembled, "" default graph solver
 IMPLICIT_FIRST_ORDER = False
 IMPLICIT_RAYLEIGH_MASS = 0.0 if IMPLICIT_PRESET == "fast" else 0.1
 IMPLICIT_RAYLEIGH_STIFFNESS = 0.0 if IMPLICIT_PRESET == "fast" else 0.1
 GRAVITY_TANGENT = IMPLICIT_PRESET != "fast"
-CONSTANT_GRAVITY_FORCE = False
+CONSTANT_GRAVITY_FORCE = True
 LOAD_TANGENT = IMPLICIT_PRESET != "fast"
 CACHE_TANGENT_ON_FORCE = IMPLICIT_MODE  # exact cache: avoid duplicate nonlinear tangent assembly in implicit solves
 CACHE_GRAVITY_TANGENT_ON_FORCE = IMPLICIT_MODE and GRAVITY_TANGENT  # exact cache for gravity tangent reuse
+PARALLEL_EXACT_ASSEMBLY = IMPLICIT_MODE and not LINEARIZED_SHELL  # exact Gauss-point assembly; formulas unchanged
+PARALLEL_ASSEMBLY_THREADS = 16  # options: 0 auto capped at 8, or set 2/4/8/16 manually
+PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64  # avoid thread overhead on tiny shells
 
 
 def _has_point_wrench():
@@ -302,6 +305,8 @@ def createScene(root):
     # root.addObject("DefaultAnimationLoop")
         # --- Global settings ---
     root.addObject('BackgroundSetting', color='0.3 0.3 0.3 0')
+    # root.addObject('Camera',fixedLookAt=1)
+
     root.addObject('FreeMotionAnimationLoop')
     root.addObject('NNCGConstraintSolver', tolerance=1e-6, maxIterations=500)
 
@@ -311,8 +316,8 @@ def createScene(root):
     root.addObject('ParallelBVHNarrowPhase')
     root.addObject('NewProximityIntersection', alarmDistance=3, contactDistance=2)
     root.addObject('RuleBasedContactManager',
-                   responseParams='mu=0.0 stiffness=1000',
-                   response='FrictionContactConstraint', rules='default')
+                    responseParams='mu=0.0 stiffness=1000',
+                    response='FrictionContactConstraint', rules='default')
 
 
     root.addObject(
@@ -371,6 +376,9 @@ def createScene(root):
         drillingCorrection=4,
         useGeometricStiffness=True,
         cacheTangentOnForce=CACHE_TANGENT_ON_FORCE,
+        parallelAssembly=PARALLEL_EXACT_ASSEMBLY,
+        parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
+        parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
         useLinearizedStiffness=LINEARIZED_SHELL,
     )
     shell_q.addObject(
@@ -403,6 +411,9 @@ def createScene(root):
         enableConvectiveInertia=CONVECTIVE_INERTIA and not DIAGONAL_STRAIN_MASS,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,
+        parallelAssembly=PARALLEL_EXACT_ASSEMBLY,
+        parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
+        parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
     )
     if _has_point_wrench():
         shell_q.addObject(

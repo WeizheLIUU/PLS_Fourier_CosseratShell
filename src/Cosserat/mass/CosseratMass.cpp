@@ -21,7 +21,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <future>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace sofa::component::mass {
@@ -160,6 +162,23 @@ public:
 	using VecCoord = typename CosseratMass<DataTypes>::VecCoord;
 	using VecDeriv = typename CosseratMass<DataTypes>::VecDeriv;
 
+	struct SecondTrace {
+		std::vector<MatX6d> zetaStarts;
+		std::vector<Tensor6> ZStarts;
+	};
+
+	using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
+
+	struct StripAssemblyContext {
+		std::vector<int> active;
+		std::vector<int> activePos;
+		Eigen::Index m = 0;
+		FirstTrace firstLeft;
+		FirstTrace firstRight;
+		SecondTrace secondLeft;
+		SecondTrace secondRight;
+	};
+
 	unsigned int nRods = 0;
 	unsigned int nSections = 0;
 	bool closed = true;
@@ -183,6 +202,9 @@ public:
 	bool enableConvectiveInertia = false;
 	bool includeZDot = true;
 	bool includeAd = true;
+	bool parallelAssembly = false;
+	unsigned int parallelAssemblyThreads = 0;
+	unsigned int parallelAssemblyMinGaussPoints = 64;
 	std::vector<double> xNodes;
 	std::vector<Transform> rodBases;
 	std::vector<GaussPoint> gaussPoints;
@@ -195,6 +217,12 @@ public:
 	VecCoord gravityCacheX;
 	Vec3d gravityCacheGravity = Vec3d::Zero();
 	GravityAssembly gravityCache;
+	bool firstStripCacheValid = false;
+	VecCoord firstStripCacheX;
+	std::vector<StripAssemblyContext> firstStripCache;
+	bool secondStripCacheValid = false;
+	VecCoord secondStripCacheX;
+	std::vector<StripAssemblyContext> secondStripCache;
 
 	std::size_t qSize() const { return static_cast<std::size_t>(nRods) * nSections * 6; }
 	unsigned int stripCount() const { return closed ? nRods : (nRods > 0 ? nRods - 1 : 0); }
@@ -225,6 +253,9 @@ public:
 		enableConvectiveInertia = owner.d_enableConvectiveInertia.getValue();
 		includeZDot = owner.d_includeZDot.getValue();
 		includeAd = owner.d_includeAd.getValue();
+		parallelAssembly = owner.d_parallelAssembly.getValue();
+		parallelAssemblyThreads = owner.d_parallelAssemblyThreads.getValue();
+		parallelAssemblyMinGaussPoints = owner.d_parallelAssemblyMinGaussPoints.getValue();
 
 		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
 		for (unsigned int i = 0; i <= nSections; ++i)
@@ -251,6 +282,12 @@ public:
 		gravityCacheX.clear();
 		gravityCacheGravity.setZero();
 		gravityCache = GravityAssembly();
+		firstStripCacheValid = false;
+		firstStripCacheX.clear();
+		firstStripCache.clear();
+		secondStripCacheValid = false;
+		secondStripCacheX.clear();
+		secondStripCache.clear();
 	}
 
 	bool sameCoords(const VecCoord &a, const VecCoord &b) const
@@ -326,7 +363,236 @@ public:
 		return gravityCache;
 	}
 
-	MatXd assembleMass(const VecCoord &x) const
+	std::vector<StripAssemblyContext>
+	buildStripContexts(const std::vector<std::vector<Vec6d>> &q, const bool needSecond) const
+	{
+		std::vector<StripAssemblyContext> contexts;
+		contexts.reserve(stripCount());
+		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
+			const auto [left, right] = stripPair(strip);
+			StripAssemblyContext context;
+			context.active = activeDofs(left, right);
+			context.m = static_cast<Eigen::Index>(context.active.size());
+			context.activePos = activePositions(context.active);
+			if (needSecond) {
+				context.secondLeft = zetaTraceTaylor1SecondLocal(q, left, context.activePos, context.m);
+				context.secondRight = zetaTraceTaylor1SecondLocal(q, right, context.activePos, context.m);
+			} else {
+				context.firstLeft = zetaTraceTaylor1Local(q, left, context.activePos, context.m);
+				context.firstRight = zetaTraceTaylor1Local(q, right, context.activePos, context.m);
+			}
+			contexts.push_back(std::move(context));
+		}
+		return contexts;
+	}
+
+	const std::vector<StripAssemblyContext> &
+	stripContextsCached(const VecCoord &x,
+						 const std::vector<std::vector<Vec6d>> &q,
+						 const bool needSecond)
+	{
+		if (needSecond) {
+			if (!secondStripCacheValid || !sameCoords(secondStripCacheX, x)) {
+				secondStripCache = buildStripContexts(q, true);
+				secondStripCacheX = x;
+				secondStripCacheValid = true;
+			}
+			return secondStripCache;
+		}
+
+		if (!firstStripCacheValid || !sameCoords(firstStripCacheX, x)) {
+			firstStripCache = buildStripContexts(q, false);
+			firstStripCacheX = x;
+			firstStripCacheValid = true;
+		}
+		return firstStripCache;
+	}
+
+	bool shouldUseParallelAssembly() const
+	{
+		return parallelAssembly
+			&& gaussPoints.size() >= static_cast<std::size_t>(parallelAssemblyMinGaussPoints)
+			&& assemblyThreadCount() > 1;
+	}
+
+	unsigned int assemblyThreadCount() const
+	{
+		const unsigned int hardware = std::max(1u, std::thread::hardware_concurrency());
+		const unsigned int autoThreads = std::min(8u, hardware);
+		const unsigned int requested = parallelAssemblyThreads == 0
+										   ? autoThreads
+										   : parallelAssemblyThreads;
+		return std::max(1u, std::min<unsigned int>(requested, static_cast<unsigned int>(gaussPoints.size())));
+	}
+
+	GravityAssembly makeEmptyGravityAssembly(const bool needTangent) const
+	{
+		GravityAssembly result;
+		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
+		result.force = Eigen::VectorXd::Zero(n);
+		if (needTangent)
+			result.tangent = MatXd::Zero(n, n);
+		return result;
+	}
+
+	void addGravityRange(GravityAssembly &result,
+						 const std::vector<std::vector<Vec6d>> &q,
+						 const std::vector<std::vector<Transform>> &starts,
+						 const std::vector<StripAssemblyContext> &stripContexts,
+						 const Vec3d &gravity,
+						 const bool needTangent,
+						 const double massArea,
+						 const std::size_t begin,
+						 const std::size_t end) const
+	{
+		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
+			const auto &gp = gaussPoints[gpIndex];
+			const auto [left, right] = stripPair(gp.strip);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			const Transform shell = shellPose(q, starts, gp);
+			const Vec3d forceBody = massArea * (shell.R.transpose() * gravity);
+			Vec6d wrenchBody = Vec6d::Zero();
+			wrenchBody.template segment<3>(3) = forceBody;
+
+			if (needTangent) {
+				const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, context.activePos, context.m, context.secondLeft);
+				const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, context.activePos, context.m, context.secondRight);
+				const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+				Tensor6 Z = tensorAffine(z0.Z, z1.Z, gp.lambda);
+				const Eigen::VectorXd fLocal = gp.weight * (zeta * wrenchBody);
+				for (Eigen::Index i = 0; i < fLocal.size(); ++i)
+					result.force[context.active[static_cast<std::size_t>(i)]] += fLocal[i];
+
+				MatX6d dWRows = MatX6d::Zero(context.m, 6);
+				for (Eigen::Index j = 0; j < context.m; ++j) {
+					const Vec6d poseZeta = zeta.row(j).transpose();
+					const Vec3d omega = poseZeta.template segment<3>(0);
+					dWRows.row(j).template segment<3>(3) = omega.transpose() * hat3(forceBody).transpose();
+				}
+				MatXd Klocal = MatXd::Zero(context.m, context.m);
+				for (int c = 0; c < 6; ++c)
+					Klocal.noalias() += wrenchBody[c] * Z.a[static_cast<std::size_t>(c)];
+				Klocal.noalias() += zeta * dWRows.transpose();
+				Klocal *= gp.weight;
+				for (Eigen::Index i = 0; i < Klocal.rows(); ++i)
+					for (Eigen::Index j = 0; j < Klocal.cols(); ++j)
+						result.tangent(context.active[static_cast<std::size_t>(i)], context.active[static_cast<std::size_t>(j)]) += Klocal(i, j);
+			} else {
+				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
+				const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+				const Eigen::VectorXd fLocal = gp.weight * (zeta * wrenchBody);
+				for (Eigen::Index i = 0; i < fLocal.size(); ++i)
+					result.force[context.active[static_cast<std::size_t>(i)]] += fLocal[i];
+			}
+		}
+	}
+
+	GravityAssembly assembleGravityParallel(const std::vector<std::vector<Vec6d>> &q,
+											const std::vector<std::vector<Transform>> &starts,
+											const std::vector<StripAssemblyContext> &stripContexts,
+											const Vec3d &gravity,
+											const bool needTangent,
+											const double massArea) const
+	{
+		const unsigned int threadCount = assemblyThreadCount();
+		const std::size_t n = gaussPoints.size();
+		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
+		std::vector<std::future<GravityAssembly>> futures;
+		futures.reserve(threadCount);
+
+		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
+			const std::size_t end = std::min(n, begin + chunkSize);
+			futures.emplace_back(std::async(std::launch::async,
+											[this, &q, &starts, &stripContexts, &gravity, needTangent, massArea, begin, end]() {
+												GravityAssembly local = makeEmptyGravityAssembly(needTangent);
+												addGravityRange(local, q, starts, stripContexts, gravity, needTangent, massArea, begin, end);
+												return local;
+											}));
+		}
+
+		GravityAssembly result = makeEmptyGravityAssembly(needTangent);
+		for (auto &future : futures) {
+			GravityAssembly local = future.get();
+			result.force.noalias() += local.force;
+			if (needTangent)
+				result.tangent.noalias() += local.tangent;
+		}
+		return result;
+	}
+
+	void addConvectiveRange(Eigen::VectorXd &result,
+							const std::vector<std::vector<Vec6d>> &q,
+							const Eigen::VectorXd &qdot,
+							const std::vector<StripAssemblyContext> &stripContexts,
+							const Mat6d &M6,
+							const std::size_t begin,
+							const std::size_t end) const
+	{
+		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
+			const auto &gp = gaussPoints[gpIndex];
+			const auto [left, right] = stripPair(gp.strip);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			const Eigen::VectorXd qdotActive = gather(qdot, context.active);
+
+			MatX6d zeta;
+			Tensor6 Z(context.m);
+			if (includeZDot) {
+				const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, context.activePos, context.m, context.secondLeft);
+				const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, context.activePos, context.m, context.secondRight);
+				zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+				Z = tensorAffine(z0.Z, z1.Z, gp.lambda);
+			} else {
+				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
+				zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+			}
+
+			const Vec6d eta = zeta.transpose() * qdotActive;
+			Eigen::VectorXd local = Eigen::VectorXd::Zero(context.m);
+			if (includeZDot) {
+				Vec6d aZ = Vec6d::Zero();
+				for (int comp = 0; comp < 6; ++comp)
+					aZ[comp] = qdotActive.dot(Z.a[static_cast<std::size_t>(comp)] * qdotActive);
+				local.noalias() += zeta * (M6 * aZ);
+			}
+			if (includeAd)
+				local.noalias() -= zeta * (adSE3(eta).transpose() * (M6 * eta));
+
+			local *= gp.weight;
+			for (Eigen::Index i = 0; i < local.size(); ++i)
+				result[context.active[static_cast<std::size_t>(i)]] += local[i];
+		}
+	}
+
+	Eigen::VectorXd assembleConvectiveParallel(const std::vector<std::vector<Vec6d>> &q,
+											   const Eigen::VectorXd &qdot,
+											   const std::vector<StripAssemblyContext> &stripContexts,
+											   const Mat6d &M6) const
+	{
+		const unsigned int threadCount = assemblyThreadCount();
+		const std::size_t n = gaussPoints.size();
+		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
+		std::vector<std::future<Eigen::VectorXd>> futures;
+		futures.reserve(threadCount);
+
+		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
+			const std::size_t end = std::min(n, begin + chunkSize);
+			futures.emplace_back(std::async(std::launch::async,
+											[this, &q, &qdot, &stripContexts, &M6, begin, end]() {
+												Eigen::VectorXd local = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+												addConvectiveRange(local, q, qdot, stripContexts, M6, begin, end);
+												return local;
+											}));
+		}
+
+		Eigen::VectorXd result = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+		for (auto &future : futures)
+			result.noalias() += future.get();
+		return result;
+	}
+
+	MatXd assembleMass(const VecCoord &x)
 	{
 		if (useDiagonalStrainMass)
 			return diagonalStrainMassMatrix();
@@ -336,20 +602,18 @@ public:
 			return M;
 
 		const auto q = toSections(x);
+		const auto &stripContexts = stripContextsCached(x, q, false);
+		const Mat6d M6 = areaInertiaMatrix();
 		for (const auto &gp : gaussPoints) {
 			const auto [left, right] = stripPair(gp.strip);
-			const std::vector<int> active = activeDofs(left, right);
-			const Eigen::Index m = static_cast<Eigen::Index>(active.size());
-			const std::vector<int> activePos = activePositions(active);
-			const auto trace0 = zetaTraceTaylor1Local(q, left, activePos, m);
-			const auto trace1 = zetaTraceTaylor1Local(q, right, activePos, m);
-			const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, activePos, m, trace0.first);
-			const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, activePos, m, trace1.first);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+			const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
 			const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
-			const MatXd Mloc = gp.weight * (zeta * areaInertiaMatrix() * zeta.transpose());
+			const MatXd Mloc = gp.weight * (zeta * M6 * zeta.transpose());
 			for (Eigen::Index i = 0; i < Mloc.rows(); ++i)
 				for (Eigen::Index j = 0; j < Mloc.cols(); ++j)
-					M(active[static_cast<std::size_t>(i)], active[static_cast<std::size_t>(j)]) += Mloc(i, j);
+					M(context.active[static_cast<std::size_t>(i)], context.active[static_cast<std::size_t>(j)]) += Mloc(i, j);
 		}
 
 		M = 0.5 * (M + M.transpose());
@@ -387,7 +651,7 @@ public:
 		return M;
 	}
 
-	GravityAssembly assembleGravity(const VecCoord &x, const Vec3d &gravity, const bool needTangent) const
+	GravityAssembly assembleGravity(const VecCoord &x, const Vec3d &gravity, const bool needTangent)
 	{
 		GravityAssembly result;
 		result.force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
@@ -398,51 +662,49 @@ public:
 
 		const auto q = toSections(x);
 		const auto starts = rodStartPoses(q);
+		const auto &stripContexts = stripContextsCached(x, q, needTangent);
 		const double massArea = density * thickness * massScale;
+		if (shouldUseParallelAssembly())
+			return assembleGravityParallel(q, starts, stripContexts, gravity, needTangent, massArea);
+
 		for (const auto &gp : gaussPoints) {
 			const auto [left, right] = stripPair(gp.strip);
-			const std::vector<int> active = activeDofs(left, right);
-			const Eigen::Index m = static_cast<Eigen::Index>(active.size());
-			const std::vector<int> activePos = activePositions(active);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
 			const Transform shell = shellPose(q, starts, gp);
 			const Vec3d forceBody = massArea * (shell.R.transpose() * gravity);
 			Vec6d wrenchBody = Vec6d::Zero();
 			wrenchBody.template segment<3>(3) = forceBody;
 
 			if (needTangent) {
-				const SecondTrace trace0 = zetaTraceTaylor1SecondLocal(q, left, activePos, m);
-				const SecondTrace trace1 = zetaTraceTaylor1SecondLocal(q, right, activePos, m);
-				const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, activePos, m, trace0);
-				const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, activePos, m, trace1);
+				const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, context.activePos, context.m, context.secondLeft);
+				const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, context.activePos, context.m, context.secondRight);
 				const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
 				Tensor6 Z = tensorAffine(z0.Z, z1.Z, gp.lambda);
 				const Eigen::VectorXd fLocal = gp.weight * (zeta * wrenchBody);
 				for (Eigen::Index i = 0; i < fLocal.size(); ++i)
-					result.force[active[static_cast<std::size_t>(i)]] += fLocal[i];
+					result.force[context.active[static_cast<std::size_t>(i)]] += fLocal[i];
 
-				MatX6d dWRows = MatX6d::Zero(m, 6);
-				for (Eigen::Index j = 0; j < m; ++j) {
+				MatX6d dWRows = MatX6d::Zero(context.m, 6);
+				for (Eigen::Index j = 0; j < context.m; ++j) {
 					const Vec6d poseZeta = zeta.row(j).transpose();
 					const Vec3d omega = poseZeta.template segment<3>(0);
 					dWRows.row(j).template segment<3>(3) = omega.transpose() * hat3(forceBody).transpose();
 				}
-				MatXd Klocal = MatXd::Zero(m, m);
+				MatXd Klocal = MatXd::Zero(context.m, context.m);
 				for (int c = 0; c < 6; ++c)
 					Klocal.noalias() += wrenchBody[c] * Z.a[static_cast<std::size_t>(c)];
 				Klocal.noalias() += zeta * dWRows.transpose();
 				Klocal *= gp.weight;
 				for (Eigen::Index i = 0; i < Klocal.rows(); ++i)
 					for (Eigen::Index j = 0; j < Klocal.cols(); ++j)
-						result.tangent(active[static_cast<std::size_t>(i)], active[static_cast<std::size_t>(j)]) += Klocal(i, j);
+						result.tangent(context.active[static_cast<std::size_t>(i)], context.active[static_cast<std::size_t>(j)]) += Klocal(i, j);
 			} else {
-				const auto trace0 = zetaTraceTaylor1Local(q, left, activePos, m);
-				const auto trace1 = zetaTraceTaylor1Local(q, right, activePos, m);
-				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, activePos, m, trace0.first);
-				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, activePos, m, trace1.first);
+				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
 				const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
 				const Eigen::VectorXd fLocal = gp.weight * (zeta * wrenchBody);
 				for (Eigen::Index i = 0; i < fLocal.size(); ++i)
-					result.force[active[static_cast<std::size_t>(i)]] += fLocal[i];
+					result.force[context.active[static_cast<std::size_t>(i)]] += fLocal[i];
 			}
 		}
 		return result;
@@ -457,7 +719,7 @@ public:
 		return true;
 	}
 
-	Eigen::VectorXd assembleConvectiveInertia(const VecCoord &x, const VecDeriv &v) const
+	Eigen::VectorXd assembleConvectiveInertia(const VecCoord &x, const VecDeriv &v)
 	{
 		Eigen::VectorXd c = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
 		if (useDiagonalStrainMass)
@@ -466,36 +728,36 @@ public:
 			return c;
 		if (velocityIsZero(v, x.size()))
 			return c;
+		if (!includeZDot && !includeAd)
+			return c;
 
 		const auto q = toSections(x);
 		const Eigen::VectorXd qdot = toVector(v, x.size());
+		const auto &stripContexts = stripContextsCached(x, q, includeZDot);
 		const Mat6d M6 = areaInertiaMatrix();
+		if (shouldUseParallelAssembly())
+			return assembleConvectiveParallel(q, qdot, stripContexts, M6);
+
 		for (const auto &gp : gaussPoints) {
 			const auto [left, right] = stripPair(gp.strip);
-			const std::vector<int> active = activeDofs(left, right);
-			const Eigen::Index m = static_cast<Eigen::Index>(active.size());
-			const std::vector<int> activePos = activePositions(active);
-			const Eigen::VectorXd qdotActive = gather(qdot, active);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			const Eigen::VectorXd qdotActive = gather(qdot, context.active);
 
 			MatX6d zeta;
-			Tensor6 Z(m);
+			Tensor6 Z(context.m);
 			if (includeZDot) {
-				const SecondTrace trace0 = zetaTraceTaylor1SecondLocal(q, left, activePos, m);
-				const SecondTrace trace1 = zetaTraceTaylor1SecondLocal(q, right, activePos, m);
-				const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, activePos, m, trace0);
-				const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, activePos, m, trace1);
+				const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, context.activePos, context.m, context.secondLeft);
+				const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, context.activePos, context.m, context.secondRight);
 				zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
 				Z = tensorAffine(z0.Z, z1.Z, gp.lambda);
 			} else {
-				const auto trace0 = zetaTraceTaylor1Local(q, left, activePos, m);
-				const auto trace1 = zetaTraceTaylor1Local(q, right, activePos, m);
-				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, activePos, m, trace0.first);
-				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, activePos, m, trace1.first);
+				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
 				zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
 			}
 
 			const Vec6d eta = zeta.transpose() * qdotActive;
-			Eigen::VectorXd local = Eigen::VectorXd::Zero(m);
+			Eigen::VectorXd local = Eigen::VectorXd::Zero(context.m);
 			if (includeZDot) {
 				Vec6d aZ = Vec6d::Zero();
 				for (int comp = 0; comp < 6; ++comp)
@@ -507,17 +769,12 @@ public:
 
 			local *= gp.weight;
 			for (Eigen::Index i = 0; i < local.size(); ++i)
-				c[active[static_cast<std::size_t>(i)]] += local[i];
+				c[context.active[static_cast<std::size_t>(i)]] += local[i];
 		}
 		return c;
 	}
 
 private:
-	struct SecondTrace {
-		std::vector<MatX6d> zetaStarts;
-		std::vector<Tensor6> ZStarts;
-	};
-
 	void buildGaussPoints()
 	{
 		gaussPoints.clear();
@@ -861,6 +1118,12 @@ CosseratMass<DataTypes>::CosseratMass()
 										 "Add the Python shell c_Z + c_ad convective inertia term as a negative force."))
 	, d_includeZDot(initData(&d_includeZDot, true, "includeZDot", "Include the c_Z term from the zeta second derivative."))
 	, d_includeAd(initData(&d_includeAd, true, "includeAd", "Include the c_ad Lie-algebra inertial term."))
+	, d_parallelAssembly(initData(&d_parallelAssembly, false, "parallelAssembly",
+								  "Parallelize exact mass/gravity/convective Gauss-point assembly with per-task local reductions."))
+	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 0u, "parallelAssemblyThreads",
+										 "Number of worker tasks for parallelAssembly. 0 uses hardware threads capped at 8."))
+	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
+												"Minimum number of Gauss points before parallelAssembly is used."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",
 									"Store the last assembled mass/gravity/convective terms for Python validation."))
 	, d_lastDofCount(initData(&d_lastDofCount, 0u, "lastDofCount",

@@ -19,10 +19,13 @@
 
 #include <Eigen/Dense>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <future>
 #include <memory>
 #include <numeric>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -337,6 +340,9 @@ public:
 	VecCoord linearRestX;
 	MatXd linearTangent;
 	bool linearTangentValid = false;
+	bool parallelAssembly = false;
+	unsigned int parallelAssemblyThreads = 0;
+	unsigned int parallelAssemblyMinGaussPoints = 64;
 	bool assemblyCacheValid = false;
 	bool assemblyCacheHasTangent = false;
 	bool assemblyCacheGeometric = false;
@@ -358,6 +364,9 @@ public:
 		const auto &basePosData = owner.d_basePositions.getValue();
 		basePositions.assign(basePosData.begin(), basePosData.end());
 		useLinearizedStiffness = owner.d_useLinearizedStiffness.getValue();
+		parallelAssembly = owner.d_parallelAssembly.getValue();
+		parallelAssemblyThreads = owner.d_parallelAssemblyThreads.getValue();
+		parallelAssemblyMinGaussPoints = owner.d_parallelAssemblyMinGaussPoints.getValue();
 		H = makeH(owner.d_youngModulus.getValue(),
 				  owner.d_poissonRatio.getValue(),
 				  owner.d_shellThickness.getValue(),
@@ -531,10 +540,7 @@ public:
 
 	AssemblyResult assemble(const VecCoord &x, const bool needTangent, const bool needGeometric) const
 	{
-		AssemblyResult result;
-		result.force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
-		if (needTangent)
-			result.tangent = MatXd::Zero(static_cast<Eigen::Index>(qSize()), static_cast<Eigen::Index>(qSize()));
+		AssemblyResult result = makeEmptyAssembly(needTangent);
 
 		const auto q = toSections(x);
 		const auto starts = rodStartPoses(q);
@@ -544,26 +550,17 @@ public:
 		for (unsigned int strip = 0; strip < stripCount(); ++strip)
 			stripContexts.push_back(buildStripContext(q, strip, needTangent, exactSteps));
 
-		for (std::size_t gpIndex = 0; gpIndex < gaussPoints.size(); ++gpIndex) {
-			const auto &gp = gaussPoints[gpIndex];
-			const ShellState state = shellStrain(q, starts, gp);
-			const Vec12d xiRef = gpIndex < referenceXi.size() ? referenceXi[gpIndex] : Vec12d::Zero();
-			const Vec12d S = H * (state.Xi - xiRef);
-			result.energy += 0.5 * gp.weight * (state.Xi - xiRef).dot(S);
+		if (shouldUseParallelAssembly(needTangent))
+			return assembleParallel(q, starts, stripContexts, needTangent, needGeometric);
 
-			const auto &context = stripContexts[gp.strip];
-			if (needTangent) {
-				const Cache cache = buildCacheSecond(q, starts, gp, state, context, S);
-				addForceAndTangent(result, gp.weight, context.active, cache, needGeometric);
-			} else {
-				const Cache cache = buildCacheFirst(q, starts, gp, state, context, S);
-				addForceOnly(result, gp.weight, context.active, cache);
-			}
-		}
+		addGaussRange(result, q, starts, stripContexts, needTangent, needGeometric, 0, gaussPoints.size());
 		return result;
 	}
 
 private:
+	using SectionStrains = std::vector<std::vector<Vec6d>>;
+	using StartPoses = std::vector<std::vector<Transform>>;
+
 	struct Cache {
 		Vec12d S = Vec12d::Zero();
 		Mat12x Bpcs;
@@ -575,6 +572,105 @@ private:
 		Mat6d Axi1 = Mat6d::Zero();
 		Mat6d Axi2 = Mat6d::Zero();
 	};
+
+	AssemblyResult makeEmptyAssembly(const bool needTangent) const
+	{
+		AssemblyResult result;
+		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
+		result.force = Eigen::VectorXd::Zero(n);
+		if (needTangent)
+			result.tangent = MatXd::Zero(n, n);
+		return result;
+	}
+
+	bool shouldUseParallelAssembly(const bool needTangent) const
+	{
+		return needTangent
+			&& parallelAssembly
+			&& gaussPoints.size() >= static_cast<std::size_t>(parallelAssemblyMinGaussPoints)
+			&& assemblyThreadCount() > 1;
+	}
+
+	unsigned int assemblyThreadCount() const
+	{
+		const unsigned int hardware = std::max(1u, std::thread::hardware_concurrency());
+		const unsigned int autoThreads = std::min(8u, hardware);
+		const unsigned int requested = parallelAssemblyThreads == 0
+										   ? autoThreads
+										   : parallelAssemblyThreads;
+		return std::max(1u, std::min<unsigned int>(requested, static_cast<unsigned int>(gaussPoints.size())));
+	}
+
+	void addGaussContribution(AssemblyResult &result,
+							  const SectionStrains &q,
+							  const StartPoses &starts,
+							  const std::vector<StripAssemblyContext> &stripContexts,
+							  const bool needTangent,
+							  const bool needGeometric,
+							  const std::size_t gpIndex) const
+	{
+		const auto &gp = gaussPoints[gpIndex];
+		const ShellState state = shellStrain(q, starts, gp);
+		const Vec12d xiRef = gpIndex < referenceXi.size() ? referenceXi[gpIndex] : Vec12d::Zero();
+		const Vec12d delta = state.Xi - xiRef;
+		const Vec12d S = H * delta;
+		result.energy += 0.5 * gp.weight * delta.dot(S);
+
+		const auto &context = stripContexts[gp.strip];
+		if (needTangent) {
+			const Cache cache = buildCacheSecond(q, starts, gp, state, context, S);
+			addForceAndTangent(result, gp.weight, context.active, cache, needGeometric);
+		} else {
+			const Cache cache = buildCacheFirst(q, starts, gp, state, context, S);
+			addForceOnly(result, gp.weight, context.active, cache);
+		}
+	}
+
+	void addGaussRange(AssemblyResult &result,
+					   const SectionStrains &q,
+					   const StartPoses &starts,
+					   const std::vector<StripAssemblyContext> &stripContexts,
+					   const bool needTangent,
+					   const bool needGeometric,
+					   const std::size_t begin,
+					   const std::size_t end) const
+	{
+		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex)
+			addGaussContribution(result, q, starts, stripContexts, needTangent, needGeometric, gpIndex);
+	}
+
+	AssemblyResult assembleParallel(const SectionStrains &q,
+									const StartPoses &starts,
+									const std::vector<StripAssemblyContext> &stripContexts,
+									const bool needTangent,
+									const bool needGeometric) const
+	{
+		const unsigned int threadCount = assemblyThreadCount();
+		const std::size_t n = gaussPoints.size();
+		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
+		std::vector<std::future<AssemblyResult>> futures;
+		futures.reserve(threadCount);
+
+		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
+			const std::size_t end = std::min(n, begin + chunkSize);
+			futures.emplace_back(std::async(std::launch::async,
+											[this, &q, &starts, &stripContexts, needTangent, needGeometric, begin, end]() {
+												AssemblyResult local = makeEmptyAssembly(needTangent);
+												addGaussRange(local, q, starts, stripContexts, needTangent, needGeometric, begin, end);
+												return local;
+											}));
+		}
+
+		AssemblyResult result = makeEmptyAssembly(needTangent);
+		for (auto &future : futures) {
+			AssemblyResult local = future.get();
+			result.force.noalias() += local.force;
+			if (needTangent)
+				result.tangent.noalias() += local.tangent;
+			result.energy += local.energy;
+		}
+		return result;
+	}
 
 	void buildGaussPoints()
 	{
@@ -1154,6 +1250,12 @@ ShellHookeLawForceField<DataTypes>::ShellHookeLawForceField()
 									   "Assemble the Python Kgeo terms in addDForce."))
 	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, false, "cacheTangentOnForce",
 									 "In addForce, also assemble and cache the exact tangent for reuse by implicit solvers."))
+	, d_parallelAssembly(initData(&d_parallelAssembly, false, "parallelAssembly",
+								  "Parallelize exact nonlinear Gauss-point assembly with per-task local reductions."))
+	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 0u, "parallelAssemblyThreads",
+										 "Number of worker tasks for parallelAssembly. 0 uses hardware threads capped at 8."))
+	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
+												"Minimum number of Gauss points before parallelAssembly is used."))
 	, d_useLinearizedStiffness(initData(&d_useLinearizedStiffness, false, "useLinearizedStiffness",
 										"Use the first-order shell stiffness linearized at the reference q."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",

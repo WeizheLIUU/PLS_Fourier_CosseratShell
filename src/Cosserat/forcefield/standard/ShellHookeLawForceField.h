@@ -80,6 +80,9 @@ protected:
 	sofa::Data<Real> d_drillingCorrection;
 	sofa::Data<bool> d_useGeometricStiffness;
 	sofa::Data<bool> d_cacheTangentOnForce;
+	sofa::Data<bool> d_parallelAssembly;
+	sofa::Data<unsigned int> d_parallelAssemblyThreads;
+	sofa::Data<unsigned int> d_parallelAssemblyMinGaussPoints;
 	sofa::Data<bool> d_useLinearizedStiffness;
 	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
