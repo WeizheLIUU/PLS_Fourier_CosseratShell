@@ -1,0 +1,98 @@
+/******************************************************************************
+ *       SOFA, Simulation Open-Framework Architecture                          *
+ *                                                                             *
+ * This library is free software; you can redistribute it and/or modify it     *
+ * under the terms of the GNU Lesser General Public License as published by    *
+ * the Free Software Foundation; either version 2.1 of the License, or (at     *
+ * your option) any later version.                                             *
+ ******************************************************************************/
+#pragma once
+
+#include <Cosserat/config.h>
+
+#include <sofa/core/behavior/MultiMatrixAccessor.h>
+#include <sofa/core/behavior/ForceField.h>
+#include <sofa/defaulttype/VecTypes.h>
+#include <sofa/type/vector.h>
+
+#include <memory>
+#include <string>
+
+namespace sofa::component::forcefield {
+
+/**
+ * shell cylindrical shell internal model.
+ *
+ * The mechanical state is the concatenated PCS strain vector q:
+ * one Vec6d per rod section, ordered rod-major then section-major. This mirrors
+ * standalone shell backend and is intended to sit behind the
+ * Frames2StrainCosseratMapping rod formulation.
+ */
+template<typename DataTypes>
+class ShellHookeLawForceField : public sofa::core::behavior::ForceField<DataTypes> {
+public:
+	SOFA_CLASS(SOFA_TEMPLATE(ShellHookeLawForceField, DataTypes),
+			   SOFA_TEMPLATE(sofa::core::behavior::ForceField, DataTypes));
+
+	using Inherit = sofa::core::behavior::ForceField<DataTypes>;
+	using Real = typename DataTypes::Real;
+	using VecCoord = typename DataTypes::VecCoord;
+	using VecDeriv = typename DataTypes::VecDeriv;
+	using Coord = typename DataTypes::Coord;
+	using Deriv = typename DataTypes::Deriv;
+	using DataVecCoord = sofa::Data<VecCoord>;
+	using DataVecDeriv = sofa::Data<VecDeriv>;
+
+	ShellHookeLawForceField();
+	~ShellHookeLawForceField() override;
+
+	void init() override;
+	void reinit() override;
+
+	void addForce(const sofa::core::MechanicalParams *mparams,
+				  DataVecDeriv &f,
+				  const DataVecCoord &x,
+				  const DataVecDeriv &v) override;
+
+	void addDForce(const sofa::core::MechanicalParams *mparams,
+				   DataVecDeriv &df,
+				   const DataVecDeriv &dx) override;
+
+	void addKToMatrix(const sofa::core::MechanicalParams *mparams,
+					  const sofa::core::behavior::MultiMatrixAccessor *matrix) override;
+
+	double getPotentialEnergy(const sofa::core::MechanicalParams *mparams,
+							  const DataVecCoord &x) const override;
+
+protected:
+	sofa::Data<unsigned int> d_nRods;
+	sofa::Data<unsigned int> d_nSections;
+	sofa::Data<Real> d_length;
+	sofa::Data<Real> d_radius;
+	sofa::Data<std::string> d_geometryMode;
+	sofa::Data<Real> d_width;
+	sofa::Data<sofa::type::vector<Real>> d_basePositions;
+	sofa::Data<bool> d_closed;
+	sofa::Data<Real> d_youngModulus;
+	sofa::Data<Real> d_poissonRatio;
+	sofa::Data<Real> d_shellThickness;
+	sofa::Data<Real> d_shearCorrection;
+	sofa::Data<Real> d_drillingCorrection;
+	sofa::Data<bool> d_useGeometricStiffness;
+	sofa::Data<bool> d_useLinearizedStiffness;
+	sofa::Data<bool> d_enableDiagnostics;
+	sofa::Data<unsigned int> d_lastDofCount;
+	sofa::Data<Real> d_lastEnergy;
+	sofa::Data<sofa::type::vector<Real>> d_lastInternalResidual;
+	sofa::Data<sofa::type::vector<Real>> d_lastTangentMatrix;
+
+private:
+	class Impl;
+	std::unique_ptr<Impl> m_impl;
+};
+
+#if !defined(SOFA_COSSERAT_CPP_ShellHookeLawForceField)
+extern template class SOFA_COSSERAT_API ShellHookeLawForceField<sofa::defaulttype::Vec6Types>;
+#endif
+
+} // namespace sofa::component::forcefield

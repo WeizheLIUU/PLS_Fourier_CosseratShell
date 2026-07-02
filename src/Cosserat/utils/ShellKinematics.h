@@ -1,0 +1,159 @@
+/******************************************************************************
+ *       SOFA, Simulation Open-Framework Architecture                          *
+ ******************************************************************************/
+#pragma once
+
+#include <Eigen/Dense>
+
+#include <liegroups/SO3.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <string>
+#include <vector>
+
+namespace Cosserat::shell {
+
+using Vec3d = Eigen::Vector3d;
+using Vec6d = Eigen::Matrix<double, 6, 1>;
+using Mat3d = Eigen::Matrix3d;
+
+struct Transform {
+	Mat3d R = Mat3d::Identity();
+	Vec3d r = Vec3d::Zero();
+};
+
+inline std::string normalizedGeometryMode(std::string mode)
+{
+	std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	if (mode == "flat" || mode == "plane") {
+		return "plate";
+	}
+	return mode;
+}
+
+template<class Values>
+std::vector<Vec3d> makeRodBasePositions(const unsigned int nRods,
+										const double radius,
+										const double width,
+										const Values &flatPositions,
+										const std::string &geometryMode)
+{
+	std::vector<Vec3d> out(std::max(1u, nRods), Vec3d::Zero());
+	const std::size_t required = static_cast<std::size_t>(out.size()) * 3;
+	if (flatPositions.size() >= required) {
+		for (std::size_t i = 0; i < out.size(); ++i) {
+			out[i] = Vec3d(static_cast<double>(flatPositions[3 * i + 0]),
+						   static_cast<double>(flatPositions[3 * i + 1]),
+						   static_cast<double>(flatPositions[3 * i + 2]));
+		}
+		return out;
+	}
+
+	const std::string mode = normalizedGeometryMode(geometryMode);
+	if (mode == "plate") {
+		const double w = width > 0.0 ? width : 2.0 * radius;
+		for (std::size_t i = 0; i < out.size(); ++i) {
+			const double t = out.size() == 1 ? 0.5 : static_cast<double>(i) / static_cast<double>(out.size() - 1);
+			out[i] = Vec3d(0.0, (t - 0.5) * w, 0.0);
+		}
+		return out;
+	}
+
+	constexpr double pi = 3.141592653589793238462643383279502884;
+	for (std::size_t i = 0; i < out.size(); ++i) {
+		const double phi = 2.0 * pi * static_cast<double>(i) / static_cast<double>(out.size());
+		out[i] = Vec3d(0.0, radius * std::cos(phi), radius * std::sin(phi));
+	}
+	return out;
+}
+
+inline Mat3d hat3(const Vec3d &v)
+{
+	return sofa::component::cosserat::liegroups::SO3<double>::computeHat(v);
+}
+
+inline Mat3d so3Exp(const Vec3d &w)
+{
+	const double th = w.norm();
+	const Mat3d W = hat3(w);
+	if (th < 1e-10) {
+		return Mat3d::Identity() + W + 0.5 * W * W;
+	}
+
+	const double A = std::sin(th) / th;
+	const double B = (1.0 - std::cos(th)) / (th * th);
+	return Mat3d::Identity() + A * W + B * W * W;
+}
+
+inline Vec3d vee3(const Mat3d &W)
+{
+	return Vec3d(W(2, 1), W(0, 2), W(1, 0));
+}
+
+inline Vec3d so3Log(const Mat3d &R)
+{
+	double c = 0.5 * (R.trace() - 1.0);
+	c = std::max(-1.0, std::min(1.0, c));
+	const double th = std::acos(c);
+	if (th < 1e-10) {
+		return vee3(0.5 * (R - R.transpose()));
+	}
+	return vee3((th / (2.0 * std::sin(th))) * (R - R.transpose()));
+}
+
+inline Transform multiply(const Transform &a, const Transform &b)
+{
+	Transform out;
+	out.R = a.R * b.R;
+	out.r = a.r + a.R * b.r;
+	return out;
+}
+
+inline Transform se3Exp(const Vec6d &xi, const double x)
+{
+	const Vec3d w = xi.template segment<3>(0);
+	const Vec3d v = xi.template segment<3>(3);
+	const Vec3d wx = x * w;
+	const Mat3d R = so3Exp(wx);
+	const double th = wx.norm();
+	const Mat3d W = hat3(wx);
+	Mat3d V;
+	if (th < 1e-10) {
+		V = Mat3d::Identity() + 0.5 * W + (1.0 / 6.0) * W * W;
+	} else {
+		V = Mat3d::Identity()
+		  + ((1.0 - std::cos(th)) / (th * th)) * W
+		  + ((th - std::sin(th)) / (th * th * th)) * W * W;
+	}
+
+	Transform out;
+	out.R = R;
+	out.r = V * (x * v);
+	return out;
+}
+
+template<class Coord>
+inline Vec6d coordToVec6(const Coord &c)
+{
+	Vec6d out;
+	for (int i = 0; i < 6; ++i) {
+		out[i] = static_cast<double>(c[i]);
+	}
+	return out;
+}
+
+template<class Coord>
+inline Coord vec3ToCoord(const Vec3d &p)
+{
+	Coord out;
+	for (int i = 0; i < 3; ++i) {
+		out[i] = static_cast<typename Coord::value_type>(p[i]);
+	}
+	return out;
+}
+
+} // namespace Cosserat::shell
