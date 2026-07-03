@@ -36,6 +36,11 @@ inline std::string normalizedGeometryMode(std::string mode)
 	return mode;
 }
 
+inline bool isPlateGeometry(const std::string &mode)
+{
+	return normalizedGeometryMode(mode) == "plate";
+}
+
 template<class Values>
 std::vector<Vec3d> makeRodBasePositions(const unsigned int nRods,
 										const double radius,
@@ -102,6 +107,28 @@ inline Vec3d so3Log(const Mat3d &R)
 	const double th = std::acos(c);
 	if (th < 1e-10) {
 		return vee3(0.5 * (R - R.transpose()));
+	}
+	if (3.141592653589793238462643383279502884 - th < 1e-6) {
+		Vec3d axis = Vec3d::Zero();
+		if (R(0, 0) >= R(1, 1) && R(0, 0) >= R(2, 2)) {
+			axis[0] = std::sqrt(std::max(0.0, 0.5 * (R(0, 0) + 1.0)));
+			const double denom = std::max(1e-12, 4.0 * axis[0]);
+			axis[1] = (R(0, 1) + R(1, 0)) / denom;
+			axis[2] = (R(0, 2) + R(2, 0)) / denom;
+		} else if (R(1, 1) >= R(2, 2)) {
+			axis[1] = std::sqrt(std::max(0.0, 0.5 * (R(1, 1) + 1.0)));
+			const double denom = std::max(1e-12, 4.0 * axis[1]);
+			axis[0] = (R(0, 1) + R(1, 0)) / denom;
+			axis[2] = (R(1, 2) + R(2, 1)) / denom;
+		} else {
+			axis[2] = std::sqrt(std::max(0.0, 0.5 * (R(2, 2) + 1.0)));
+			const double denom = std::max(1e-12, 4.0 * axis[2]);
+			axis[0] = (R(0, 2) + R(2, 0)) / denom;
+			axis[1] = (R(1, 2) + R(2, 1)) / denom;
+		}
+		const double n = axis.norm();
+		if (std::isfinite(n) && n > 1e-12)
+			return th * axis / n;
 	}
 	return vee3((th / (2.0 * std::sin(th))) * (R - R.transpose()));
 }

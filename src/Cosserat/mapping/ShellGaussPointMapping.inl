@@ -105,7 +105,8 @@ unsigned int ShellGaussPointMapping<TIn, TOut>::stripCount() const
 	if (nRods < 2) {
 		return 0;
 	}
-	return d_closed.getValue() ? nRods : nRods - 1;
+	const bool closed = d_closed.getValue() && !Cosserat::shell::isPlateGeometry(d_geometryMode.getValue());
+	return closed ? nRods : nRods - 1;
 }
 
 template<class TIn, class TOut>

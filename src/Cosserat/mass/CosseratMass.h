@@ -93,6 +93,8 @@ protected:
 	sofa::Data<Real> d_drillingAlpha;
 	sofa::Data<Real> d_massScale;
 	sofa::Data<bool> d_lumped;
+	sofa::Data<bool> d_useBlockMassAssembly;
+	sofa::Data<std::string> d_lumpingMode;
 	sofa::Data<Real> d_massFloor;
 	sofa::Data<bool> d_useDiagonalStrainMass;
 	sofa::Data<Real> d_diagonalAngularMass;
@@ -103,6 +105,9 @@ protected:
 	sofa::Data<bool> d_useGravityTangent;
 	sofa::Data<bool> d_cacheGravityTangentOnForce;
 	sofa::Data<bool> d_useConstantGravityForce;
+	sofa::Data<bool> d_useUpdatedGravityLinearization;
+	sofa::Data<unsigned int> d_updatedGravityLinearizationRefreshSteps;
+	sofa::Data<Real> d_updatedGravityLinearizationRefreshThreshold;
 	sofa::Data<bool> d_enableConvectiveInertia;
 	sofa::Data<bool> d_includeZDot;
 	sofa::Data<bool> d_includeAd;

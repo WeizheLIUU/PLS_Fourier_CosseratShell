@@ -229,11 +229,11 @@ public:
 	{
 		nRods = std::max(1u, owner.d_nRods.getValue());
 		nSections = std::max(1u, owner.d_nSections.getValue());
-		closed = owner.d_closed.getValue();
+		geometryMode = owner.d_geometryMode.getValue();
+		closed = owner.d_closed.getValue() && !Cosserat::shell::isPlateGeometry(geometryMode);
 		length = static_cast<double>(owner.d_length.getValue());
 		radius = static_cast<double>(owner.d_radius.getValue());
 		width = static_cast<double>(owner.d_width.getValue());
-		geometryMode = owner.d_geometryMode.getValue();
 		const auto &basePosData = owner.d_basePositions.getValue();
 		basePositions.assign(basePosData.begin(), basePosData.end());
 		useFollowerTangent = owner.d_useFollowerTangent.getValue();
