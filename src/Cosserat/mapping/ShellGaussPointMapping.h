@@ -44,6 +44,7 @@ public:
 
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
+	sofa::Data<unsigned int> d_axialStrainOrder;
 	sofa::Data<SReal> d_length;
 	sofa::Data<SReal> d_radius;
 	sofa::Data<std::string> d_geometryMode;

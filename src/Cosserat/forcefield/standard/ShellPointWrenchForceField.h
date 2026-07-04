@@ -67,6 +67,7 @@ public:
 protected:
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
+	sofa::Data<unsigned int> d_axialStrainOrder;
 	sofa::Data<Real> d_length;
 	sofa::Data<Real> d_radius;
 	sofa::Data<std::string> d_geometryMode;
@@ -78,6 +79,7 @@ protected:
 	sofa::Data<Real> d_xi;
 	sofa::Data<Vec3> d_force;
 	sofa::Data<Vec3> d_moment;
+	sofa::Data<std::string> d_momentApplication;
 	sofa::Data<std::string> d_frame;
 	sofa::Data<std::string> d_mode;
 	sofa::Data<Real> d_scale;

@@ -4,12 +4,14 @@
 #pragma once
 
 #include <Cosserat/mapping/ShellGaussPointMapping.h>
+#include <Cosserat/utils/HighOrderAxialTaylor.h>
 #include <Cosserat/utils/ShellKinematics.h>
 
 #include <sofa/core/visual/VisualParams.h>
 #include <sofa/helper/logging/Message.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -23,6 +25,8 @@ ShellGaussPointMapping<TIn, TOut>::ShellGaussPointMapping() :
 					 "Number of Cosserat rods around the cylindrical shell.")),
 	d_nSections(initData(&d_nSections, static_cast<unsigned int>(3), "nSections",
 						 "Number of PCS sections per rod.")),
+	d_axialStrainOrder(initData(&d_axialStrainOrder, static_cast<unsigned int>(0), "axialStrainOrder",
+								"Native high-order axial strain order. 0 is constant PCS; 1/2 use modal a1/a2 DOFs for visualization.")),
 	d_length(initData(&d_length, static_cast<SReal>(1.0), "length", "Cylinder length.")),
 	d_radius(initData(&d_radius, static_cast<SReal>(0.05), "radius", "Cylinder radius used when geometryMode='cylinder'.")),
 	d_geometryMode(initData(&d_geometryMode, std::string("cylinder"), "geometryMode",
@@ -151,7 +155,9 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 	auto &out = *dataOutPos.beginEdit();
 	const unsigned int nRods = std::max(1u, d_nRods.getValue());
 	const unsigned int nSections = std::max(1u, d_nSections.getValue());
-	const std::size_t expectedQ = static_cast<std::size_t>(nRods) * nSections;
+	const unsigned int axialOrder = std::min(2u, d_axialStrainOrder.getValue());
+	const unsigned int coeffCount = axialOrder + 1u;
+	const std::size_t expectedQ = static_cast<std::size_t>(nRods) * nSections * coeffCount;
 	if (dataInPos.getValue().size() < expectedQ || stripCount() == 0) {
 		out.clear();
 		dataOutPos.endEdit();
@@ -159,11 +165,16 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 	}
 
 	const auto &flatQ = dataInPos.getValue();
-	std::vector<std::vector<Cosserat::shell::Vec6d>> q(
-		nRods, std::vector<Cosserat::shell::Vec6d>(nSections, Cosserat::shell::Vec6d::Zero()));
+	std::vector<std::vector<std::array<Cosserat::shell::Vec6d, 3>>> q(
+		nRods, std::vector<std::array<Cosserat::shell::Vec6d, 3>>(nSections));
 	for (unsigned int rod = 0; rod < nRods; ++rod) {
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			q[rod][sec] = Cosserat::shell::coordToVec6(flatQ[static_cast<std::size_t>(rod) * nSections + sec]);
+			for (auto &value : q[rod][sec])
+				value.setZero();
+			for (unsigned int coeff = 0; coeff < coeffCount; ++coeff) {
+				const std::size_t index = (static_cast<std::size_t>(rod) * nSections + sec) * coeffCount + coeff;
+				q[rod][sec][coeff] = Cosserat::shell::coordToVec6(flatQ[index]);
+			}
 		}
 	}
 
@@ -180,7 +191,12 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 		g.r = basePositions[rod];
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts[rod][sec] = g;
-			g = Cosserat::shell::multiply(g, Cosserat::shell::se3Exp(q[rod][sec], sectionLength));
+			if (axialOrder == 0) {
+				g = Cosserat::shell::multiply(g, Cosserat::shell::se3Exp(q[rod][sec][0], sectionLength));
+			} else {
+				const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialOrder, sectionLength, sectionLength);
+				g = Cosserat::shell::multiply(g, Cosserat::shell::se3Exp(step.integratedXi, 1.0));
+			}
 		}
 	}
 
@@ -192,9 +208,12 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 		return std::make_pair(sec, x - static_cast<double>(sec) * sectionLength);
 	};
 
-	const auto rodPoseAtX = [&q, &starts, &findSection](const unsigned int rod, const double x) {
+	const auto rodPoseAtX = [&q, &starts, &findSection, axialOrder, sectionLength](const unsigned int rod, const double x) {
 		const auto [sec, s] = findSection(x);
-		return Cosserat::shell::multiply(starts[rod][sec], Cosserat::shell::se3Exp(q[rod][sec], s));
+		if (axialOrder == 0)
+			return Cosserat::shell::multiply(starts[rod][sec], Cosserat::shell::se3Exp(q[rod][sec][0], s));
+		const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialOrder, s, sectionLength);
+		return Cosserat::shell::multiply(starts[rod][sec], Cosserat::shell::se3Exp(step.integratedXi, 1.0));
 	};
 
 	out.resize(outputPointCount());

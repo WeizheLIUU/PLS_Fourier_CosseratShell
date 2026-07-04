@@ -54,10 +54,13 @@ namespace Cosserat {
 	extern void registerStrain2RigidCosseratMapping(sofa::core::ObjectFactory *factory);
 	extern void registerFrames2StrainCosseratMapping(sofa::core::ObjectFactory *factory);
 	extern void registerStrainAssemblyMapping(sofa::core::ObjectFactory *factory);
+	extern void registerHighOrderAxialStrainMapping(sofa::core::ObjectFactory *factory);
+	extern void registerHighOrderStrainToFrameMapping(sofa::core::ObjectFactory *factory);
 	extern void registerRodCenterlineMapping(sofa::core::ObjectFactory *factory);
 	extern void registerShellGaussPointMapping(sofa::core::ObjectFactory *factory);
 	extern void registerCylinderShellFrameMapping(sofa::core::ObjectFactory *factory);
 	extern void registerShellHookeLawForceField(sofa::core::ObjectFactory *factory);
+	extern void registerHighOrderStrainGradientForceField(sofa::core::ObjectFactory *factory);
 	extern void registerShellPointWrenchForceField(sofa::core::ObjectFactory *factory);
 	extern void registerCosseratMass(sofa::core::ObjectFactory *factory);
 
@@ -114,10 +117,13 @@ namespace Cosserat {
 		registerStrain2RigidCosseratMapping(factory);
 		registerFrames2StrainCosseratMapping(factory);
 		registerStrainAssemblyMapping(factory);
+		registerHighOrderAxialStrainMapping(factory);
+		registerHighOrderStrainToFrameMapping(factory);
 		registerRodCenterlineMapping(factory);
 		registerShellGaussPointMapping(factory);
 		registerCylinderShellFrameMapping(factory);
 		registerShellHookeLawForceField(factory);
+		registerHighOrderStrainGradientForceField(factory);
 		registerShellPointWrenchForceField(factory);
 		registerCosseratMass(factory);
 		// registerDiscretDynamicCosseratMapping(factory);

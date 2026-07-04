@@ -136,7 +136,8 @@ namespace Cosserat::mapping {
 													  const vector<const sofa::DataVecCoord_t<In2> *> &dataVecIn2Pos) {
 
 
-		msg_info("Strain2RigidCosseratMapping") << "Strain2RigidCosseratMapping::apply called";
+		if (d_debug.getValue())
+			msg_info("Strain2RigidCosseratMapping") << "Strain2RigidCosseratMapping::apply called";
 
 		if (dataVecOutPos.empty() || dataVecIn1Pos.empty() || dataVecIn2Pos.empty())
 			return;

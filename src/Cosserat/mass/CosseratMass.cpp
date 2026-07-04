@@ -10,6 +10,7 @@
 
 #include <Cosserat/mass/CosseratMass.h>
 #include <Cosserat/utils/ShellKinematics.h>
+#include <Cosserat/utils/HighOrderAxialTaylor.h>
 
 #include <sofa/core/MechanicalParams.h>
 #include <sofa/core/ObjectFactory.h>
@@ -110,6 +111,13 @@ std::string normalizedLower(std::string value)
 	return value;
 }
 
+std::size_t expectedEntryCount(const unsigned int nRods,
+							   const unsigned int nSections,
+							   const unsigned int axialStrainOrder)
+{
+	return static_cast<std::size_t>(nRods) * nSections * (std::min(2u, axialStrainOrder) + 1u);
+}
+
 Mat6d adSE3(const Vec6d &xi)
 {
 	const Vec3d w = xi.template segment<3>(0);
@@ -185,6 +193,7 @@ class CosseratMass<DataTypes>::Impl {
 public:
 	using VecCoord = typename CosseratMass<DataTypes>::VecCoord;
 	using VecDeriv = typename CosseratMass<DataTypes>::VecDeriv;
+	using ModalSectionStrains = std::vector<std::vector<std::array<Vec6d, 3>>>;
 
 	struct SecondTrace {
 		std::vector<MatX6d> zetaStarts;
@@ -231,6 +240,7 @@ public:
 
 	unsigned int nRods = 0;
 	unsigned int nSections = 0;
+	unsigned int axialStrainOrder = 0;
 	bool closed = true;
 	double length = 1.0;
 	double radius = 0.05;
@@ -293,14 +303,21 @@ public:
 		std::vector<StripAssemblyContext> secondStripCache;
 		RodSecondTraceCache secondRodTraceCache;
 
-	std::size_t qSize() const { return static_cast<std::size_t>(nRods) * nSections * 6; }
-	Eigen::Index rodDofCount() const { return static_cast<Eigen::Index>(nSections * 6); }
+	unsigned int coeffCount() const { return std::min(2u, axialStrainOrder) + 1u; }
+	std::size_t stateEntryCount() const { return static_cast<std::size_t>(nRods) * nSections * coeffCount(); }
+	std::size_t qSize() const { return stateEntryCount() * 6; }
+	Eigen::Index rodDofCount() const { return static_cast<Eigen::Index>(nSections * coeffCount() * 6); }
+	std::size_t entryIndex(const unsigned int rod, const unsigned int section, const unsigned int coefficient = 0) const
+	{
+		return (static_cast<std::size_t>(rod) * nSections + section) * coeffCount() + coefficient;
+	}
 	unsigned int stripCount() const { return closed ? nRods : (nRods > 0 ? nRods - 1 : 0); }
 
 	void configure(const CosseratMass<DataTypes> &owner)
 	{
 		nRods = std::max(1u, owner.d_nRods.getValue());
 		nSections = std::max(1u, owner.d_nSections.getValue());
+		axialStrainOrder = std::min(2u, owner.d_axialStrainOrder.getValue());
 		length = static_cast<double>(owner.d_length.getValue());
 		radius = static_cast<double>(owner.d_radius.getValue());
 		width = static_cast<double>(owner.d_width.getValue());
@@ -401,6 +418,65 @@ public:
 		return out;
 	}
 
+		ZetaDirectional zetaTaylor1DirectionalLocalAtX(const ModalSectionStrains &q,
+													   const Eigen::VectorXd &qdotActive,
+												   const unsigned int rod,
+												   const double x,
+												   const std::vector<int> &activePos,
+												   const std::vector<MatX6d> &traceStarts,
+												   const std::vector<MatX6d> &zetaDotTraceStarts) const
+	{
+		const auto [sec, s] = findSection(x);
+		const double Lk = xNodes[sec + 1] - xNodes[sec];
+		const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, s, Lk);
+		ZetaDirectional out;
+		if (traceStarts.size() <= sec || zetaDotTraceStarts.size() <= sec) {
+			out.zeta = MatX6d::Zero(qdotActive.size(), 6);
+			out.zetaDot = MatX6d::Zero(qdotActive.size(), 6);
+			return out;
+		}
+		out.zeta = traceStarts[sec] * step.M.transpose();
+		for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+			addLocalModalDxiNT(out.zeta, rod, sec, coeff, activePos, step.N[coeff]);
+
+		std::array<Vec6d, 3> dq{};
+		for (auto &value : dq)
+			value.setZero();
+		for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+			const auto secLocal = sectionCoefficientLocalIndices(rod, sec, coeff, activePos);
+			dq[coeff] = localDirection(secLocal, qdotActive);
+		}
+		const Vec6d dIntegratedXi = Cosserat::utils::integratedStrain(dq, axialStrainOrder, s, Lk);
+		const Mat6d dM = -adSE3(dIntegratedXi);
+		out.zetaDot = zetaDotTraceStarts[sec] * step.M.transpose() + traceStarts[sec] * dM.transpose();
+		for (unsigned int k = 0; k < coeffCount(); ++k) {
+			Vec6d dTransport = Vec6d::Zero();
+			for (unsigned int l = 0; l < coeffCount(); ++l)
+				dTransport.noalias() += Cosserat::utils::basisPairIntegral(k, l, s, Lk) * dq[l];
+			const Mat6d dNk = -adSE3(dTransport);
+			addLocalModalDxiNT(out.zetaDot, rod, sec, k, activePos, dNk);
+		}
+		return out;
+	}
+
+		ZetaFirst zetaTaylor1LocalAtX(const ModalSectionStrains &q,
+									  const unsigned int rod,
+									  const double x,
+								  const std::vector<int> &activePos,
+								  const Eigen::Index,
+								  const std::vector<MatX6d> &traceStarts) const
+	{
+		const auto [sec, s] = findSection(x);
+		const double Lk = xNodes[sec + 1] - xNodes[sec];
+		const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, s, Lk);
+		ZetaFirst out;
+		out.zetaStart = traceStarts[sec];
+		out.zeta = out.zetaStart * step.M.transpose();
+		for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+			addLocalModalDxiNT(out.zeta, rod, sec, coeff, activePos, step.N[coeff]);
+		return out;
+	}
+
 	Eigen::VectorXd coordDifference(const VecCoord &x, const VecCoord &center) const
 	{
 		Eigen::VectorXd dq = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
@@ -442,7 +518,7 @@ public:
 		return useBlockMassAssembly
 			&& !lumped
 			&& !useDiagonalStrainMass
-			&& x.size() == nRods * nSections
+			&& x.size() == stateEntryCount()
 			&& nRods >= 2
 			&& stripCount() > 0;
 	}
@@ -545,8 +621,9 @@ public:
 		return gravityCache;
 	}
 
+	template<typename SectionStrains>
 	std::vector<StripAssemblyContext>
-	buildStripContexts(const std::vector<std::vector<Vec6d>> &q, const bool needSecond) const
+	buildStripContexts(const SectionStrains &q, const bool needSecond) const
 	{
 		std::vector<StripAssemblyContext> contexts;
 		contexts.reserve(stripCount());
@@ -577,9 +654,10 @@ public:
 		return contexts;
 	}
 
+	template<typename SectionStrains>
 	const std::vector<StripAssemblyContext> &
 	stripContextsCached(const VecCoord &x,
-						 const std::vector<std::vector<Vec6d>> &q,
+						 const SectionStrains &q,
 						 const bool needSecond)
 	{
 			if (needSecond) {
@@ -717,8 +795,9 @@ public:
 		return out;
 	}
 
+	template<typename SectionStrains>
 	void addGravityRange(GravityAssembly &result,
-						 const std::vector<std::vector<Vec6d>> &q,
+						 const SectionStrains &q,
 						 const std::vector<std::vector<Transform>> &starts,
 						 const std::vector<StripAssemblyContext> &stripContexts,
 						 const Vec3d &gravity,
@@ -830,7 +909,8 @@ public:
 		}
 	}
 
-	GravityAssembly assembleGravityParallel(const std::vector<std::vector<Vec6d>> &q,
+	template<typename SectionStrains>
+	GravityAssembly assembleGravityParallel(const SectionStrains &q,
 											const std::vector<std::vector<Transform>> &starts,
 											const std::vector<StripAssemblyContext> &stripContexts,
 											const Vec3d &gravity,
@@ -867,8 +947,9 @@ public:
 		return result;
 	}
 
+	template<typename SectionStrains>
 	std::vector<StripVelocityContext>
-	buildStripVelocityContexts(const std::vector<std::vector<Vec6d>> &q,
+	buildStripVelocityContexts(const SectionStrains &q,
 							   const Eigen::VectorXd &qdot,
 							   const std::vector<StripAssemblyContext> &stripContexts) const
 	{
@@ -896,8 +977,9 @@ public:
 		return contexts;
 	}
 
+	template<typename SectionStrains>
 	void addConvectiveRange(Eigen::VectorXd &result,
-							const std::vector<std::vector<Vec6d>> &q,
+							const SectionStrains &q,
 							const std::vector<StripAssemblyContext> &stripContexts,
 							const std::vector<StripVelocityContext> &velocityContexts,
 							const Mat6d &M6,
@@ -969,7 +1051,8 @@ public:
 		}
 	}
 
-	Eigen::VectorXd assembleConvectiveParallel(const std::vector<std::vector<Vec6d>> &q,
+	template<typename SectionStrains>
+	Eigen::VectorXd assembleConvectiveParallel(const SectionStrains &q,
 											   const std::vector<StripAssemblyContext> &stripContexts,
 											   const std::vector<StripVelocityContext> &velocityContexts,
 											   const Mat6d &M6) const
@@ -1002,8 +1085,9 @@ public:
 		return MatXd::Zero(n, n);
 	}
 
+	template<typename SectionStrains>
 	void addMassRange(MatXd &M,
-					  const std::vector<std::vector<Vec6d>> &q,
+					  const SectionStrains &q,
 					  const std::vector<StripAssemblyContext> &stripContexts,
 					  const Vec6d &massDiag,
 					  const std::size_t begin,
@@ -1029,7 +1113,8 @@ public:
 		}
 	}
 
-	MatXd assembleMassParallel(const std::vector<std::vector<Vec6d>> &q,
+	template<typename SectionStrains>
+	MatXd assembleMassParallel(const SectionStrains &q,
 							   const std::vector<StripAssemblyContext> &stripContexts,
 							   const Vec6d &massDiag) const
 	{
@@ -1068,8 +1153,9 @@ public:
 		return blocks;
 	}
 
+	template<typename SectionStrains>
 	void addLumpedMassBlockRange(LumpedMassBlocks &blocks,
-								 const std::vector<std::vector<Vec6d>> &q,
+								 const SectionStrains &q,
 								 const std::vector<StripAssemblyContext> &stripContexts,
 								 const Vec6d &massDiag,
 								 const std::size_t begin,
@@ -1114,7 +1200,8 @@ public:
 		}
 	}
 
-	LumpedMassBlocks assembleLumpedMassBlocksParallel(const std::vector<std::vector<Vec6d>> &q,
+	template<typename SectionStrains>
+	LumpedMassBlocks assembleLumpedMassBlocksParallel(const SectionStrains &q,
 													  const std::vector<StripAssemblyContext> &stripContexts,
 													  const Vec6d &massDiag) const
 	{
@@ -1162,16 +1249,25 @@ public:
 	MassBlocks assembleProjectedMassBlocks(const VecCoord &x)
 	{
 		MassBlocks blocks = makeEmptyLumpedMassBlocks();
-		if (x.size() != nRods * nSections || nRods < 2 || stripCount() == 0)
+		if (x.size() != stateEntryCount() || nRods < 2 || stripCount() == 0)
 			return blocks;
 
-		const auto q = toSections(x);
-		const auto &stripContexts = stripContextsCached(x, q, false);
 		const Vec6d massDiag = areaInertiaDiagonal();
-		if (shouldUseParallelAssembly())
-			blocks = assembleLumpedMassBlocksParallel(q, stripContexts, massDiag);
-		else
-			addLumpedMassBlockRange(blocks, q, stripContexts, massDiag, 0, gaussPoints.size());
+		if (axialStrainOrder > 0) {
+			const auto q = toModalSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			if (shouldUseParallelAssembly())
+				blocks = assembleLumpedMassBlocksParallel(q, stripContexts, massDiag);
+			else
+				addLumpedMassBlockRange(blocks, q, stripContexts, massDiag, 0, gaussPoints.size());
+		} else {
+			const auto q = toSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			if (shouldUseParallelAssembly())
+				blocks = assembleLumpedMassBlocksParallel(q, stripContexts, massDiag);
+			else
+				addLumpedMassBlockRange(blocks, q, stripContexts, massDiag, 0, gaussPoints.size());
+		}
 		symmetrizeMassBlocks(blocks);
 		return blocks;
 	}
@@ -1300,16 +1396,25 @@ public:
 	MatXd assembleProjectedMass(const VecCoord &x)
 	{
 		MatXd M = makeEmptyMassMatrix();
-		if (x.size() != nRods * nSections)
+		if (x.size() != stateEntryCount())
 			return M;
 
-		const auto q = toSections(x);
-		const auto &stripContexts = stripContextsCached(x, q, false);
 		const Vec6d massDiag = areaInertiaDiagonal();
-		if (shouldUseParallelAssembly())
-			M = assembleMassParallel(q, stripContexts, massDiag);
-		else
-			addMassRange(M, q, stripContexts, massDiag, 0, gaussPoints.size());
+		if (axialStrainOrder > 0) {
+			const auto q = toModalSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			if (shouldUseParallelAssembly())
+				M = assembleMassParallel(q, stripContexts, massDiag);
+			else
+				addMassRange(M, q, stripContexts, massDiag, 0, gaussPoints.size());
+		} else {
+			const auto q = toSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			if (shouldUseParallelAssembly())
+				M = assembleMassParallel(q, stripContexts, massDiag);
+			else
+				addMassRange(M, q, stripContexts, massDiag, 0, gaussPoints.size());
+		}
 		M = 0.5 * (M + M.transpose());
 		return M;
 	}
@@ -1339,7 +1444,7 @@ public:
 		if (useDiagonalStrainMass)
 			return diagonalStrainMassVector();
 
-		if (x.size() != nRods * nSections || nRods < 2 || stripCount() == 0) {
+		if (x.size() != stateEntryCount() || nRods < 2 || stripCount() == 0) {
 			const MatXd M = assembleProjectedMass(x);
 			Eigen::VectorXd diag;
 			if (lumpingMode == "diagonal" || lumpingMode == "diag")
@@ -1351,14 +1456,23 @@ public:
 			return diag;
 		}
 
-		const auto q = toSections(x);
-		const auto &stripContexts = stripContextsCached(x, q, false);
 		const Vec6d massDiag = areaInertiaDiagonal();
 		LumpedMassBlocks blocks = makeEmptyLumpedMassBlocks();
-		if (shouldUseParallelAssembly())
-			blocks = assembleLumpedMassBlocksParallel(q, stripContexts, massDiag);
-		else
-			addLumpedMassBlockRange(blocks, q, stripContexts, massDiag, 0, gaussPoints.size());
+		if (axialStrainOrder > 0) {
+			const auto q = toModalSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			if (shouldUseParallelAssembly())
+				blocks = assembleLumpedMassBlocksParallel(q, stripContexts, massDiag);
+			else
+				addLumpedMassBlockRange(blocks, q, stripContexts, massDiag, 0, gaussPoints.size());
+		} else {
+			const auto q = toSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			if (shouldUseParallelAssembly())
+				blocks = assembleLumpedMassBlocksParallel(q, stripContexts, massDiag);
+			else
+				addLumpedMassBlockRange(blocks, q, stripContexts, massDiag, 0, gaussPoints.size());
+		}
 		Eigen::VectorXd diag = lumpedDiagonalFromBlocks(blocks);
 		if (massFloor > 0.0)
 			diag.array() += massFloor;
@@ -1370,11 +1484,13 @@ public:
 		Eigen::VectorXd diag = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
 		for (unsigned int rod = 0; rod < nRods; ++rod) {
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
-				const Eigen::Index base = static_cast<Eigen::Index>((rod * nSections + sec) * 6);
-				for (int c = 0; c < 3; ++c)
-					diag[base + c] = diagonalAngularMass;
-				for (int c = 3; c < 6; ++c)
-					diag[base + c] = diagonalLinearMass;
+				for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+					const Eigen::Index base = static_cast<Eigen::Index>(entryIndex(rod, sec, coeff) * 6);
+					for (int c = 0; c < 3; ++c)
+						diag[base + c] = diagonalAngularMass;
+					for (int c = 3; c < 6; ++c)
+						diag[base + c] = diagonalLinearMass;
+				}
 			}
 		}
 		if (massFloor > 0.0)
@@ -1392,19 +1508,29 @@ public:
 	GravityAssembly assembleGravity(const VecCoord &x, const Vec3d &gravity, const bool needTangent)
 	{
 		GravityAssembly result = makeEmptyGravityAssembly(needTangent);
-		if (x.size() != nRods * nSections)
+		if (x.size() != stateEntryCount())
 			return result;
 
-		const auto q = toSections(x);
-		const auto starts = rodStartPoses(q);
-		const auto &stripContexts = stripContextsCached(x, q, needTangent);
 		const double massArea = density * thickness * massScale;
+		if (axialStrainOrder > 0) {
+			const auto q = toModalSections(x);
+			const auto starts = rodStartPoses(q);
+			const auto &stripContexts = stripContextsCached(x, q, needTangent);
 			if (shouldUseParallelAssembly())
 				return assembleGravityParallel(q, starts, stripContexts, gravity, needTangent, massArea);
 
 			addGravityRange(result, q, starts, stripContexts, gravity, needTangent, massArea, 0, gaussPoints.size());
 			return result;
 		}
+		const auto q = toSections(x);
+		const auto starts = rodStartPoses(q);
+		const auto &stripContexts = stripContextsCached(x, q, needTangent);
+		if (shouldUseParallelAssembly())
+			return assembleGravityParallel(q, starts, stripContexts, gravity, needTangent, massArea);
+
+		addGravityRange(result, q, starts, stripContexts, gravity, needTangent, massArea, 0, gaussPoints.size());
+		return result;
+	}
 
 	bool velocityIsZero(const VecDeriv &v, const std::size_t expectedSize) const
 	{
@@ -1422,18 +1548,64 @@ public:
 		Eigen::VectorXd c = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
 		if (useDiagonalStrainMass)
 			return c;
-		if (x.size() != nRods * nSections)
+		if (x.size() != stateEntryCount())
 			return c;
 		if (velocityIsZero(v, x.size()))
 			return c;
 		if (!includeZDot && !includeAd)
 			return c;
 
-		const auto q = toSections(x);
 		const Eigen::VectorXd qdot = toVector(v, x.size());
+		const Mat6d M6 = areaInertiaMatrix();
+		if (axialStrainOrder > 0) {
+			const auto q = toModalSections(x);
+			const auto &stripContexts = stripContextsCached(x, q, false);
+			const auto velocityContexts = buildStripVelocityContexts(q, qdot, stripContexts);
+			if (shouldUseParallelAssembly())
+				return assembleConvectiveParallel(q, stripContexts, velocityContexts, M6);
+
+			for (const auto &gp : gaussPoints) {
+				const auto [left, right] = stripPair(gp.strip);
+				const StripAssemblyContext &context = stripContexts[gp.strip];
+				const StripVelocityContext &velocityContext = velocityContexts[gp.strip];
+				const Eigen::VectorXd &qdotActive = velocityContext.qdotActive;
+
+				MatX6d zeta;
+				MatX6d zetaDot;
+				if (includeZDot) {
+					const ZetaDirectional z0 = zetaTaylor1DirectionalLocalAtX(
+							q, qdotActive, left, gp.x, context.activePos,
+							context.firstLeft.first, velocityContext.zetaDotLeftStarts);
+					const ZetaDirectional z1 = zetaTaylor1DirectionalLocalAtX(
+							q, qdotActive, right, gp.x, context.activePos,
+							context.firstRight.first, velocityContext.zetaDotRightStarts);
+					zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+					zetaDot = (1.0 - gp.lambda) * z0.zetaDot + gp.lambda * z1.zetaDot;
+				} else {
+					const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+					const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
+					zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+				}
+
+				const Vec6d eta = zeta.transpose() * qdotActive;
+				Eigen::VectorXd local = Eigen::VectorXd::Zero(context.m);
+				if (includeZDot) {
+					const Vec6d aZ = zetaDot.transpose() * qdotActive;
+					local.noalias() += zeta * (M6 * aZ);
+				}
+				if (includeAd)
+					local.noalias() -= zeta * (adSE3(eta).transpose() * (M6 * eta));
+
+				local *= gp.weight;
+				for (Eigen::Index i = 0; i < local.size(); ++i)
+					c[context.active[static_cast<std::size_t>(i)]] += local[i];
+			}
+			return c;
+		}
+
+		const auto q = toSections(x);
 		const auto &stripContexts = stripContextsCached(x, q, false);
 		const auto velocityContexts = buildStripVelocityContexts(q, qdot, stripContexts);
-		const Mat6d M6 = areaInertiaMatrix();
 		if (shouldUseParallelAssembly())
 			return assembleConvectiveParallel(q, stripContexts, velocityContexts, M6);
 
@@ -1552,7 +1724,21 @@ private:
 		std::vector<std::vector<Vec6d>> q(nRods, std::vector<Vec6d>(nSections, Vec6d::Zero()));
 		for (unsigned int rod = 0; rod < nRods; ++rod)
 			for (unsigned int sec = 0; sec < nSections; ++sec)
-				q[rod][sec] = coordToVec6(x[rod * nSections + sec]);
+				q[rod][sec] = coordToVec6(x[entryIndex(rod, sec, 0)]);
+		return q;
+	}
+
+	ModalSectionStrains toModalSections(const VecCoord &x) const
+	{
+		ModalSectionStrains q(nRods, std::vector<std::array<Vec6d, 3>>(nSections));
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				for (auto &value : q[rod][sec])
+					value.setZero();
+				for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+					q[rod][sec][coeff] = coordToVec6(x[entryIndex(rod, sec, coeff)]);
+			}
+		}
 		return q;
 	}
 
@@ -1565,6 +1751,21 @@ private:
 				starts[rod][sec] = g;
 				const double Lk = xNodes[sec + 1] - xNodes[sec];
 				g = multiply(g, se3Exp(q[rod][sec], Lk));
+			}
+		}
+		return starts;
+	}
+
+	std::vector<std::vector<Transform>> rodStartPoses(const ModalSectionStrains &q) const
+	{
+		std::vector<std::vector<Transform>> starts(nRods, std::vector<Transform>(nSections));
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
+			Transform g = rodBases[rod];
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				starts[rod][sec] = g;
+				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, Lk, Lk);
+				g = multiply(g, se3Exp(step.integratedXi, 1.0));
 			}
 		}
 		return starts;
@@ -1585,7 +1786,39 @@ private:
 		return st;
 	}
 
+	RodState rodStateAtX(const ModalSectionStrains &q,
+						 const std::vector<std::vector<Transform>> &starts,
+						 const unsigned int rod,
+						 const double x) const
+	{
+		const auto [sec, s] = findSection(x);
+		const double Lk = xNodes[sec + 1] - xNodes[sec];
+		const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, s, Lk);
+		RodState st;
+		st.rod = rod;
+		st.section = sec;
+		st.s = s;
+		st.xi = step.xi;
+		st.g = multiply(starts[rod][sec], se3Exp(step.integratedXi, 1.0));
+		return st;
+	}
+
 	Transform shellPose(const std::vector<std::vector<Vec6d>> &q,
+						const std::vector<std::vector<Transform>> &starts,
+						const GaussPoint &gp) const
+	{
+		const auto [left, right] = stripPair(gp.strip);
+		const RodState st0 = rodStateAtX(q, starts, left, gp.x);
+		const RodState st1 = rodStateAtX(q, starts, right, gp.x);
+		const Mat3d A = st0.g.R.transpose() * st1.g.R;
+		const Vec3d theta = so3Log(A);
+		Transform out;
+		out.R = st0.g.R * so3Exp(gp.lambda * theta);
+		out.r = (1.0 - gp.lambda) * st0.g.r + gp.lambda * st1.g.r;
+		return out;
+	}
+
+	Transform shellPose(const ModalSectionStrains &q,
 						const std::vector<std::vector<Transform>> &starts,
 						const GaussPoint &gp) const
 	{
@@ -1603,10 +1836,10 @@ private:
 	std::vector<int> activeDofs(const unsigned int rod0, const unsigned int rod1) const
 	{
 		std::vector<int> active;
-		active.reserve(2 * nSections * 6);
+		active.reserve(static_cast<std::size_t>(2 * rodDofCount()));
 		for (const unsigned int rod : {rod0, rod1}) {
-			const int start = static_cast<int>(rod * nSections * 6);
-			for (unsigned int i = 0; i < nSections * 6; ++i)
+			const int start = static_cast<int>(rod * rodDofCount());
+			for (unsigned int i = 0; i < static_cast<unsigned int>(rodDofCount()); ++i)
 				active.push_back(start + static_cast<int>(i));
 		}
 		return active;
@@ -1651,8 +1884,16 @@ private:
 										   const unsigned int section,
 										   const std::vector<int> &activePos) const
 	{
+		return sectionCoefficientLocalIndices(rod, section, 0, activePos);
+	}
+
+	std::array<int, 6> sectionCoefficientLocalIndices(const unsigned int rod,
+													  const unsigned int section,
+													  const unsigned int coefficient,
+													  const std::vector<int> &activePos) const
+	{
 		std::array<int, 6> out{};
-		const int base = static_cast<int>((rod * nSections + section) * 6);
+		const int base = static_cast<int>(entryIndex(rod, section, coefficient) * 6);
 		for (int c = 0; c < 6; ++c)
 			out[static_cast<std::size_t>(c)] = activePos[static_cast<std::size_t>(base + c)];
 		return out;
@@ -1672,12 +1913,32 @@ private:
 						 const Mat6d &N,
 						 const Eigen::Index rowCount) const
 	{
-		const Eigen::Index base = static_cast<Eigen::Index>(section * 6);
+		addSectionModalDxiNT(target, section, 0, N, rowCount);
+	}
+
+	void addSectionModalDxiNT(MatX6d &target,
+							  const unsigned int section,
+							  const unsigned int coefficient,
+							  const Mat6d &N,
+							  const Eigen::Index rowCount) const
+	{
+		const Eigen::Index base = static_cast<Eigen::Index>((section * coeffCount() + coefficient) * 6);
 		for (int c = 0; c < 6; ++c) {
 			const Eigen::Index row = base + c;
 			if (row >= 0 && row < rowCount)
 				target.row(row).noalias() += N.col(c).transpose();
 		}
+	}
+
+	void addLocalModalDxiNT(MatX6d &target,
+							const unsigned int rod,
+							const unsigned int section,
+							const unsigned int coefficient,
+							const std::vector<int> &activePos,
+							const Mat6d &N) const
+	{
+		const auto local = sectionCoefficientLocalIndices(rod, section, coefficient, activePos);
+		addLocalDxiNT(target, local, N);
 	}
 
 	Vec6d localDirection(const std::array<int, 6> &local, const Eigen::VectorXd &qdotActive) const
@@ -1731,6 +1992,30 @@ private:
 		return {starts, ends};
 	}
 
+	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
+	zetaTraceTaylor1Local(const ModalSectionStrains &q,
+						  const unsigned int rod,
+						  const std::vector<int> &activePos,
+						  const Eigen::Index m) const
+	{
+		MatX6d zetaStart = MatX6d::Zero(m, 6);
+		std::vector<MatX6d> starts;
+		std::vector<MatX6d> ends;
+		starts.reserve(nSections);
+		ends.reserve(nSections);
+		for (unsigned int sec = 0; sec < nSections; ++sec) {
+			starts.push_back(zetaStart);
+			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, Lk, Lk);
+			MatX6d zetaEnd = zetaStart * step.M.transpose();
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+				addLocalModalDxiNT(zetaEnd, rod, sec, coeff, activePos, step.N[coeff]);
+			ends.push_back(zetaEnd);
+			zetaStart = zetaEnd;
+		}
+		return {starts, ends};
+	}
+
 	std::vector<MatX6d> zetaTraceTaylor1Rod(const std::vector<std::vector<Vec6d>> &q,
 											const unsigned int rod) const
 	{
@@ -1751,7 +2036,27 @@ private:
 		return starts;
 	}
 
-		RodFirstTraceCache buildRodFirstTraceCache(const std::vector<std::vector<Vec6d>> &q) const
+	std::vector<MatX6d> zetaTraceTaylor1Rod(const ModalSectionStrains &q,
+											const unsigned int rod) const
+	{
+		const Eigen::Index r = rodDofCount();
+		MatX6d zetaStart = MatX6d::Zero(r, 6);
+		std::vector<MatX6d> starts;
+		starts.reserve(nSections);
+		for (unsigned int sec = 0; sec < nSections; ++sec) {
+			starts.push_back(zetaStart);
+			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, Lk, Lk);
+			MatX6d zetaEnd = zetaStart * step.M.transpose();
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+				addSectionModalDxiNT(zetaEnd, sec, coeff, step.N[coeff], r);
+			zetaStart = zetaEnd;
+		}
+		return starts;
+	}
+
+		template<typename SectionStrains>
+		RodFirstTraceCache buildRodFirstTraceCache(const SectionStrains &q) const
 		{
 			RodFirstTraceCache cache(nRods);
 			for (unsigned int rod = 0; rod < nRods; ++rod)
@@ -1795,7 +2100,50 @@ private:
 			return trace;
 		}
 
-		RodSecondTraceCache buildRodSecondTraceCache(const std::vector<std::vector<Vec6d>> &q) const
+		RodSecondTrace zetaTraceTaylor1SecondRod(const ModalSectionStrains &q,
+												const unsigned int rod) const
+		{
+			const auto basis = adBasis();
+			const Eigen::Index r = rodDofCount();
+			MatX6d zetaStart = MatX6d::Zero(r, 6);
+			Tensor6 ZStart(r);
+			RodSecondTrace trace;
+			trace.zetaStarts.reserve(nSections);
+			trace.ZStarts.reserve(nSections);
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				trace.zetaStarts.push_back(zetaStart);
+				trace.ZStarts.push_back(ZStart);
+				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, Lk, Lk);
+				MatX6d zetaEnd = zetaStart * step.M.transpose();
+				for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+					addSectionModalDxiNT(zetaEnd, sec, coeff, step.N[coeff], r);
+
+				Tensor6 ZEnd = matmulLast6(ZStart, step.M.transpose());
+				for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+					const double Ik = Cosserat::utils::basisIntegral(coeff, Lk, Lk);
+					for (int c = 0; c < 6; ++c) {
+						const Eigen::Index row = static_cast<Eigen::Index>((sec * coeffCount() + coeff) * 6 + c);
+						if (row < 0 || row >= r)
+							continue;
+						const Mat6d dM = -Ik * basis[static_cast<std::size_t>(c)];
+						MatX6d add = zetaStart * dM.transpose();
+						for (unsigned int k = 0; k < coeffCount(); ++k) {
+							const double Ckj = Cosserat::utils::basisPairIntegral(k, coeff, Lk, Lk);
+							const Mat6d dNk = -Ckj * basis[static_cast<std::size_t>(c)];
+							addSectionModalDxiNT(add, sec, k, dNk, r);
+						}
+						addMatrixToTensorColumn(ZEnd, row, add);
+					}
+				}
+				zetaStart = zetaEnd;
+				ZStart = ZEnd;
+			}
+			return trace;
+		}
+
+		template<typename SectionStrains>
+		RodSecondTraceCache buildRodSecondTraceCache(const SectionStrains &q) const
 		{
 			RodSecondTraceCache cache(nRods);
 			for (unsigned int rod = 0; rod < nRods; ++rod)
@@ -1831,6 +2179,48 @@ private:
 			const Mat6d dN = -0.5 * Lk * Lk * dA;
 			MatX6d zetaDotEnd = zetaDotStart * M.transpose() + traceStarts[sec] * dM.transpose();
 			addLocalDxiNT(zetaDotEnd, secLocal, dN);
+			zetaDotStart = zetaDotEnd;
+		}
+		return starts;
+	}
+
+	std::vector<MatX6d>
+	zetaTraceTaylor1DirectionalLocal(const ModalSectionStrains &q,
+									 const Eigen::VectorXd &qdotActive,
+									 const unsigned int rod,
+									 const std::vector<int> &activePos,
+									 const Eigen::Index m,
+									 const std::vector<MatX6d> &traceStarts) const
+	{
+		MatX6d zetaDotStart = MatX6d::Zero(m, 6);
+		std::vector<MatX6d> starts;
+		starts.reserve(nSections);
+		if (traceStarts.size() < nSections) {
+			for (unsigned int sec = 0; sec < nSections; ++sec)
+				starts.push_back(zetaDotStart);
+			return starts;
+		}
+		for (unsigned int sec = 0; sec < nSections; ++sec) {
+			starts.push_back(zetaDotStart);
+			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, Lk, Lk);
+			std::array<Vec6d, 3> dq{};
+			for (auto &value : dq)
+				value.setZero();
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+				const auto secLocal = sectionCoefficientLocalIndices(rod, sec, coeff, activePos);
+				dq[coeff] = localDirection(secLocal, qdotActive);
+			}
+			const Vec6d dIntegratedXi = Cosserat::utils::integratedStrain(dq, axialStrainOrder, Lk, Lk);
+			const Mat6d dM = -adSE3(dIntegratedXi);
+			MatX6d zetaDotEnd = zetaDotStart * step.M.transpose() + traceStarts[sec] * dM.transpose();
+			for (unsigned int k = 0; k < coeffCount(); ++k) {
+				Vec6d dTransport = Vec6d::Zero();
+				for (unsigned int l = 0; l < coeffCount(); ++l)
+					dTransport.noalias() += Cosserat::utils::basisPairIntegral(k, l, Lk, Lk) * dq[l];
+				const Mat6d dNk = -adSE3(dTransport);
+				addLocalModalDxiNT(zetaDotEnd, rod, sec, k, activePos, dNk);
+			}
 			zetaDotStart = zetaDotEnd;
 		}
 		return starts;
@@ -1872,6 +2262,23 @@ private:
 			return out;
 		}
 
+		ZetaFirst zetaTaylor1RodAtX(const ModalSectionStrains &q,
+									const unsigned int rod,
+									const double x,
+									const std::vector<MatX6d> &traceStarts) const
+	{
+		const auto [sec, s] = findSection(x);
+		const double Lk = xNodes[sec + 1] - xNodes[sec];
+		const Eigen::Index r = rodDofCount();
+		const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, s, Lk);
+		ZetaFirst out;
+		out.zetaStart = traceStarts[sec];
+		out.zeta = out.zetaStart * step.M.transpose();
+		for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+			addSectionModalDxiNT(out.zeta, sec, coeff, step.N[coeff], r);
+		return out;
+	}
+
 		ZetaSecond zetaTaylor1SecondRodAtX(const std::vector<std::vector<Vec6d>> &q,
 										  const unsigned int rod,
 										  const double x,
@@ -1899,6 +2306,42 @@ private:
 				MatX6d addZ = out.zetaStart * dM.transpose();
 				addSectionDxiNT(addZ, sec, dN, r);
 				addMatrixToTensorColumn(out.Z, row, addZ);
+			}
+			return out;
+		}
+
+		ZetaSecond zetaTaylor1SecondRodAtX(const ModalSectionStrains &q,
+										  const unsigned int rod,
+										  const double x,
+										  const RodSecondTrace &trace) const
+		{
+			const auto basis = adBasis();
+			const auto [sec, s] = findSection(x);
+			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const Eigen::Index r = rodDofCount();
+			const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, s, Lk);
+
+			ZetaSecond out;
+			out.zetaStart = trace.zetaStarts[sec];
+			out.zeta = out.zetaStart * step.M.transpose();
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+				addSectionModalDxiNT(out.zeta, sec, coeff, step.N[coeff], r);
+			out.Z = matmulLast6(trace.ZStarts[sec], step.M.transpose());
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+				const double Ik = Cosserat::utils::basisIntegral(coeff, s, Lk);
+				for (int c = 0; c < 6; ++c) {
+					const Eigen::Index row = static_cast<Eigen::Index>((sec * coeffCount() + coeff) * 6 + c);
+					if (row < 0 || row >= r)
+						continue;
+					const Mat6d dM = -Ik * basis[static_cast<std::size_t>(c)];
+					MatX6d addZ = out.zetaStart * dM.transpose();
+					for (unsigned int k = 0; k < coeffCount(); ++k) {
+						const double Ckj = Cosserat::utils::basisPairIntegral(k, coeff, s, Lk);
+						const Mat6d dNk = -Ckj * basis[static_cast<std::size_t>(c)];
+						addSectionModalDxiNT(addZ, sec, k, dNk, r);
+					}
+					addMatrixToTensorColumn(out.Z, row, addZ);
+				}
 			}
 			return out;
 		}
@@ -1972,6 +2415,48 @@ private:
 		return trace;
 	}
 
+	SecondTrace zetaTraceTaylor1SecondLocal(const ModalSectionStrains &q,
+											const unsigned int rod,
+											const std::vector<int> &activePos,
+											const Eigen::Index m) const
+	{
+		const auto basis = adBasis();
+		MatX6d zetaStart = MatX6d::Zero(m, 6);
+		Tensor6 ZStart(m);
+		SecondTrace trace;
+		trace.zetaStarts.reserve(nSections);
+		trace.ZStarts.reserve(nSections);
+		for (unsigned int sec = 0; sec < nSections; ++sec) {
+			trace.zetaStarts.push_back(zetaStart);
+			trace.ZStarts.push_back(ZStart);
+			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, Lk, Lk);
+			MatX6d zetaEnd = zetaStart * step.M.transpose();
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+				addLocalModalDxiNT(zetaEnd, rod, sec, coeff, activePos, step.N[coeff]);
+			Tensor6 ZEnd = matmulLast6(ZStart, step.M.transpose());
+			for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+				const double Ik = Cosserat::utils::basisIntegral(coeff, Lk, Lk);
+				for (int c = 0; c < 6; ++c) {
+					const int loc = sectionCoefficientLocalIndices(rod, sec, coeff, activePos)[static_cast<std::size_t>(c)];
+					if (loc < 0)
+						continue;
+					const Mat6d dM = -Ik * basis[static_cast<std::size_t>(c)];
+					MatX6d add = zetaStart * dM.transpose();
+					for (unsigned int k = 0; k < coeffCount(); ++k) {
+						const double Ckj = Cosserat::utils::basisPairIntegral(k, coeff, Lk, Lk);
+						const Mat6d dNk = -Ckj * basis[static_cast<std::size_t>(c)];
+						addLocalModalDxiNT(add, rod, sec, k, activePos, dNk);
+					}
+					addMatrixToTensorColumn(ZEnd, loc, add);
+				}
+			}
+			zetaStart = zetaEnd;
+			ZStart = ZEnd;
+		}
+		return trace;
+	}
+
 	ZetaSecond zetaTaylor1SecondLocalAtX(const std::vector<std::vector<Vec6d>> &q,
 										 const unsigned int rod,
 										 const double x,
@@ -2005,6 +2490,43 @@ private:
 		return out;
 	}
 
+	ZetaSecond zetaTaylor1SecondLocalAtX(const ModalSectionStrains &q,
+										 const unsigned int rod,
+										 const double x,
+										 const std::vector<int> &activePos,
+										 const Eigen::Index,
+										 const SecondTrace &trace) const
+	{
+		const auto basis = adBasis();
+		const auto [sec, s] = findSection(x);
+		const double Lk = xNodes[sec + 1] - xNodes[sec];
+		const auto step = Cosserat::utils::highOrderTaylorStep(q[rod][sec], axialStrainOrder, s, Lk);
+
+		ZetaSecond out;
+		out.zetaStart = trace.zetaStarts[sec];
+		out.zeta = out.zetaStart * step.M.transpose();
+		for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff)
+			addLocalModalDxiNT(out.zeta, rod, sec, coeff, activePos, step.N[coeff]);
+		out.Z = matmulLast6(trace.ZStarts[sec], step.M.transpose());
+		for (unsigned int coeff = 0; coeff < coeffCount(); ++coeff) {
+			const double Ik = Cosserat::utils::basisIntegral(coeff, s, Lk);
+			for (int c = 0; c < 6; ++c) {
+				const int loc = sectionCoefficientLocalIndices(rod, sec, coeff, activePos)[static_cast<std::size_t>(c)];
+				if (loc < 0)
+					continue;
+				const Mat6d dM = -Ik * basis[static_cast<std::size_t>(c)];
+				MatX6d addZ = out.zetaStart * dM.transpose();
+				for (unsigned int k = 0; k < coeffCount(); ++k) {
+					const double Ckj = Cosserat::utils::basisPairIntegral(k, coeff, s, Lk);
+					const Mat6d dNk = -Ckj * basis[static_cast<std::size_t>(c)];
+					addLocalModalDxiNT(addZ, rod, sec, k, activePos, dNk);
+				}
+				addMatrixToTensorColumn(out.Z, loc, addZ);
+			}
+		}
+		return out;
+	}
+
 	Tensor6 tensorAffine(const Tensor6 &a, const Tensor6 &b, const double lambda) const
 	{
 		const Eigen::Index n = a.a[0].rows();
@@ -2019,6 +2541,8 @@ template<typename DataTypes>
 CosseratMass<DataTypes>::CosseratMass()
 	: d_nRods(initData(&d_nRods, 6u, "nRods", "Number of Cosserat rods around the cylindrical shell."))
 	, d_nSections(initData(&d_nSections, 3u, "nSections", "Number of PCS sections per rod."))
+	, d_axialStrainOrder(initData(&d_axialStrainOrder, 0u, "axialStrainOrder",
+								  "Native high-order axial strain order. 0 is constant PCS; 1/2 use modal a1/a2 DOFs in zeta mass."))
 	, d_length(initData(&d_length, Real(1.0), "length", "Cylinder length."))
 	, d_radius(initData(&d_radius, Real(0.05), "radius", "Cylinder radius used when geometryMode='cylinder'."))
 	, d_geometryMode(initData(&d_geometryMode, std::string("cylinder"), "geometryMode",
@@ -2096,7 +2620,8 @@ void CosseratMass<DataTypes>::init()
 	if (!this->mstate)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	const auto &v = this->mstate->read(sofa::core::vec_id::read_access::velocity)->getValue();
 	const MatXd &M = m_impl->assembleMassCached(x);
@@ -2129,7 +2654,8 @@ void CosseratMass<DataTypes>::reinit()
 	if (!this->mstate)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	const auto &v = this->mstate->read(sofa::core::vec_id::read_access::velocity)->getValue();
 	const MatXd &M = m_impl->assembleMassCached(x);
@@ -2165,7 +2691,8 @@ void CosseratMass<DataTypes>::addMDx(const sofa::core::MechanicalParams *mparams
 	if (!this->mstate)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	const Eigen::VectorXd *diag = nullptr;
 	const MatXd *M = nullptr;
@@ -2207,7 +2734,8 @@ void CosseratMass<DataTypes>::accFromF(const sofa::core::MechanicalParams *mpara
 	if (!this->mstate)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	const Eigen::VectorXd *diag = nullptr;
 	const MatXd *M = nullptr;
@@ -2249,7 +2777,8 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 	if (!d_enableGravity.getValue() && !d_enableConvectiveInertia.getValue())
 		return;
 	const VecCoord &x = d_x.getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	if (d_enableDiagnostics.getValue()) {
 		const MatXd &M = m_impl->assembleMassCached(x);
@@ -2298,7 +2827,8 @@ void CosseratMass<DataTypes>::addDForce(const sofa::core::MechanicalParams *mpar
 	if (!this->mstate)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	const Vec3d gravity = d_useContextGravity.getValue()
 							  ? sofaVec3ToEigen(this->getContext()->getGravity())
@@ -2331,7 +2861,8 @@ void CosseratMass<DataTypes>::addMToMatrix(sofa::linearalgebra::BaseMatrix *matr
 	if (!this->mstate || !matrix)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return;
 	if (d_lumped.getValue() || d_useDiagonalStrainMass.getValue()) {
 		const Eigen::VectorXd &diag = m_impl->assembleMassDiagonalCached(x);
@@ -2378,7 +2909,8 @@ SReal CosseratMass<DataTypes>::getKineticEnergy(const sofa::core::MechanicalPara
 	if (!this->mstate)
 		return 0.0;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
-	if (x.size() != d_nRods.getValue() * d_nSections.getValue())
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue(), d_axialStrainOrder.getValue());
+	if (x.size() != expected)
 		return 0.0;
 	Eigen::VectorXd v = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
 	const VecDeriv &sofaV = d_v.getValue();

@@ -152,7 +152,7 @@ void BaseCosseratMapping<TIn1, TIn2, TOut>::update_geometry_info()
                     curv_abs_frames[i] - curv_abs_section[m_indicesVectors.back() - 1]);
     }
 
-    for (auto j = 0; j < sz - 1; ++j)
+    for (std::size_t j = 0; j + 1 < curv_abs_section.size(); ++j)
     {
         m_beamLengthVectors.emplace_back(curv_abs_section[j + 1] - curv_abs_section[j]);
     }
