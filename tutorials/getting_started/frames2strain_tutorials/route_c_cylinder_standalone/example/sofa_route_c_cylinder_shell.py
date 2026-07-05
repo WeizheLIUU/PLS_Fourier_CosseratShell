@@ -1,4 +1,6 @@
-"""SOFA Cosserat shell scene using the 0-order PCS rod model."""
+"""SOFA Cosserat shell scene using the 0-order PCS rod model.
+We must use eigen_lu solver, because our A matrix is not diagonal matrix.
+"""
 
 import math
 
@@ -6,7 +8,7 @@ import Sofa
 
 
 N_RODS = 6
-N_SECTIONS =6
+N_SECTIONS =8
 TRANSVERSE_REFINEMENT = 1
 
 RADIUS = 0.05
@@ -14,12 +16,12 @@ SHELL_GEOMETRY = "cylinder"  # options: "cylinder", "plate", "custom"
 SHELL_CLOSED = True
 SHELL_WIDTH = 2.0 * RADIUS
 CUSTOM_BASE_POSITIONS = []
-LENGTH = 1.0
+LENGTH = 1
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
-RAYLEIGH_MASS = 0.2
-RAYLEIGH_STIFFNESS = 0.2
+RAYLEIGH_MASS = 0.05
+RAYLEIGH_STIFFNESS = 0.05
 SHOW_RIGID_FRAMES = True
 SHOW_ROD_CENTERLINES = False
 RIGID_FRAME_SCALE = 0.02
@@ -27,6 +29,11 @@ ROD_VISUAL_LINE_WIDTH = 4.0
 SAMPLES_PER_STRIP = 2
 SAMPLES_PER_SECTION = 1
 CLAMP_BASE = True
+CLAMP_STIFFNESS = 1.0e10
+MOUSE_ATTACH_ENABLED = True
+MOUSE_ATTACH_BUTTON = "Right"
+MOUSE_ATTACH_STIFFNESS = 300.0
+MOUSE_ATTACH_ARROW_SIZE = 0.05
 
 LOAD_FORCE = [0.0, 0.0, -0.0]
 LOAD_MOMENT = [0, 0.0, 0.0]
@@ -43,7 +50,7 @@ LOAD_RAMP_PROFILE = "linear"  # options: "linear", "smoothstep", "sine"
 
 GRAVITY_ENABLED = True
 GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
-GRAVITY = [0.0, 0.0, -9]
+GRAVITY = [0.0, 0.0, -40]
 
 MASS_DENSITY = 1.0
 MASS_THICKNESS = 0.01
@@ -58,7 +65,7 @@ FRAME_INTERACTION_MASS = False
 FRAME_INTERACTION_MASS_SCALE = 1.0
 
 SHELL_YOUNG_MODULUS = 2.0e5
-PLATE_YOUNG_MODULUS = 2.0e7
+PLATE_YOUNG_MODULUS = 2.0e5
 SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.01
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
@@ -68,9 +75,9 @@ SHELL_MASS_MODEL = "zeta"  # options: "zeta", "diagonal"
 SHELL_IMPLICIT_PRESET = "strict"  # options: "strict", "fast"
 SHELL_GEOMETRIC_STIFFNESS = True
 
-LINEAR_SOLVER = "auto"  # options: "auto", "cg", "parallel_cg", "eigen_lu", "ldl", "svd"
-CG_ITERATIONS = 200
-CG_TOLERANCE = 1.0e-9
+LINEAR_SOLVER = "eigen_lu"  # options: "auto", "cg", "parallel_cg", "eigen_lu", "eigen_qr", "ldl", "svd"
+CG_ITERATIONS = 25
+CG_TOLERANCE = 1.0e-6
 CG_THRESHOLD = 1.0e-9
 CG_WARM_START = False
 CG_TEMPLATE = "CompressedRowSparseMatrixMat6x6d"
@@ -418,6 +425,7 @@ def _add_required_plugins(root):
         "Sofa.Component.Topology.Container.Constant",
         "Sofa.Component.Visual",
         "Sofa.GL.Component.Rendering3D",
+        "Sofa.GUI.Component",
         "Cosserat",
         "MultiThreading",
     ]:
@@ -428,6 +436,9 @@ def _add_linear_solver(parent):
     solver_kind = _dynamic_linear_solver_kind()
     if solver_kind in ("eigen_lu", "eigen_sparse_lu", "lu", "sparse_lu"):
         parent.addObject("EigenSparseLU", name="linear_solver", template="CompressedRowSparseMatrixd")
+        return
+    if solver_kind in ("eigen_qr", "eigen_sparse_qr", "qr", "sparse_qr"):
+        parent.addObject("EigenSparseQR", name="linear_solver", template="CompressedRowSparseMatrixd")
         return
     if solver_kind in ("ldl", "sparse_ldl", "direct"):
         parent.addObject("SparseLDLSolver", name="linear_solver", template="CompressedRowSparseMatrixd")
@@ -464,6 +475,13 @@ def createScene(root):
     root.gravity = GRAVITY if _use_sofa_frame_gravity() else [0.0, 0.0, 0.0]
     root.dt = TIME_STEP
     root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    if MOUSE_ATTACH_ENABLED:
+        root.addObject(
+            "AttachBodyButtonSetting",
+            button=MOUSE_ATTACH_BUTTON,
+            stiffness=MOUSE_ATTACH_STIFFNESS,
+            arrowSize=MOUSE_ATTACH_ARROW_SIZE,
+        )
     root.addObject("FreeMotionAnimationLoop")
     root.addObject("NNCGConstraintSolver", tolerance=1e-6, maxIterations=500)
 
@@ -512,8 +530,8 @@ def createScene(root):
             base_node.addObject(
                 "RestShapeSpringsForceField",
                 name="base_spring",
-                stiffness=1.0e10,
-                angularStiffness=1.0e10,
+                stiffness=CLAMP_STIFFNESS,
+                angularStiffness=CLAMP_STIFFNESS,
                 external_points=[0],
                 mstate="@base_mo",
                 points=[0],
@@ -534,8 +552,8 @@ def createScene(root):
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_base_spring",
-                stiffness=1.0e10,
-                angularStiffness=1.0e10,
+                stiffness=CLAMP_STIFFNESS,
+                angularStiffness=CLAMP_STIFFNESS,
                 external_points=[0],
                 mstate="@FramesMO",
                 points=[0],
