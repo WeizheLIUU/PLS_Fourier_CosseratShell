@@ -10,30 +10,31 @@ N_SECTIONS = 8
 TRANSVERSE_REFINEMENT = 1
 
 RADIUS = 0.05
-SHELL_GEOMETRY = "plate"
-SHELL_CLOSED = False
+RADIUS_rod=0.005
+SHELL_GEOMETRY = "cylinder"
+SHELL_CLOSED = True
 SHELL_WIDTH = 2.0 * RADIUS
 CUSTOM_BASE_POSITIONS = []
-LENGTH = 0.3
+LENGTH = 1
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
 RAYLEIGH_MASS = 0.05
 RAYLEIGH_STIFFNESS = 0.05
 SHOW_RIGID_FRAMES = True
-SHOW_ROD_CENTERLINES = False
-RIGID_FRAME_SCALE = 0.008
-ROD_VISUAL_LINE_WIDTH = 0.01
+SHOW_ROD_CENTERLINES = True
+RIGID_FRAME_SCALE = 0.02
+ROD_VISUAL_LINE_WIDTH = 0.00001
 SAMPLES_PER_STRIP = 2
-SAMPLES_PER_SECTION = 1
+SAMPLES_PER_SECTION = 2
 CLAMP_BASE = True
 CLAMP_STIFFNESS = 1.0e10
 MOUSE_ATTACH_ENABLED = True
 MOUSE_ATTACH_BUTTON = "Left"
 MOUSE_ATTACH_STIFFNESS = 300.0
-MOUSE_ATTACH_ARROW_SIZE = 0.05
+MOUSE_ATTACH_ARROW_SIZE = 0.01
 
-LOAD_FORCE = [0.0, 0.0, -0.0]
+LOAD_FORCE = [-0, 0.0, -0.0]
 LOAD_MOMENT = [0, 0.0, 0.0]
 LOAD_TARGET = "shell"
 FRAME_LOAD_BACKEND = "mapping"
@@ -525,7 +526,7 @@ def createScene(root):
             input2=base_mo.getLinkPath(),
             output=rod_mo.getLinkPath(),
             debug=0,
-            radius=RADIUS,
+            radius=RADIUS_rod,
             color=[0.0, 0.8, 0.25, 0.8],
         )
         if _use_native_frame_load():
