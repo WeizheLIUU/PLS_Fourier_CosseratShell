@@ -44,6 +44,7 @@ using Mat12d = Eigen::Matrix<double, 12, 12>;
 using Mat12x = Eigen::Matrix<double, 12, Eigen::Dynamic>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
+using AdCache = std::vector<std::vector<Mat6d>>;
 using RodState = Cosserat::shell::RodState;
 using SectionStrains = Cosserat::shell::SectionStrains;
 using StartPoses = Cosserat::shell::StartPoses;
@@ -99,6 +100,17 @@ struct ShellState {
 	Vec6d xi1 = Vec6d::Zero();
 	Vec6d xi2 = Vec6d::Zero();
 	Vec12d Xi = Vec12d::Zero();
+};
+
+struct StripTopologyContext {
+	unsigned int strip = 0;
+	unsigned int leftRod = 0;
+	unsigned int rightRod = 0;
+	std::vector<int> active;
+	std::vector<int> activePos;
+	Eigen::Index m = 0;
+	std::vector<std::array<int, 6>> leftSectionLocals;
+	std::vector<std::array<int, 6>> rightSectionLocals;
 };
 
 struct ZetaSecond {
@@ -323,6 +335,7 @@ public:
 	std::vector<Transform> rodBases;
 	std::vector<GaussPoint> gaussPoints;
 	std::vector<Vec12d> referenceXi;
+	std::vector<StripTopologyContext> stripTopologyCache;
 	bool useEnergyGradientResidual = false;
 	bool parallelAssembly = false;
 	unsigned int parallelAssemblyThreads = 0;
@@ -603,6 +616,7 @@ public:
 		}
 
 		buildStripMaterialMatrices();
+		buildStripTopologyCache();
 		buildGaussPoints();
 		invalidateCache();
 	}
@@ -613,6 +627,29 @@ public:
 		stripMaterialH.reserve(stripCount());
 		for (unsigned int strip = 0; strip < stripCount(); ++strip)
 			stripMaterialH.push_back(H);
+	}
+
+	void buildStripTopologyCache()
+	{
+		stripTopologyCache.clear();
+		stripTopologyCache.reserve(stripCount());
+		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
+			const auto [left, right] = stripPair(strip);
+			StripTopologyContext topo;
+			topo.strip = strip;
+			topo.leftRod = left;
+			topo.rightRod = right;
+			topo.active = activeDofs(nSections, left, right);
+			topo.activePos = activePositions(qSize(), topo.active);
+			topo.m = static_cast<Eigen::Index>(topo.active.size());
+			topo.leftSectionLocals.reserve(nSections);
+			topo.rightSectionLocals.reserve(nSections);
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				topo.leftSectionLocals.push_back(sectionLocalIndices(nSections, left, sec, topo.activePos));
+				topo.rightSectionLocals.push_back(sectionLocalIndices(nSections, right, sec, topo.activePos));
+			}
+			stripTopologyCache.push_back(std::move(topo));
+		}
 	}
 
 	const Mat12d &materialMatrixForStrip(const unsigned int strip) const
@@ -636,14 +673,14 @@ public:
 				referenceXi.push_back(shellStrain(q, starts, rodPointStates, gp).Xi);
 	}
 
-	void invalidateCache()
-	{
-		assemblyCacheValid = false;
-		assemblyCacheHasTangent = false;
-		assemblyCacheGeometric = false;
-		assemblyCacheX.clear();
-		assemblyCache = AssemblyResult();
-	}
+		void invalidateCache()
+		{
+			assemblyCacheValid = false;
+			assemblyCacheHasTangent = false;
+			assemblyCacheGeometric = false;
+			assemblyCacheX.clear();
+			assemblyCache = AssemblyResult();
+		}
 
 	bool sameCoords(const VecCoord &a, const VecCoord &b) const
 	{
@@ -656,22 +693,22 @@ public:
 		return true;
 	}
 
-	const AssemblyResult &assembleCached(const VecCoord &x,
+		const AssemblyResult &assembleCached(const VecCoord &x,
 										 const bool needTangent,
 										 const bool needGeometric)
-	{
-		const bool cacheUsable = assemblyCacheValid
+		{
+			const bool cacheUsable = assemblyCacheValid
 							  && sameCoords(assemblyCacheX, x)
 							  && (!needTangent || (assemblyCacheHasTangent && assemblyCacheGeometric == needGeometric));
-		if (!cacheUsable) {
-			assemblyCache = assemble(x, needTangent, needGeometric);
-			assemblyCacheX = x;
-			assemblyCacheValid = true;
-			assemblyCacheHasTangent = needTangent;
-			assemblyCacheGeometric = needGeometric;
+			if (!cacheUsable) {
+				assemblyCache = assemble(x, needTangent, needGeometric);
+				assemblyCacheX = x;
+				assemblyCacheValid = true;
+				assemblyCacheHasTangent = needTangent;
+				assemblyCacheGeometric = needGeometric;
+			}
+			return assemblyCache;
 		}
-		return assemblyCache;
-	}
 
 	struct SecondTrace {
 		std::vector<MatX6d> zetaStarts;
@@ -707,10 +744,12 @@ public:
 		unsigned int strip = 0;
 		unsigned int leftRod = 0;
 		unsigned int rightRod = 0;
-		std::vector<int> active;
-		std::vector<int> activePos;
-		Eigen::Index m = 0;
-		FirstTrace exactLeft;
+	std::vector<int> active;
+	std::vector<int> activePos;
+	Eigen::Index m = 0;
+	std::vector<std::array<int, 6>> leftSectionLocals;
+	std::vector<std::array<int, 6>> rightSectionLocals;
+	FirstTrace exactLeft;
 		FirstTrace exactRight;
 		FirstTrace taylorLeft;
 		FirstTrace taylorRight;
@@ -724,33 +763,34 @@ public:
 		const RodCompactTrace *rightCompact = nullptr;
 	};
 
-		AssemblyResult assemble(const VecCoord &x, const bool needTangent, const bool needGeometric) const
-		{
-			const bool useTangentBlocks = needTangent;
+	AssemblyResult assemble(const VecCoord &x, const bool needTangent, const bool needGeometric) const
+	{
+		const bool useTangentBlocks = needTangent;
 		AssemblyResult result = makeEmptyAssembly(needTangent, useTangentBlocks);
 
 		const auto q = toSectionStrains(x, nRods, nSections);
 		const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, xNodes);
-			const ExactStepCache exactSteps = needTangent ? buildExactStepCache(q) : ExactStepCache{};
-			const ExactPointCache exactPointSteps = needTangent ? buildExactPointStepCache(q, starts) : ExactPointCache{};
-			const RodPointCache rodPointStates = needTangent
-													? rodPointCacheFromExactPointSteps(exactPointSteps)
-													: buildRodPointCache(q, starts);
-			const RodCompactTraceCache compactTraceCache =
-					needTangent ? buildRodCompactTraceCache(q, exactSteps) : RodCompactTraceCache{};
-			std::vector<StripAssemblyContext> stripContexts;
-			stripContexts.reserve(stripCount());
-			for (unsigned int strip = 0; strip < stripCount(); ++strip)
-				stripContexts.push_back(buildStripContext(q, strip, needTangent, exactSteps, compactTraceCache));
+		const AdCache adCache = buildAdCache(q);
+		const ExactStepCache exactSteps = needTangent ? buildExactStepCache(q) : ExactStepCache{};
+		const ExactPointCache exactPointSteps = needTangent ? buildExactPointStepCache(q, starts) : ExactPointCache{};
+		const RodPointCache rodPointStates = needTangent
+												? rodPointCacheFromExactPointSteps(exactPointSteps)
+												: buildRodPointCache(q, starts);
+		const RodCompactTraceCache compactTraceCache =
+				needTangent ? buildRodCompactTraceCache(q, adCache, exactSteps) : RodCompactTraceCache{};
+		std::vector<StripAssemblyContext> stripContexts;
+		stripContexts.reserve(stripCount());
+		for (unsigned int strip = 0; strip < stripCount(); ++strip)
+			stripContexts.push_back(buildStripContext(q, adCache, strip, needTangent, exactSteps, compactTraceCache));
 
 		if (shouldUseParallelAssembly(needTangent))
-			return assembleParallel(q, starts, rodPointStates, exactPointSteps, stripContexts,
+			return assembleParallel(q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
 									needTangent, needGeometric, useTangentBlocks);
 
-		addGaussRange(result, q, starts, rodPointStates, exactPointSteps, stripContexts,
+		addGaussRange(result, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
 					  needTangent, needGeometric, 0, gaussPoints.size());
-		return result;
-	}
+			return result;
+		}
 
 private:
 	using SectionStrains = std::vector<std::vector<Vec6d>>;
@@ -797,27 +837,28 @@ private:
 		return result;
 	}
 
-	bool shouldUseParallelAssembly(const bool needTangent) const
-	{
-		return needTangent
-			&& parallelAssembly
-			&& gaussPoints.size() >= static_cast<std::size_t>(parallelAssemblyMinGaussPoints)
-			&& assemblyThreadCount() > 1;
-	}
+		bool shouldUseParallelAssembly(const bool needTangent) const
+		{
+			SOFA_UNUSED(needTangent);
+			return parallelAssembly
+				&& gaussPoints.size() >= static_cast<std::size_t>(parallelAssemblyMinGaussPoints)
+				&& assemblyThreadCount() > 1;
+		}
 
-	unsigned int assemblyThreadCount() const
-	{
-		const unsigned int hardware = std::max(1u, std::thread::hardware_concurrency());
-		const unsigned int autoThreads = std::min(8u, hardware);
-		const unsigned int requested = parallelAssemblyThreads == 0
+		unsigned int assemblyThreadCount() const
+		{
+			const unsigned int hardware = std::max(1u, std::thread::hardware_concurrency());
+			const unsigned int autoThreads = hardware;
+			const unsigned int requested = parallelAssemblyThreads == 0
 										   ? autoThreads
 										   : parallelAssemblyThreads;
-		return std::max(1u, std::min<unsigned int>(requested, static_cast<unsigned int>(gaussPoints.size())));
-	}
+			return std::max(1u, std::min<unsigned int>(requested, static_cast<unsigned int>(gaussPoints.size())));
+		}
 
 	void addGaussContribution(AssemblyResult &result,
 							  const SectionStrains &q,
 							  const StartPoses &starts,
+							  const AdCache &adCache,
 							  const RodPointCache &rodPointStates,
 							  const ExactPointCache &exactPointSteps,
 							  const std::vector<StripAssemblyContext> &stripContexts,
@@ -835,11 +876,11 @@ private:
 
 		const auto &context = stripContexts[gp.strip];
 		if (needTangent) {
-			Cache cache = buildCacheSecond(q, starts, exactPointSteps, gp, state, context, S);
+			Cache cache = buildCacheSecond(q, starts, adCache, exactPointSteps, gp, state, context, S);
 			cache.materialH = Hg;
 			addForceAndTangent(result, gp.weight, context, cache, needGeometric);
 		} else {
-			Cache cache = buildCacheFirst(q, starts, gp, state, context, S);
+			Cache cache = buildCacheFirst(q, starts, adCache, gp, state, context, S);
 			cache.materialH = Hg;
 			addForceOnly(result, gp.weight, context.active, cache);
 		}
@@ -848,6 +889,7 @@ private:
 	void addGaussRange(AssemblyResult &result,
 					   const SectionStrains &q,
 					   const StartPoses &starts,
+					   const AdCache &adCache,
 					   const RodPointCache &rodPointStates,
 					   const ExactPointCache &exactPointSteps,
 					   const std::vector<StripAssemblyContext> &stripContexts,
@@ -857,48 +899,49 @@ private:
 					   const std::size_t end) const
 	{
 		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex)
-			addGaussContribution(result, q, starts, rodPointStates, exactPointSteps, stripContexts,
+			addGaussContribution(result, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
 								 needTangent, needGeometric, gpIndex);
 	}
 
-	AssemblyResult assembleParallel(const SectionStrains &q,
-									const StartPoses &starts,
-									const RodPointCache &rodPointStates,
-									const ExactPointCache &exactPointSteps,
-									const std::vector<StripAssemblyContext> &stripContexts,
-									const bool needTangent,
-									const bool needGeometric,
-									const bool useTangentBlocks) const
-	{
-		const unsigned int threadCount = assemblyThreadCount();
-		const std::size_t n = gaussPoints.size();
-		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
-		std::vector<std::future<AssemblyResult>> futures;
-		futures.reserve(threadCount);
+		AssemblyResult assembleParallel(const SectionStrains &q,
+										const StartPoses &starts,
+										const AdCache &adCache,
+										const RodPointCache &rodPointStates,
+										const ExactPointCache &exactPointSteps,
+										const std::vector<StripAssemblyContext> &stripContexts,
+										const bool needTangent,
+										const bool needGeometric,
+										const bool useTangentBlocks) const
+		{
+			const unsigned int threadCount = assemblyThreadCount();
+			const std::size_t n = gaussPoints.size();
+			const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
+			std::vector<std::future<AssemblyResult>> futures;
+			futures.reserve(threadCount);
 
-		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
-			const std::size_t end = std::min(n, begin + chunkSize);
-			futures.emplace_back(std::async(std::launch::async,
-											[this, &q, &starts, &rodPointStates, &exactPointSteps, &stripContexts, needTangent, needGeometric, useTangentBlocks, begin, end]() {
-												AssemblyResult local = makeEmptyAssembly(needTangent, useTangentBlocks);
-												addGaussRange(local, q, starts, rodPointStates, exactPointSteps, stripContexts,
-															  needTangent, needGeometric, begin, end);
-												return local;
-											}));
-		}
+			for (std::size_t begin = 0; begin < n; begin += chunkSize) {
+				const std::size_t end = std::min(n, begin + chunkSize);
+												futures.emplace_back(std::async(std::launch::async,
+												[this, &q, &starts, &adCache, &rodPointStates, &exactPointSteps, &stripContexts, needTangent, needGeometric, useTangentBlocks, begin, end]() {
+													AssemblyResult local = makeEmptyAssembly(needTangent, useTangentBlocks);
+													addGaussRange(local, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
+																  needTangent, needGeometric, begin, end);
+													return local;
+												}));
+			}
 
-		AssemblyResult result = makeEmptyAssembly(needTangent, useTangentBlocks);
-		for (auto &future : futures) {
-			AssemblyResult local = future.get();
-			result.force.noalias() += local.force;
-			if (needTangent && result.tangentBlocks && local.tangentBlocks)
-				mergeTangentBlocks(*result.tangentBlocks, *local.tangentBlocks);
-			else if (needTangent)
-				result.tangent.noalias() += local.tangent;
-			result.energy += local.energy;
+			AssemblyResult result = makeEmptyAssembly(needTangent, useTangentBlocks);
+			for (auto &future : futures) {
+				AssemblyResult local = future.get();
+				result.force.noalias() += local.force;
+				if (needTangent && result.tangentBlocks && local.tangentBlocks)
+					mergeTangentBlocks(*result.tangentBlocks, *local.tangentBlocks);
+				else if (needTangent)
+					result.tangent.noalias() += local.tangent;
+				result.energy += local.energy;
+			}
+			return result;
 		}
-		return result;
-	}
 
 	void buildGaussPoints()
 	{
@@ -931,6 +974,15 @@ private:
 		}
 	}
 
+	AdCache buildAdCache(const SectionStrains &q) const
+	{
+		AdCache cache(nRods, std::vector<Mat6d>(nSections));
+		for (unsigned int rod = 0; rod < nRods; ++rod)
+			for (unsigned int sec = 0; sec < nSections; ++sec)
+				cache[rod][sec] = adSE3(q[rod][sec]);
+		return cache;
+	}
+
 	double stripWidth(const unsigned int strip) const
 	{
 		const auto [left, right] = stripPair(strip);
@@ -953,7 +1005,9 @@ private:
 		SOFA_UNUSED(starts);
 		ShellState state;
 		state.strip = gp.strip;
-		const auto [left, right] = stripPair(gp.strip);
+		const StripTopologyContext &topo = stripTopologyCache[gp.strip];
+		const unsigned int left = topo.leftRod;
+		const unsigned int right = topo.rightRod;
 		state.leftRod = left;
 		state.rightRod = right;
 		state.left = rodPointStates[left][gp.axialPoint];
@@ -1082,7 +1136,7 @@ private:
 	zetaTraceExactLocal(const std::vector<std::vector<Vec6d>> &q,
 						const unsigned int rod,
 						const std::vector<int> &active,
-						const std::vector<int> &activePos,
+						const std::vector<std::array<int, 6>> &sectionLocals,
 						const ExactStepCache &exactSteps) const
 	{
 		SOFA_UNUSED(q);
@@ -1095,7 +1149,7 @@ private:
 
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
+			const auto &secLocal = sectionLocals[sec];
 			const Mat6d &P = exactSteps[rod][sec].P;
 			const Mat6d &Jloc = exactSteps[rod][sec].Jloc;
 			MatX6d zetaEnd = zetaStart * P.transpose();
@@ -1129,8 +1183,10 @@ private:
 	}
 
 	SecondTrace zetaTraceTaylor1SecondCompactRod(const std::vector<std::vector<Vec6d>> &q,
-												 const unsigned int rod) const
+												 const unsigned int rod,
+												 const AdCache &adCache) const
 	{
+		SOFA_UNUSED(q);
 		const Eigen::Index r = rodDofCount();
 		MatX6d zetaStart = MatX6d::Zero(r, 6);
 		Tensor6 ZStart = Tensor6::zero(r);
@@ -1147,7 +1203,7 @@ private:
 			trace.ZStarts.push_back(std::move(ZPrefix));
 
 			const double Lk = xNodes[sec + 1] - xNodes[sec];
-			const Mat6d A = adSE3(q[rod][sec]);
+			const Mat6d &A = adCache[rod][sec];
 			const Mat6d M = Mat6d::Identity() - Lk * A;
 			const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
 			MatX6d zetaEnd = zetaStart * M.transpose();
@@ -1168,12 +1224,14 @@ private:
 	}
 
 	RodCompactTraceCache buildRodCompactTraceCache(const std::vector<std::vector<Vec6d>> &q,
+												   const AdCache &adCache,
 												   const ExactStepCache &exactSteps) const
 	{
 		RodCompactTraceCache cache(nRods);
 		for (unsigned int rod = 0; rod < nRods; ++rod) {
 			cache[rod].exactStarts = zetaTraceExactCompactRod(q, rod, exactSteps);
-			cache[rod].second = zetaTraceTaylor1SecondCompactRod(q, rod);
+			if (!useEnergyGradientResidual)
+				cache[rod].second = zetaTraceTaylor1SecondCompactRod(q, rod, adCache);
 		}
 		return cache;
 	}
@@ -1209,22 +1267,18 @@ private:
 	ZetaFirst zetaExactLocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
 									const unsigned int rod,
 									const GaussPoint &gp,
-									const std::vector<int> &active,
-									const std::vector<int> &activePos,
+									const std::vector<std::array<int, 6>> &sectionLocals,
 									const std::vector<MatX6d> &traceStarts,
 									const ExactPointCache &exactPointSteps) const
 	{
-		SOFA_UNUSED(active);
-		const Mat6d A = adSE3(q[rod][gp.section]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, gp.section, activePos);
+		SOFA_UNUSED(q);
+		const auto &secLocal = sectionLocals[gp.section];
 		const ExactPointStep &step = exactPointSteps[rod][gp.axialPoint];
 
 		ZetaFirst out;
 		out.zetaStart = traceStarts[gp.section];
 		out.zeta = out.zetaStart * step.P.transpose();
 		addLocalDxiNT(out.zeta, secLocal, step.Jloc);
-		out.dzetaDs = -out.zeta * A.transpose();
-		addLocalDxiNT(out.dzetaDs, secLocal, Mat6d::Identity());
 		return out;
 	}
 
@@ -1235,24 +1289,24 @@ private:
 									  const std::vector<MatX6d> &traceStarts,
 									  const ExactPointCache &exactPointSteps) const
 	{
-		const Mat6d A = adSE3(q[rod][gp.section]);
+		SOFA_UNUSED(q);
 		const ExactPointStep &step = exactPointSteps[rod][gp.axialPoint];
 
 		ZetaFirst out;
 		out.zetaStart = traceStarts[gp.section];
 		out.zeta = out.zetaStart * step.P.transpose();
 		addSectionDxiNT(out.zeta, gp.section, step.Jloc, prefixRows);
-		out.dzetaDs = -out.zeta * A.transpose();
-		addSectionDxiNT(out.dzetaDs, gp.section, Mat6d::Identity(), prefixRows);
 		return out;
 	}
 
 	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
 	zetaTraceTaylor1Local(const std::vector<std::vector<Vec6d>> &q,
 						  const unsigned int rod,
-						  const std::vector<int> &activePos,
-						  const Eigen::Index m) const
+						  const std::vector<std::array<int, 6>> &sectionLocals,
+						  const Eigen::Index m,
+						  const AdCache &adCache) const
 	{
+		SOFA_UNUSED(q);
 		MatX6d zetaStart = MatX6d::Zero(m, 6);
 		std::vector<MatX6d> starts;
 		std::vector<MatX6d> ends;
@@ -1261,8 +1315,8 @@ private:
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
 			const double Lk = xNodes[sec + 1] - xNodes[sec];
-			const Mat6d A = adSE3(q[rod][sec]);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
+			const Mat6d &A = adCache[rod][sec];
+			const auto &secLocal = sectionLocals[sec];
 			const Mat6d M = Mat6d::Identity() - Lk * A;
 			const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
 			MatX6d zetaEnd = zetaStart * M.transpose();
@@ -1276,12 +1330,14 @@ private:
 	ZetaFirst zetaTaylor1LocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
 									  const unsigned int rod,
 									  const GaussPoint &gp,
-									  const std::vector<int> &activePos,
+									  const std::vector<std::array<int, 6>> &sectionLocals,
 									  const Eigen::Index,
-									  const std::vector<MatX6d> &traceStarts) const
+									  const std::vector<MatX6d> &traceStarts,
+									  const AdCache &adCache) const
 	{
-		const Mat6d A = adSE3(q[rod][gp.section]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, gp.section, activePos);
+		SOFA_UNUSED(q);
+		const Mat6d &A = adCache[rod][gp.section];
+		const auto &secLocal = sectionLocals[gp.section];
 		const Mat6d M = Mat6d::Identity() - gp.s * A;
 		const Mat6d N = gp.s * Mat6d::Identity() - 0.5 * gp.s * gp.s * A;
 		ZetaFirst out;
@@ -1295,9 +1351,11 @@ private:
 
 	SecondTrace zetaTraceTaylor1SecondLocal(const std::vector<std::vector<Vec6d>> &q,
 											const unsigned int rod,
-											const std::vector<int> &activePos,
-											const Eigen::Index m) const
+											const std::vector<std::array<int, 6>> &sectionLocals,
+											const Eigen::Index m,
+											const AdCache &adCache) const
 	{
+		SOFA_UNUSED(q);
 		MatX6d zetaStart = MatX6d::Zero(m, 6);
 		Tensor6 ZStart = Tensor6::zero(m);
 		SecondTrace trace;
@@ -1308,8 +1366,8 @@ private:
 			trace.zetaStarts.push_back(zetaStart);
 			trace.ZStarts.push_back(ZStart);
 			const double Lk = xNodes[sec + 1] - xNodes[sec];
-			const Mat6d A = adSE3(q[rod][sec]);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
+			const Mat6d &A = adCache[rod][sec];
+			const auto &secLocal = sectionLocals[sec];
 			const Mat6d M = Mat6d::Identity() - Lk * A;
 			const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
 			MatX6d zetaEnd = zetaStart * M.transpose();
@@ -1332,28 +1390,32 @@ private:
 	}
 
 	StripAssemblyContext buildStripContext(const std::vector<std::vector<Vec6d>> &q,
+										   const AdCache &adCache,
 										   const unsigned int strip,
 										   const bool needTangent,
 										   const ExactStepCache &exactSteps,
 										   const RodCompactTraceCache &compactTraceCache) const
 	{
-		const auto [left, right] = stripPair(strip);
+		const StripTopologyContext &topo = stripTopologyCache[strip];
+		const auto [left, right] = std::pair<unsigned int, unsigned int>{topo.leftRod, topo.rightRod};
 		StripAssemblyContext context;
 		context.strip = strip;
 		context.leftRod = left;
 		context.rightRod = right;
-		context.active = activeDofs(nSections, left, right);
-		context.activePos = activePositions(qSize(), context.active);
-		context.m = static_cast<Eigen::Index>(context.active.size());
+		context.active = topo.active;
+		context.activePos = topo.activePos;
+		context.m = topo.m;
+		context.leftSectionLocals = topo.leftSectionLocals;
+		context.rightSectionLocals = topo.rightSectionLocals;
 		if (needTangent) {
 			if (compactTraceCache.size() == nRods) {
 				context.leftCompact = &compactTraceCache[left];
 				context.rightCompact = &compactTraceCache[right];
 			} else {
-				context.exactLeft = zetaTraceExactLocal(q, left, context.active, context.activePos, exactSteps);
-				context.exactRight = zetaTraceExactLocal(q, right, context.active, context.activePos, exactSteps);
-				context.secondLeft = zetaTraceTaylor1SecondLocal(q, left, context.activePos, context.m);
-				context.secondRight = zetaTraceTaylor1SecondLocal(q, right, context.activePos, context.m);
+				context.exactLeft = zetaTraceExactLocal(q, left, context.active, topo.leftSectionLocals, exactSteps);
+				context.exactRight = zetaTraceExactLocal(q, right, context.active, topo.rightSectionLocals, exactSteps);
+				context.secondLeft = zetaTraceTaylor1SecondLocal(q, left, topo.leftSectionLocals, context.m, adCache);
+				context.secondRight = zetaTraceTaylor1SecondLocal(q, right, topo.rightSectionLocals, context.m, adCache);
 				const Eigen::Index r = rodDofCount();
 				context.exactCompactLeftStarts = compactTraceStarts(context.exactLeft.first, 0);
 				context.exactCompactRightStarts = compactTraceStarts(context.exactRight.first, r);
@@ -1361,8 +1423,8 @@ private:
 				context.secondCompactRight = compactSecondTrace(context.secondRight, r);
 			}
 		} else {
-			context.taylorLeft = zetaTraceTaylor1Local(q, left, context.activePos, context.m);
-			context.taylorRight = zetaTraceTaylor1Local(q, right, context.activePos, context.m);
+			context.taylorLeft = zetaTraceTaylor1Local(q, left, topo.leftSectionLocals, context.m, adCache);
+			context.taylorRight = zetaTraceTaylor1Local(q, right, topo.rightSectionLocals, context.m, adCache);
 		}
 		return context;
 	}
@@ -1370,12 +1432,14 @@ private:
 	ZetaSecond zetaTaylor1SecondLocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
 											 const unsigned int rod,
 											 const GaussPoint &gp,
-											 const std::vector<int> &activePos,
+											 const std::vector<std::array<int, 6>> &sectionLocals,
 											 const Eigen::Index,
-											 const SecondTrace &trace) const
+											 const SecondTrace &trace,
+											 const AdCache &adCache) const
 	{
-		const Mat6d A = adSE3(q[rod][gp.section]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, gp.section, activePos);
+		SOFA_UNUSED(q);
+		const Mat6d &A = adCache[rod][gp.section];
+		const auto &secLocal = sectionLocals[gp.section];
 		const Mat6d M = Mat6d::Identity() - gp.s * A;
 		const Mat6d N = gp.s * Mat6d::Identity() - 0.5 * gp.s * gp.s * A;
 
@@ -1409,9 +1473,11 @@ private:
 											   const unsigned int rod,
 											   const GaussPoint &gp,
 											   const Eigen::Index prefixRows,
-											   const SecondTrace &trace) const
+											   const SecondTrace &trace,
+											   const AdCache &adCache) const
 	{
-		const Mat6d A = adSE3(q[rod][gp.section]);
+		SOFA_UNUSED(q);
+		const Mat6d &A = adCache[rod][gp.section];
 		const Mat6d M = Mat6d::Identity() - gp.s * A;
 		const Mat6d N = gp.s * Mat6d::Identity() - 0.5 * gp.s * gp.s * A;
 
@@ -1453,11 +1519,11 @@ private:
 	{
 		const Eigen::Index m = context.m;
 		const ZetaFirst z0 = zetaExactLocalAtGauss(
-				q, state.leftRod, gp, context.active, context.activePos, context.exactLeft.first, exactPointSteps);
+				q, state.leftRod, gp, context.leftSectionLocals, context.exactLeft.first, exactPointSteps);
 		const ZetaFirst z1 = zetaExactLocalAtGauss(
-				q, state.rightRod, gp, context.active, context.activePos, context.exactRight.first, exactPointSteps);
-		const auto sec0 = sectionLocalIndices(nSections, state.leftRod, state.section, context.activePos);
-		const auto sec1 = sectionLocalIndices(nSections, state.rightRod, state.section, context.activePos);
+				q, state.rightRod, gp, context.rightSectionLocals, context.exactRight.first, exactPointSteps);
+		const auto &sec0 = context.leftSectionLocals[state.section];
+		const auto &sec1 = context.rightSectionLocals[state.section];
 
 		const Mat3d R0 = state.left.g.R;
 		const Mat3d R1 = state.right.g.R;
@@ -1647,6 +1713,7 @@ private:
 
 	Cache buildCacheFirst(const std::vector<std::vector<Vec6d>> &q,
 						  const std::vector<std::vector<Transform>> &starts,
+						  const AdCache &adCache,
 						  const GaussPoint &gp,
 						  const ShellState &state,
 						  const StripAssemblyContext &context,
@@ -1654,9 +1721,9 @@ private:
 	{
 		const Eigen::Index m = context.m;
 		const ZetaFirst d0 = zetaTaylor1LocalAtGauss(
-				q, state.leftRod, gp, context.activePos, m, context.taylorLeft.first);
+				q, state.leftRod, gp, context.leftSectionLocals, m, context.taylorLeft.first, adCache);
 		const ZetaFirst d1 = zetaTaylor1LocalAtGauss(
-				q, state.rightRod, gp, context.activePos, m, context.taylorRight.first);
+				q, state.rightRod, gp, context.rightSectionLocals, m, context.taylorRight.first, adCache);
 
 		Cache cache;
 		cache.S = S;
@@ -1674,6 +1741,7 @@ private:
 
 	Cache buildCacheSecond(const std::vector<std::vector<Vec6d>> &q,
 						   const std::vector<std::vector<Transform>> &starts,
+						   const AdCache &adCache,
 						   const ExactPointCache &exactPointSteps,
 						   const GaussPoint &gp,
 						   const ShellState &state,
@@ -1683,6 +1751,11 @@ private:
 		Cache cache;
 		cache.S = S;
 		const Eigen::Index prefixRows = static_cast<Eigen::Index>(6 * (gp.section + 1));
+		cache.compactRows = prefixRows;
+		cache.Bpcs = jacobianXiAnalyticCompact(q, starts, exactPointSteps, gp, state, context, prefixRows);
+		if (useEnergyGradientResidual)
+			return cache;
+
 		const SecondTrace &leftSecond = context.leftCompact
 											? context.leftCompact->second
 											: context.secondCompactLeft;
@@ -1690,11 +1763,9 @@ private:
 											 ? context.rightCompact->second
 											 : context.secondCompactRight;
 		ZetaSecond d0 = zetaTaylor1SecondCompactAtGauss(
-				q, state.leftRod, gp, prefixRows, leftSecond);
+				q, state.leftRod, gp, prefixRows, leftSecond, adCache);
 		ZetaSecond d1 = zetaTaylor1SecondCompactAtGauss(
-				q, state.rightRod, gp, prefixRows, rightSecond);
-		cache.compactRows = prefixRows;
-		cache.Bpcs = jacobianXiAnalyticCompact(q, starts, exactPointSteps, gp, state, context, prefixRows);
+				q, state.rightRod, gp, prefixRows, rightSecond, adCache);
 		cache.Axi1 = adSE3(state.xi1);
 		cache.Axi2 = adSE3(state.xi2);
 		const double leftScale = 1.0 - state.lambda;
@@ -2119,7 +2190,7 @@ private:
 };
 
 template<typename DataTypes>
-ShellHookeLawForceField<DataTypes>::ShellHookeLawForceField()
+	ShellHookeLawForceField<DataTypes>::ShellHookeLawForceField()
 	: d_nRods(initData(&d_nRods, 6u, "nRods", "Number of Cosserat rods around the cylindrical shell."))
 	, d_nSections(initData(&d_nSections, 3u, "nSections", "Number of PCS sections per rod."))
 	, d_length(initData(&d_length, Real(1.0), "length", "Cylinder length."))
@@ -2234,7 +2305,7 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 		return;
 	}
 
-	const bool precomputeTangent = d_cacheTangentOnForce.getValue() || d_useEnergyGradientResidual.getValue();
+	const bool precomputeTangent = d_cacheTangentOnForce.getValue();
 	const AssemblyResult &assembled = m_impl->assembleCached(
 			x, precomputeTangent, precomputeTangent && d_useGeometricStiffness.getValue());
 	if (d_enableDiagnostics.getValue()) {
