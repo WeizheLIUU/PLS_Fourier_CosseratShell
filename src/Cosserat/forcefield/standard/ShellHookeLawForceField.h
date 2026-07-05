@@ -67,7 +67,6 @@ public:
 protected:
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
-	sofa::Data<unsigned int> d_axialStrainOrder;
 	sofa::Data<Real> d_length;
 	sofa::Data<Real> d_radius;
 	sofa::Data<std::string> d_geometryMode;
@@ -80,14 +79,11 @@ protected:
 	sofa::Data<Real> d_shearCorrection;
 	sofa::Data<Real> d_drillingCorrection;
 	sofa::Data<bool> d_useGeometricStiffness;
+	sofa::Data<bool> d_useEnergyGradientResidual;
 	sofa::Data<bool> d_cacheTangentOnForce;
 	sofa::Data<bool> d_parallelAssembly;
 	sofa::Data<unsigned int> d_parallelAssemblyThreads;
-		sofa::Data<unsigned int> d_parallelAssemblyMinGaussPoints;
-		sofa::Data<bool> d_useLinearizedStiffness;
-		sofa::Data<bool> d_useUpdatedLinearization;
-		sofa::Data<unsigned int> d_updatedLinearizationRefreshSteps;
-		sofa::Data<Real> d_updatedLinearizationRefreshThreshold;
+	sofa::Data<unsigned int> d_parallelAssemblyMinGaussPoints;
 	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<Real> d_lastEnergy;

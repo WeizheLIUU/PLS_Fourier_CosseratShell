@@ -67,7 +67,7 @@ namespace Cosserat::mapping {
 							 "This parameter defines the index of the rigid "
 							 "base of Cosserat models, 0 by default this can"
 							 "take another value if the rigid base is given "
-							 "by another body.")) 
+							 "by another body."))
         
     {
         this->addUpdateCallback("updateFrames", {&d_curv_abs_section, &d_curv_abs_frames, &d_debug},
@@ -208,7 +208,6 @@ namespace Cosserat::mapping {
 			for(int j=0; j<6; j++){
 				strains[i][j] = xi[j];
 			}
-
 			g_prev = g_curr;
 				// std::cout<<"(out) Strain ["<<i<<"] :" << std::fixed << std::setprecision(16)<< strains[i]<<std::endl;
 		}
@@ -475,7 +474,6 @@ namespace Cosserat::mapping {
 			eta_b = b_projector.transpose() * velb_global;
 			
 			TangentVector output_vel = J1*eta_a + J2*eta_b;
-			
 			for(int k=0; k<6; k++){
 				strain_vel[i][k] = output_vel[k];
 			}
@@ -566,7 +564,6 @@ namespace Cosserat::mapping {
 				strain_i[j] = strainState[i][j];
 				lambda[j] = strainForces[i][j];
 			}
-
 			TangentVector Omega_i = dx * strain_i;
 
 			// std::cout<<"Omega_i: "<< Omega_i.transpose()<<std::endl;
@@ -684,7 +681,6 @@ namespace Cosserat::mapping {
 					strain[j] = strainState[strainIndex][j];
 					constraintValue[j] = val[j];
 				}
-
 				//computation of the jacobians
 				double dx = section.getLength();
 				TangentVector Omega = dx * strain;

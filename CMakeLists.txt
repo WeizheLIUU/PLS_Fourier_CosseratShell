@@ -45,7 +45,6 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/config.h.in
   ${SRC_ROOT_DIR}/fwd.h
   ${SRC_ROOT_DIR}/types.h
-  ${SRC_ROOT_DIR}/utils/HighOrderAxialTaylor.h
   ${SRC_ROOT_DIR}/mapping/CosseratGeometryMapping.h
   ${SRC_ROOT_DIR}/mapping/CosseratGeometryMapping.inl
   ${SRC_ROOT_DIR}/mapping/Strain2RigidCosseratMapping.h
@@ -53,11 +52,9 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/mapping/Frames2StrainCosseratMapping.h
   ${SRC_ROOT_DIR}/mapping/Frames2StrainCosseratMapping.inl
   ${SRC_ROOT_DIR}/utils/ShellKinematics.h
+  ${SRC_ROOT_DIR}/utils/ShellAssemblyCommon.h
   ${SRC_ROOT_DIR}/mapping/StrainAssemblyMapping.h
   ${SRC_ROOT_DIR}/mapping/StrainAssemblyMapping.inl
-  ${SRC_ROOT_DIR}/mapping/HighOrderAxialStrainMapping.h
-  ${SRC_ROOT_DIR}/mapping/HighOrderAxialStrainMapping.inl
-  ${SRC_ROOT_DIR}/mapping/HighOrderStrainToFrameMapping.h
   ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.h
   ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.inl
   ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.h
@@ -89,7 +86,6 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/forcefield/standard/HookeSeratPCSForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/HookeSeratPCSForceField.inl
   ${SRC_ROOT_DIR}/forcefield/standard/ShellHookeLawForceField.h
-  ${SRC_ROOT_DIR}/forcefield/standard/HighOrderStrainGradientForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/ShellPointWrenchForceField.h
   ${SRC_ROOT_DIR}/mass/CosseratMass.h
   # ${SRC_ROOT_DIR}/forcefield/experimental/CosseratInternalActuation.h
@@ -108,8 +104,6 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/mapping/Strain2RigidCosseratMapping.cpp
     ${SRC_ROOT_DIR}/mapping/Frames2StrainCosseratMapping.cpp
     ${SRC_ROOT_DIR}/mapping/StrainAssemblyMapping.cpp
-    ${SRC_ROOT_DIR}/mapping/HighOrderAxialStrainMapping.cpp
-    ${SRC_ROOT_DIR}/mapping/HighOrderStrainToFrameMapping.cpp
     ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.cpp
     ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.cpp
     ${SRC_ROOT_DIR}/mapping/CylinderShellFrameMapping.cpp
@@ -126,7 +120,6 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/forcefield/rigid/BeamHookeLawForceFieldRigid.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/HookeSeratPCSForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/ShellHookeLawForceField.cpp
-    ${SRC_ROOT_DIR}/forcefield/standard/HighOrderStrainGradientForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/ShellPointWrenchForceField.cpp
     ${SRC_ROOT_DIR}/mass/CosseratMass.cpp
     ${SRC_ROOT_DIR}/forcefield/experimental/CosseratInternalActuation.cpp

@@ -44,8 +44,6 @@ DENSITY = 1.0
 THICKNESS = 0.01
 DRILLING_ALPHA = 0.05
 MASS_SCALE = 80.0
-LUMPED_MASS = True
-MASS_FLOOR = 1.0e-8
 TOL = 2.0e-8
 
 
@@ -145,8 +143,6 @@ def _make_sofa_scene(q_ref: np.ndarray, q_test: np.ndarray, qdot: np.ndarray):
         shellThickness=THICKNESS,
         drillingAlpha=DRILLING_ALPHA,
         massScale=MASS_SCALE,
-        lumped=LUMPED_MASS,
-        massFloor=MASS_FLOOR,
         enableGravity=True,
         useContextGravity=False,
         gravity=GRAVITY.tolist(),
@@ -197,8 +193,8 @@ def main() -> int:
     env["ROUTE_C_DYN_THICKNESS"] = THICKNESS
     env["ROUTE_C_DYN_DRILLING_ALPHA"] = DRILLING_ALPHA
     env["ROUTE_C_DYN_MASS_SCALE"] = MASS_SCALE
-    env["ROUTE_C_DYN_LUMPED_MASS"] = LUMPED_MASS
-    env["ROUTE_C_DYN_MASS_FLOOR"] = MASS_FLOOR
+    env["ROUTE_C_DYN_LUMPED_MASS"] = False
+    env["ROUTE_C_DYN_MASS_FLOOR"] = 0.0
     env["ROUTE_C_GRAVITY"] = GRAVITY.copy()
     install_gauss_reference_internal_model(env, q_ref)
 
