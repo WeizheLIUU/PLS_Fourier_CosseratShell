@@ -1127,3 +1127,1014 @@ SHELL_ENERGY_GRADIENT_RESIDUAL = False
 除非只是为了和旧 Python/zeta 诊断做数值对照。
 
 当前也不建议为了稳定性改成 diagonal mass、mass floor、material-only fake preset 或 CG solver 路径，因为这些会改变当前希望保留的动力学模型或求解结构。
+
+## 23. SOFA 中的动力学平衡方程
+
+当前模型的自由度是 rod/shell 的 strain 坐标：
+
+$$
+q =
+\begin{bmatrix}
+\xi_0\\
+\xi_1\\
+\cdots\\
+\xi_{n-1}
+\end{bmatrix},
+\qquad
+\xi_i =
+\begin{bmatrix}
+\kappa_x & \kappa_y & \kappa_z & \epsilon_x & \epsilon_y & \epsilon_z
+\end{bmatrix}^T.
+$$
+
+其中前三个分量是角 strain，后三个分量是平移 strain。动力学残差可以写成：
+
+$$
+\mathcal{R}_{dyn}(q,\dot q,\ddot q)
+=
+M(q)\ddot q
++ c(q,\dot q)
++ D(q,\dot q)\dot q
++ R_{el}(q)
+- f_{ext}(q,t)
+=0.
+$$
+
+这里：
+
+$$
+M(q)\ddot q
+$$
+
+是惯性项，
+
+$$
+c(q,\dot q)
+$$
+
+是由构型相关质量矩阵带来的 convective / Coriolis-like 项，
+
+$$
+D(q,\dot q)\dot q
+$$
+
+是阻尼项，当前主要交给 SOFA 的 Rayleigh damping 或 solver 机制处理，
+
+$$
+R_{el}(q)
+=
+\frac{\partial E_{el}}{\partial q}
+$$
+
+是弹性能量梯度，也就是内力残差，
+
+$$
+f_{ext}
+$$
+
+是重力、鼠标交互、外部力、约束反力等外力。
+
+SOFA 里的 `ForceField::addForce` 不是直接加残差，而是给右端力向量加力。因此当前代码采用的符号是：
+
+$$
+f_{sofa}
+=
+f_{ext}
+- R_{el}(q)
+- c(q,\dot q)
+- D(q,\dot q)\dot q.
+$$
+
+然后 SOFA 的质量模块负责求解：
+
+$$
+M(q)\ddot q = f_{sofa}.
+$$
+
+所以从残差形式看：
+
+$$
+M(q)\ddot q
++ R_{el}(q)
++ c(q,\dot q)
++ D(q,\dot q)\dot q
+- f_{ext}
+=0.
+$$
+
+这和 `addForce` 里的符号是一致的：弹性内力和 convective 惯性都是负号加入 SOFA force vector。
+
+## 24. `ShellHookeLawForceField` 的能量、内力和切线
+
+当前 shell elastic energy 在 Gauss 点上积分：
+
+$$
+E_{el}(q)
+=
+\frac12
+\sum_g
+w_g
+\Delta\Xi_g(q)^T
+H_g
+\Delta\Xi_g(q),
+$$
+
+其中：
+
+$$
+\Delta\Xi_g(q)
+=
+\Xi_g(q)-\Xi_{g,0},
+$$
+
+$$
+H_g
+$$
+
+是 shell material stiffness，包含 stretching、bending、shear、twist 等材料刚度。
+
+当前推荐路径 `SHELL_ENERGY_GRADIENT_RESIDUAL=True` 使用能量梯度作为残差：
+
+$$
+R_{el}(q)
+=
+\frac{\partial E_{el}}{\partial q}
+=
+\sum_g
+w_g
+B_g(q)^T
+H_g
+\Delta\Xi_g(q),
+$$
+
+其中：
+
+$$
+B_g(q)
+=
+\frac{\partial \Xi_g(q)}{\partial q}.
+$$
+
+在 C++ 的 `addForce` 里，SOFA 需要的是力，不是残差，所以写入：
+
+$$
+f
+\mathrel{+}=
+-R_{el}(q).
+$$
+
+对应代码逻辑是：
+
+```cpp
+vec6ToDerivSubtract(f[i], fi, 1.0);
+```
+
+这里 `fi` 是对应自由度上的弹性残差块。
+
+当前切线使用 material tangent：
+
+$$
+K_{mat}(q)
+=
+\sum_g
+w_g
+B_g(q)^T
+H_g
+B_g(q).
+$$
+
+严格的完整 Hessian 应该是：
+
+$$
+K_{full}(q)
+=
+\frac{\partial R_{el}}{\partial q}
+=
+\sum_g
+w_g
+B_g^T H_g B_g
++
+\sum_g
+w_g
+\sum_a
+\left(H_g\Delta\Xi_g\right)_a
+\frac{\partial^2 \Xi_{g,a}}{\partial q^2}.
+$$
+
+第二项就是几何刚度 / geometric Hessian：
+
+$$
+K_{geo}(q)
+=
+\sum_g
+w_g
+\sum_a
+\left(H_g\Delta\Xi_g\right)_a
+\frac{\partial^2 \Xi_{g,a}}{\partial q^2}.
+$$
+
+当前稳定版本保留的是：
+
+$$
+K(q)\approx K_{mat}(q),
+$$
+
+也就是残差是非线性完整能量梯度，但切线只使用一阶 material 部分。这样不会改变 `addForce` 里的物理内力，只影响 Newton/implicit 求解时使用的线性化矩阵。
+
+这里需要特别区分“残差线性化”和“切线线性化”。
+
+当前推荐模型不是把残差线性化成：
+
+$$
+R_{lin}(q;q_0)
+=
+R(q_0)
++
+K(q_0)(q-q_0),
+$$
+
+也不是在参考构型附近直接使用：
+
+$$
+R_{lin}(q)
+=
+K(q_0)(q-q_0).
+$$
+
+如果这样做，内力会变成冻结在 \(q_0\) 附近的线性弹簧模型，大变形时能量和几何都会明显改变。
+
+当前实际做的是：
+
+$$
+R_{el}(q)
+=
+\sum_g
+w_g
+B_g(q)^T
+H_g
+\Delta\Xi_g(q),
+$$
+
+其中：
+
+$$
+B_g(q)
+=
+\frac{\partial \Xi_g(q)}{\partial q},
+\qquad
+\Delta\Xi_g(q)
+=
+\Xi_g(q)-\Xi_{g,0}.
+$$
+
+也就是说，`addForce` 每一步都用当前构型 \(q\) 重新计算：
+
+$$
+\Xi_g(q),
+\qquad
+B_g(q),
+\qquad
+\Delta\Xi_g(q),
+$$
+
+所以残差仍然是非线性的当前构型残差。
+
+被近似的是这个残差的导数。完整导数应该是：
+
+$$
+\frac{\partial R_{el}}{\partial q}
+=
+\sum_g
+w_g
+B_g(q)^T H_g B_g(q)
++
+\sum_g
+w_g
+\sum_a
+\left(H_g\Delta\Xi_g(q)\right)_a
+\frac{\partial^2\Xi_{g,a}(q)}{\partial q^2}.
+$$
+
+当前一阶切线只保留第一项：
+
+$$
+K_{1st}(q)
+=
+\sum_g
+w_g
+B_g(q)^T H_g B_g(q),
+$$
+
+丢掉二阶几何 Hessian：
+
+$$
+K_{geo}(q)
+=
+\sum_g
+w_g
+\sum_a
+\left(H_g\Delta\Xi_g(q)\right)_a
+\frac{\partial^2\Xi_{g,a}(q)}{\partial q^2}.
+$$
+
+所以当前模型可以概括为：
+
+$$
+\boxed{
+\text{residual is nonlinear, tangent is first-order/material approximation}
+}
+$$
+
+也就是：
+
+$$
+\boxed{
+R(q)\ \text{不冻结、不线性化；}
+\qquad
+K(q)\approx K_{1st}(q)
+}
+$$
+
+这也是为什么它比完整二阶 Hessian 便宜，同时又不是纯线性模型。
+
+SOFA 的 `addDForce` 计算：
+
+$$
+\delta f
+=
+-k_{factor} K(q)\delta q.
+$$
+
+对应代码逻辑是：
+
+```cpp
+df += -kFactor * K * dx;
+```
+
+`addKToMatrix` 加入全局矩阵时也是同一个符号：
+
+$$
+A
+\mathrel{+}=
+-k_{factor} K(q).
+$$
+
+`CACHE_TANGENT_ON_FORCE=True` 的含义是：如果同一步里 `addForce` 已经组装过切线，那么 `addDForce` 或 `addKToMatrix` 可以复用这个切线缓存，避免重复计算。它不改变公式，只改变计算顺序和速度。
+
+## 25. `CosseratMass` 的质量矩阵、eta 和 convective 项
+
+每个 Gauss 点处，局部 twist velocity 写成：
+
+$$
+\eta_g
+=
+\zeta_g(q)^T \dot q.
+$$
+
+其中：
+
+$$
+\eta_g =
+\begin{bmatrix}
+\omega_g\\
+v_g
+\end{bmatrix}
+\in \mathbb{R}^6,
+$$
+
+$$
+\zeta_g(q)
+$$
+
+是从 strain velocity 到 Gauss 点 body velocity 的投影矩阵。这里的 zeta 是当前 mass / inertia 模块使用的核心中间量。
+
+局部 6x6 惯性矩阵写成：
+
+$$
+\mathcal{M}_6
+=
+\begin{bmatrix}
+J_x & 0 & 0 & 0 & 0 & 0\\
+0 & J_y & 0 & 0 & 0 & 0\\
+0 & 0 & J_z & 0 & 0 & 0\\
+0 & 0 & 0 & m & 0 & 0\\
+0 & 0 & 0 & 0 & m & 0\\
+0 & 0 & 0 & 0 & 0 & m
+\end{bmatrix}.
+$$
+
+对于当前 shell-thickness 近似，代码中等价于：
+
+$$
+m=\rho h,
+\qquad
+J \sim \frac{\rho h^3}{12},
+$$
+
+然后根据 drilling 方向做一个系数缩放。
+
+全局质量矩阵为：
+
+$$
+M(q)
+=
+\sum_g
+w_g
+\zeta_g(q)
+\mathcal{M}_6
+\zeta_g(q)^T.
+$$
+
+所以 `addMDx` 做的是：
+
+$$
+y
+\mathrel{+}=
+\alpha M(q)x.
+$$
+
+`addMToMatrix` 做的是：
+
+$$
+A
+\mathrel{+}=
+m_{factor}M(q).
+$$
+
+`accFromF` 做的是：
+
+$$
+\ddot q
+=
+M(q)^{-1}f.
+$$
+
+由于质量矩阵依赖构型，完整惯性不只是：
+
+$$
+M(q)\ddot q.
+$$
+
+还需要 convective / Coriolis-like 项。当前代码里写成：
+
+$$
+c(q,\dot q)
+=
+c_{\dot\zeta}(q,\dot q)
++
+c_{ad}(q,\dot q).
+$$
+
+第一部分来自 zeta 随时间变化：
+
+$$
+c_{\dot\zeta}
+=
+\sum_g
+w_g
+\zeta_g
+\mathcal{M}_6
+\dot\zeta_g^T
+\dot q.
+$$
+
+第二部分来自 SE(3) body velocity 的伴随项：
+
+$$
+c_{ad}
+=
+-
+\sum_g
+w_g
+\zeta_g
+\operatorname{ad}_{\eta_g}^T
+\mathcal{M}_6
+\eta_g.
+$$
+
+其中：
+
+$$
+\eta_g = \zeta_g^T\dot q.
+$$
+
+因此：
+
+$$
+c(q,\dot q)
+=
+\sum_g
+w_g
+\zeta_g
+\left(
+\mathcal{M}_6\dot\zeta_g^T\dot q
+-
+\operatorname{ad}_{\eta_g}^T\mathcal{M}_6\eta_g
+\right).
+$$
+
+在 SOFA `addForce` 里，这个量按惯性残差的符号加入：
+
+$$
+f
+\mathrel{+}=
+-c(q,\dot q).
+$$
+
+所以开启：
+
+```python
+CONVECTIVE_INERTIA = True
+CONVECTIVE_ZDOT = True
+CONVECTIVE_AD = True
+```
+
+时，残差中包含：
+
+$$
+M(q)\ddot q + c(q,\dot q).
+$$
+
+关闭 `CONVECTIVE_INERTIA` 时，相当于残差里不再计算：
+
+$$
+c(q,\dot q).
+$$
+
+但质量矩阵：
+
+$$
+M(q)
+=
+\sum_g w_g\zeta_g\mathcal{M}_6\zeta_g^T
+$$
+
+仍然保留。
+
+## 26. SOFA mapping 的 `apply`、`applyJ`、`applyJT`
+
+SOFA mapping 的数学形式是：
+
+$$
+y = \varphi(x).
+$$
+
+其中 `x` 是 parent mechanical state，`y` 是 child mechanical state。
+
+`apply` 计算位置映射：
+
+$$
+y = \varphi(x).
+$$
+
+`applyJ` 计算速度或微分映射：
+
+$$
+\delta y
+=
+J_\varphi(x)\delta x,
+\qquad
+J_\varphi(x)
+=
+\frac{\partial \varphi}{\partial x}.
+$$
+
+`applyJT` 计算力的反向传递：
+
+$$
+f_x
+\mathrel{+}=
+J_\varphi(x)^T f_y.
+$$
+
+这是虚功一致性：
+
+$$
+\delta W
+=
+f_y^T\delta y
+=
+f_y^T J_\varphi\delta x
+=
+\left(J_\varphi^T f_y\right)^T\delta x.
+$$
+
+因此如果 shell forcefield 在 strain 坐标上给出力：
+
+$$
+f_q,
+$$
+
+mapping 会把它传回 frame：
+
+$$
+f_{frame}
+\mathrel{+}=
+J_{frame\rightarrow strain}^T f_q.
+$$
+
+这就是为什么 frame 上的鼠标交互、外力、约束可以和 strain-space shell forcefield 耦合。
+
+`applyDJT` 对应 mapping 自身的二阶几何项：
+
+$$
+\delta\left(J_\varphi^T f_y\right)
+=
+J_\varphi^T\delta f_y
++
+\left(\frac{\partial J_\varphi^T}{\partial x}\delta x\right)f_y.
+$$
+
+第二项是 mapping geometric stiffness：
+
+$$
+K_{map,geo}\delta x
+=
+\left(\frac{\partial J_\varphi^T}{\partial x}\delta x\right)f_y.
+$$
+
+当前相关 mapping 主要提供 `apply`、`applyJ`、`applyJT`，没有把完整 `applyDJT` 二阶项作为主要稳定来源。因此当前稳定性主要依赖 forcefield 的能量梯度一致性和 solver 的隐式积分，而不是 mapping 的完整二阶 Hessian。
+
+## 27. `Frames2StrainCosseratMapping` 的公式
+
+这个 mapping 的作用是从一串 Cosserat frame 计算每个 section 的 strain。设相邻两个 frame 是：
+
+$$
+g_i\in SE(3),
+\qquad
+g_{i+1}\in SE(3).
+$$
+
+section 长度是：
+
+$$
+\Delta s_i.
+$$
+
+相对位姿为：
+
+$$
+g_{rel,i}
+=
+g_i^{-1}g_{i+1}.
+$$
+
+离散 Cosserat strain 定义为：
+
+$$
+\xi_i
+=
+\frac{1}{\Delta s_i}
+\log\left(g_i^{-1}g_{i+1}\right).
+$$
+
+也就是：
+
+$$
+\exp(\Delta s_i\xi_i)
+=
+g_i^{-1}g_{i+1}.
+$$
+
+这就是 `apply` 的核心公式。
+
+对速度线性化时，记：
+
+$$
+\Omega_i
+=
+\Delta s_i\xi_i
+=
+\log(g_i^{-1}g_{i+1}).
+$$
+
+frame 的局部 twist velocity 记为：
+
+$$
+\eta_i,
+\qquad
+\eta_{i+1}.
+$$
+
+代码中先把 SOFA 的 global rigid velocity 投影到局部 frame：
+
+$$
+\eta_i
+=
+P(g_i)^T v_i^{global},
+\qquad
+\eta_{i+1}
+=
+P(g_{i+1})^T v_{i+1}^{global}.
+$$
+
+这里：
+
+$$
+P(g)
+$$
+
+是由 frame rotation 生成的 6x6 投影矩阵。
+
+`Frames2StrainCosseratMapping::applyJ` 使用：
+
+$$
+\dot\xi_i
+=
+J_i^{left}\eta_i
++
+J_i^{right}\eta_{i+1}.
+$$
+
+其中代码里的形式是：
+
+$$
+J_i^{right}
+=
+\frac{1}{\Delta s_i}
+\operatorname{dexp}^{-1}_{-\Omega_i},
+$$
+
+$$
+J_i^{left}
+=
+-
+\frac{1}{\Delta s_i}
+\operatorname{dexp}^{-1}_{-\Omega_i}
+\operatorname{Ad}_{\exp(-\Omega_i)}.
+$$
+
+这里：
+
+$$
+\operatorname{dexp}^{-1}_{\Omega}
+$$
+
+是 Lie group 指数映射的 inverse tangent operator，代码里对应：
+
+```cpp
+computeInverseTangentOperator(-Omega)
+```
+
+而：
+
+$$
+\operatorname{Ad}_{g}
+$$
+
+是 SE(3) adjoint matrix，代码里对应：
+
+```cpp
+AdSE3(exp(-Omega))
+```
+
+所以 `applyJ` 的矩阵形式是：
+
+$$
+\delta\xi_i
+=
+J_i^{left}\delta x_i
++
+J_i^{right}\delta x_{i+1}.
+$$
+
+`applyJT` 则按虚功转置传力。若 section strain 上有力：
+
+$$
+\lambda_i,
+$$
+
+那么相邻两个 frame 得到：
+
+$$
+f_i^{local}
+\mathrel{+}=
+\left(J_i^{left}\right)^T\lambda_i,
+$$
+
+$$
+f_{i+1}^{local}
+\mathrel{+}=
+\left(J_i^{right}\right)^T\lambda_i.
+$$
+
+再从 local force 转回 SOFA global rigid force：
+
+$$
+f_i^{global}
+\mathrel{+}=
+P(g_i) f_i^{local},
+$$
+
+$$
+f_{i+1}^{global}
+\mathrel{+}=
+P(g_{i+1}) f_{i+1}^{local}.
+$$
+
+这就是 shell strain forcefield 能够把力反馈到 rod frame 的原因。
+
+## 28. `StrainAssemblyMapping`、`Strain2RigidCosseratMapping` 和 `DiscreteCosseratMapping`
+
+### 28.1 `StrainAssemblyMapping`
+
+这个 mapping 只是把多根 rod 的 strain 坐标拼成一个 shell 坐标。设第 \(r\) 根 rod 的 strain 是：
+
+$$
+q^{(r)}
+=
+\begin{bmatrix}
+\xi^{(r)}_0\\
+\xi^{(r)}_1\\
+\cdots
+\end{bmatrix}.
+$$
+
+全局 shell strain 是：
+
+$$
+q
+=
+A
+\begin{bmatrix}
+q^{(0)}\\
+q^{(1)}\\
+\cdots\\
+q^{(N_r-1)}
+\end{bmatrix}.
+$$
+
+这里 \(A\) 本质上是一个选择/拼接矩阵，没有改变物理量，只是重新排列自由度。
+
+`applyJ` 是：
+
+$$
+\delta q
+=
+A
+\begin{bmatrix}
+\delta q^{(0)}\\
+\delta q^{(1)}\\
+\cdots
+\end{bmatrix}.
+$$
+
+`applyJT` 是：
+
+$$
+\begin{bmatrix}
+f^{(0)}\\
+f^{(1)}\\
+\cdots
+\end{bmatrix}
+\mathrel{+}=
+A^T f_q.
+$$
+
+所以 shell forcefield 算出来的全局 strain force 会被拆回每根 rod。
+
+### 28.2 `Strain2RigidCosseratMapping`
+
+这个 mapping 是从 strain 积分得到 frame。对于一个 section：
+
+$$
+g_{i+1}
+=
+g_i
+\exp(\Delta s_i\xi_i).
+$$
+
+section 内部任意位置 \(s\in[0,\Delta s_i]\) 的 frame 是：
+
+$$
+g_i(s)
+=
+g_i
+\exp(s\xi_i).
+$$
+
+所以它和 `Frames2StrainCosseratMapping` 是反方向：
+
+$$
+\text{Strain2Rigid:}\quad
+\xi_i \rightarrow g_i,g_{i+1},
+$$
+
+$$
+\text{Frames2Strain:}\quad
+g_i,g_{i+1}\rightarrow \xi_i.
+$$
+
+它的 `applyJ` 是对：
+
+$$
+g_{i+1}(q)
+=
+g_i(q)\exp(\Delta s_i\xi_i)
+$$
+
+做一阶微分：
+
+$$
+\delta g
+=
+J_{strain\rightarrow frame}\delta q.
+$$
+
+它的 `applyJT` 是：
+
+$$
+f_q
+\mathrel{+}=
+J_{strain\rightarrow frame}^T f_{frame}.
+$$
+
+如果外力直接施加在 frame 上，`applyJT` 会把它转成 strain 坐标上的广义力。
+
+### 28.3 `DiscreteCosseratMapping`
+
+`DiscreteCosseratMapping` 也是 strain 到 frame 的离散积分映射，核心思想仍然是：
+
+$$
+g_{i+1}
+=
+g_i
+\exp(\Delta s_i\xi_i).
+$$
+
+它更偏旧版离散 Cosserat rod 的组织方式。当前这套 shell-coupled scene 更重要的是：
+
+$$
+\text{frame interaction}
+\xrightarrow{\text{Frames2Strain}}
+\text{strain state}
+\xrightarrow{\text{ShellHookeLawForceField / CosseratMass}}
+\text{shell force and inertia}
+\xrightarrow{\text{applyJT}}
+\text{frame force}.
+$$
+
+因此，如果要让鼠标、外力、约束在 frame 上生效，关键不是 visual point，而是 frame mechanical object 和 `Frames2StrainCosseratMapping` 的 `applyJ/applyJT` 链路必须完整。
+
+## 29. 当前 C++ 代码和公式的对应关系
+
+主要对应关系如下：
+
+```text
+ShellHookeLawForceField::addForce
+    f += -R_el(q)
+
+ShellHookeLawForceField::addDForce
+    df += -kFactor K(q)dq
+
+ShellHookeLawForceField::addKToMatrix
+    A += -kFactor K(q)
+
+CosseratMass::addMDx
+    y += factor M(q)x
+
+CosseratMass::addMToMatrix
+    A += mFactor M(q)
+
+CosseratMass::accFromF
+    a = M(q)^(-1)f
+
+CosseratMass::addForce
+    f += f_gravity - c(q,dq)
+
+Frames2StrainCosseratMapping::apply
+    xi_i = log(g_i^(-1)g_{i+1}) / ds_i
+
+Frames2StrainCosseratMapping::applyJ
+    dxi_i = J_left eta_i + J_right eta_{i+1}
+
+Frames2StrainCosseratMapping::applyJT
+    f_frame += J^T f_strain
+
+StrainAssemblyMapping::apply
+    q_shell = concat(q_rod_0, q_rod_1, ...)
+
+StrainAssemblyMapping::applyJ
+    dq_shell = concat(dq_rod_0, dq_rod_1, ...)
+
+StrainAssemblyMapping::applyJT
+    f_rod += scatter(f_shell)
+```
+
+所以当前完整耦合链路是：
+
+$$
+g_{frame}
+\xrightarrow{\text{Frames2Strain}}
+q_{strain}
+\xrightarrow{\text{StrainAssembly}}
+q_{shell}
+\xrightarrow{\text{ForceField/Mass}}
+f_{shell}
+\xrightarrow{\text{StrainAssembly}^T}
+f_{strain}
+\xrightarrow{\text{Frames2Strain}^T}
+f_{frame}.
+$$
+
+这条链路也是后续做碰撞、鼠标拖拽、frame 外力、constraint correction 时必须保留的核心结构。

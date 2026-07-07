@@ -6,16 +6,16 @@ import Sofa
 
 
 N_RODS = 6
-N_SECTIONS = 8
+N_SECTIONS = 6
 TRANSVERSE_REFINEMENT = 1
 
 RADIUS = 0.05
 RADIUS_rod=0.005
-SHELL_GEOMETRY = "plate"
-SHELL_CLOSED = False
+SHELL_GEOMETRY = "cylinder"
+SHELL_CLOSED = True
 SHELL_WIDTH = 2.0 * RADIUS
 CUSTOM_BASE_POSITIONS = []
-LENGTH = 0.3
+LENGTH = 1
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
@@ -35,7 +35,7 @@ MOUSE_ATTACH_STIFFNESS = 300.0
 MOUSE_ATTACH_ARROW_SIZE = 0.01
 
 LOAD_FORCE = [-0, 0.0, -0.0]
-LOAD_MOMENT = [0, 0.0, 0.0]
+LOAD_MOMENT = [0.8, 0.0, 0.0]
 LOAD_TARGET = "shell"
 FRAME_LOAD_BACKEND = "mapping"
 LOAD_MOMENT_APPLICATION = "frame_moment"
@@ -47,7 +47,7 @@ LOAD_SHOW_ARROW_SIZE = 0.02
 LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
-GRAVITY_ENABLED = True
+GRAVITY_ENABLED = False
 GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
 GRAVITY = [0.0, 0.0, -40]
 
