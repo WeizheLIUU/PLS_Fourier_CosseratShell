@@ -162,6 +162,8 @@ public:
 		Eigen::VectorXd qdotRight;
 		std::vector<MatX6d> zetaDotLeftStarts;
 		std::vector<MatX6d> zetaDotRightStarts;
+		std::vector<MatX6d> zetaDotLeftRodStarts;
+		std::vector<MatX6d> zetaDotRightRodStarts;
 	};
 
 	unsigned int nRods = 0;
@@ -660,23 +662,28 @@ public:
 		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
 			const auto [left, right] = stripPair(strip);
 			const StripAssemblyContext &stripContext = stripContexts[strip];
-			StripVelocityContext velocityContext;
-			velocityContext.qdotActive = gather(qdot, stripContext.active);
-			if (stripContext.firstCompactLeft && stripContext.firstCompactRight) {
-				velocityContext.qdotLeft = rodSegment(qdot, left);
-				velocityContext.qdotRight = rodSegment(qdot, right);
+				StripVelocityContext velocityContext;
+				velocityContext.qdotActive = gather(qdot, stripContext.active);
+				if (stripContext.firstCompactLeft && stripContext.firstCompactRight) {
+					velocityContext.qdotLeft = rodSegment(qdot, left);
+					velocityContext.qdotRight = rodSegment(qdot, right);
+					if (includeZDot) {
+						velocityContext.zetaDotLeftRodStarts = zetaTraceTaylor1DirectionalRod(
+								q, velocityContext.qdotLeft, left, stripContext.firstCompactLeft->starts);
+						velocityContext.zetaDotRightRodStarts = zetaTraceTaylor1DirectionalRod(
+								q, velocityContext.qdotRight, right, stripContext.firstCompactRight->starts);
+					}
+				} else if (includeZDot) {
+						velocityContext.zetaDotLeftStarts = zetaTraceTaylor1DirectionalLocal(
+								q, velocityContext.qdotActive, left, stripContext.activePos,
+								stripContext.m, stripContext.firstLeft.first);
+						velocityContext.zetaDotRightStarts = zetaTraceTaylor1DirectionalLocal(
+								q, velocityContext.qdotActive, right, stripContext.activePos,
+								stripContext.m, stripContext.firstRight.first);
 				}
-				if (includeZDot) {
-					velocityContext.zetaDotLeftStarts = zetaTraceTaylor1DirectionalLocal(
-							q, velocityContext.qdotActive, left, stripContext.activePos,
-							stripContext.m, stripContext.firstLeft.first);
-					velocityContext.zetaDotRightStarts = zetaTraceTaylor1DirectionalLocal(
-							q, velocityContext.qdotActive, right, stripContext.activePos,
-							stripContext.m, stripContext.firstRight.first);
-				}
-			contexts.push_back(std::move(velocityContext));
-		}
-		return contexts;
+				contexts.push_back(std::move(velocityContext));
+			}
+			return contexts;
 	}
 
 	template<typename SectionStrains>
@@ -693,24 +700,48 @@ public:
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
 			const StripVelocityContext &velocityContext = velocityContexts[gp.strip];
-			if (context.firstCompactLeft && context.firstCompactRight
-				&& context.firstCompactLeft->starts.size() == nSections
-				&& context.firstCompactRight->starts.size() == nSections
-					&& velocityContext.qdotLeft.size() == rodDofCount()
-					&& velocityContext.qdotRight.size() == rodDofCount()
-					&& !includeZDot) {
-					MatX6d zLeft;
-					MatX6d zRight;
-						const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-						const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
-						zLeft = (1.0 - gp.lambda) * z0.zeta;
-						zRight = gp.lambda * z1.zeta;
+				if (context.firstCompactLeft && context.firstCompactRight
+					&& context.firstCompactLeft->starts.size() == nSections
+					&& context.firstCompactRight->starts.size() == nSections
+						&& velocityContext.qdotLeft.size() == rodDofCount()
+						&& velocityContext.qdotRight.size() == rodDofCount()
+						&& (!includeZDot
+							|| (velocityContext.zetaDotLeftRodStarts.size() == nSections
+								&& velocityContext.zetaDotRightRodStarts.size() == nSections))) {
+						MatX6d zLeft;
+						MatX6d zRight;
+						MatX6d zLeftDot;
+						MatX6d zRightDot;
+						if (includeZDot) {
+							const ZetaDirectional z0 = zetaTaylor1DirectionalRodAtGauss(
+									q, velocityContext.qdotLeft, left, gp,
+									context.firstCompactLeft->starts,
+									velocityContext.zetaDotLeftRodStarts);
+							const ZetaDirectional z1 = zetaTaylor1DirectionalRodAtGauss(
+									q, velocityContext.qdotRight, right, gp,
+									context.firstCompactRight->starts,
+									velocityContext.zetaDotRightRodStarts);
+							zLeft = (1.0 - gp.lambda) * z0.zeta;
+							zRight = gp.lambda * z1.zeta;
+							zLeftDot = (1.0 - gp.lambda) * z0.zetaDot;
+							zRightDot = gp.lambda * z1.zetaDot;
+						} else {
+							const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+							const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+							zLeft = (1.0 - gp.lambda) * z0.zeta;
+							zRight = gp.lambda * z1.zeta;
+						}
 
-					const Vec6d eta = zLeft.transpose() * velocityContext.qdotLeft
-									+ zRight.transpose() * velocityContext.qdotRight;
-					Vec6d generalized = Vec6d::Zero();
-					if (includeAd)
-						generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
+						const Vec6d eta = zLeft.transpose() * velocityContext.qdotLeft
+										+ zRight.transpose() * velocityContext.qdotRight;
+						Vec6d generalized = Vec6d::Zero();
+						if (includeZDot) {
+							const Vec6d aZ = zLeftDot.transpose() * velocityContext.qdotLeft
+										  + zRightDot.transpose() * velocityContext.qdotRight;
+							generalized.noalias() += M6 * aZ;
+						}
+						if (includeAd)
+							generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
 
 				const Eigen::Index r = rodDofCount();
 				const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
@@ -1414,13 +1445,44 @@ private:
 			MatX6d zetaDotEnd = zetaDotStart * M.transpose() + traceStarts[sec] * dM.transpose();
 			addLocalDxiNT(zetaDotEnd, secLocal, dN);
 			zetaDotStart = zetaDotEnd;
+			}
+			return starts;
 		}
-		return starts;
-	}
 
-		ZetaFirst zetaTaylor1LocalAtX(const std::vector<std::vector<Vec6d>> &q,
-									  const unsigned int rod,
-									  const double x,
+		std::vector<MatX6d>
+		zetaTraceTaylor1DirectionalRod(const std::vector<std::vector<Vec6d>> &q,
+									   const Eigen::VectorXd &qdotRod,
+									   const unsigned int rod,
+									   const std::vector<MatX6d> &traceStarts) const
+		{
+			const Eigen::Index r = rodDofCount();
+			MatX6d zetaDotStart = MatX6d::Zero(r, 6);
+			std::vector<MatX6d> starts;
+			starts.reserve(nSections);
+			if (traceStarts.size() < nSections || qdotRod.size() != r) {
+				for (unsigned int sec = 0; sec < nSections; ++sec)
+					starts.push_back(zetaDotStart);
+				return starts;
+			}
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				starts.push_back(zetaDotStart);
+				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				const Mat6d A = adSE3(q[rod][sec]);
+				const Vec6d dq = qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
+				const Mat6d dA = adSE3(dq);
+				const Mat6d M = Mat6d::Identity() - Lk * A;
+				const Mat6d dM = -Lk * dA;
+				const Mat6d dN = -0.5 * Lk * Lk * dA;
+				MatX6d zetaDotEnd = zetaDotStart * M.transpose() + traceStarts[sec] * dM.transpose();
+				addSectionDxiNT(zetaDotEnd, sec, dN, r);
+				zetaDotStart = zetaDotEnd;
+			}
+			return starts;
+		}
+
+			ZetaFirst zetaTaylor1LocalAtX(const std::vector<std::vector<Vec6d>> &q,
+										  const unsigned int rod,
+										  const double x,
 								  const std::vector<int> &activePos,
 								  const Eigen::Index,
 								  const std::vector<MatX6d> &traceStarts) const
@@ -1529,14 +1591,46 @@ private:
 		}
 		out.zeta = traceStarts[sec] * M.transpose();
 		addLocalDxiNT(out.zeta, secLocal, N);
-		out.zetaDot = zetaDotTraceStarts[sec] * M.transpose() + traceStarts[sec] * dM.transpose();
-		addLocalDxiNT(out.zetaDot, secLocal, dN);
-		return out;
-	}
+			out.zetaDot = zetaDotTraceStarts[sec] * M.transpose() + traceStarts[sec] * dM.transpose();
+			addLocalDxiNT(out.zetaDot, secLocal, dN);
+			return out;
+		}
 
-	ZetaDirectional zetaTaylor1DirectionalLocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
-													   const Eigen::VectorXd &qdotActive,
-													   const unsigned int rod,
+		ZetaDirectional zetaTaylor1DirectionalRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
+														 const Eigen::VectorXd &qdotRod,
+														 const unsigned int rod,
+														 const GaussPoint &gp,
+														 const std::vector<MatX6d> &traceStarts,
+														 const std::vector<MatX6d> &zetaDotTraceStarts) const
+		{
+			const unsigned int sec = gp.section;
+			const double s = gp.s;
+			const Eigen::Index r = rodDofCount();
+			ZetaDirectional out;
+			if (traceStarts.size() <= sec || zetaDotTraceStarts.size() <= sec || qdotRod.size() != r) {
+				out.zeta = MatX6d::Zero(r, 6);
+				out.zetaDot = MatX6d::Zero(r, 6);
+				return out;
+			}
+
+			const Mat6d A = adSE3(q[rod][sec]);
+			const Vec6d dq = qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
+			const Mat6d dA = adSE3(dq);
+			const Mat6d M = Mat6d::Identity() - s * A;
+			const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
+			const Mat6d dM = -s * dA;
+			const Mat6d dN = -0.5 * s * s * dA;
+
+			out.zeta = traceStarts[sec] * M.transpose();
+			addSectionDxiNT(out.zeta, sec, N, r);
+			out.zetaDot = zetaDotTraceStarts[sec] * M.transpose() + traceStarts[sec] * dM.transpose();
+			addSectionDxiNT(out.zetaDot, sec, dN, r);
+			return out;
+		}
+
+		ZetaDirectional zetaTaylor1DirectionalLocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
+														   const Eigen::VectorXd &qdotActive,
+														   const unsigned int rod,
 													   const GaussPoint &gp,
 													   const std::vector<int> &activePos,
 													   const std::vector<MatX6d> &traceStarts,

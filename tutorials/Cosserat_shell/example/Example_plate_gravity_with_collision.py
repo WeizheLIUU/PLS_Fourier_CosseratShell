@@ -25,15 +25,22 @@ SHOW_RIGID_FRAMES = True
 SHOW_ROD_CENTERLINES = True
 RIGID_FRAME_SCALE = 0.01
 ROD_VISUAL_LINE_WIDTH = 0.01
-ROD_COLLISION_ENABLED = True
-ROD_LINE_COLLISION = True
-ROD_SPHERE_COLLISION = True
+ROD_COLLISION_ENABLED = False
+ROD_LINE_COLLISION = False
+ROD_SPHERE_COLLISION = False
 ROD_COLLISION_RADIUS = RADIUS_rod
 ROD_COLLISION_GROUP = 2
+SHELL_COLLISION_ENABLED = True
+SHELL_TRIANGLE_COLLISION = True
+SHELL_LINE_COLLISION = False
+SHELL_POINT_COLLISION = True
+SHELL_COLLISION_GROUP = ROD_COLLISION_GROUP
 COLLISION_ALARM_DISTANCE = 0.01
 COLLISION_CONTACT_DISTANCE = 0.005
 FLOOR_ENABLED = True
 FLOOR_COLLISION_ENABLED = True
+FLOOR_LINE_COLLISION = False
+FLOOR_POINT_COLLISION = False
 FLOOR_Z = -0.1
 FLOOR_SIZE = 0.8
 FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
@@ -41,6 +48,7 @@ SAMPLES_PER_STRIP = 2
 SAMPLES_PER_SECTION = 2
 CLAMP_BASE = True
 CLAMP_STIFFNESS = 1.0e10
+MAP_BASE_TO_FIRST_FRAME_WHEN_UNCLAMPED = True
 MOUSE_ATTACH_ENABLED = True
 MOUSE_ATTACH_BUTTON = "Left"
 MOUSE_ATTACH_STIFFNESS = 300.0
@@ -61,7 +69,7 @@ LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
 GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
-GRAVITY = [0.0, 0.0, -40]
+GRAVITY = [0.0, 0.0, -20]
 
 MASS_DENSITY = 1.0
 MASS_THICKNESS = 0.01
@@ -88,10 +96,10 @@ GRAVITY_TANGENT = True
 LOAD_TANGENT = True
 CACHE_TANGENT_ON_FORCE = True
 CACHE_GRAVITY_TANGENT_ON_FORCE = True
-PARALLEL_SHELL_ASSEMBLY = True
-PARALLEL_MASS_ASSEMBLY = True
-PARALLEL_ASSEMBLY_THREADS = 8
-PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64
+PARALLEL_SHELL_ASSEMBLY = False
+PARALLEL_MASS_ASSEMBLY = False
+PARALLEL_ASSEMBLY_THREADS = 0
+PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 10000
 
 
 def _n_rods():
@@ -457,6 +465,105 @@ def _shell_quads():
     return quads
 
 
+def _shell_triangles():
+    triangles = []
+    for a, b, c, d in _shell_quads():
+        triangles.append([a, b, c])
+        triangles.append([a, c, d])
+    return triangles
+
+
+def _add_shell_collision(shell_node, shell_mo):
+    if not SHELL_COLLISION_ENABLED:
+        return None
+    if not SHELL_TRIANGLE_COLLISION and not SHELL_LINE_COLLISION and not SHELL_POINT_COLLISION:
+        return None
+
+    if SHELL_TRIANGLE_COLLISION:
+        shell_node.addObject(
+            "TriangleCollisionModel",
+            name="shell_triangle_collision",
+            group=SHELL_COLLISION_GROUP,
+            selfCollision=False,
+        )
+    if SHELL_LINE_COLLISION:
+        shell_node.addObject(
+            "LineCollisionModel",
+            name="shell_line_collision",
+            group=SHELL_COLLISION_GROUP,
+            selfCollision=False,
+        )
+    if SHELL_POINT_COLLISION:
+        shell_node.addObject(
+            "PointCollisionModel",
+            name="shell_point_collision",
+            group=SHELL_COLLISION_GROUP,
+            selfCollision=False,
+        )
+    return shell_mo
+
+
+def _add_shell_frame_collision(parent_node, frame_state_paths):
+    if not SHELL_COLLISION_ENABLED:
+        return None
+    if not frame_state_paths:
+        return None
+    if not SHELL_TRIANGLE_COLLISION and not SHELL_LINE_COLLISION and not SHELL_POINT_COLLISION:
+        return None
+
+    collision_node = parent_node.addChild("shell_frame_collision")
+    collision_node.addObject(
+        "MeshTopology",
+        name="shell_frame_collision_topology",
+        position=_shell_positions(),
+        quads=_shell_quads(),
+        triangles=_shell_triangles(),
+    )
+    collision_mo = collision_node.addObject(
+        "MechanicalObject",
+        template="Vec3d",
+        name="shell_frame_collision_points",
+        position=_shell_positions(),
+        showObject=False,
+        showIndices=False,
+    )
+    if SHELL_TRIANGLE_COLLISION:
+        collision_node.addObject(
+            "TriangleCollisionModel",
+            name="shell_frame_triangle_collision",
+            group=SHELL_COLLISION_GROUP,
+            selfCollision=False,
+        )
+    if SHELL_LINE_COLLISION:
+        collision_node.addObject(
+            "LineCollisionModel",
+            name="shell_frame_line_collision",
+            group=SHELL_COLLISION_GROUP,
+            selfCollision=False,
+        )
+    if SHELL_POINT_COLLISION:
+        collision_node.addObject(
+            "PointCollisionModel",
+            name="shell_frame_point_collision",
+            group=SHELL_COLLISION_GROUP,
+            selfCollision=False,
+        )
+    collision_node.addObject(
+        "CylinderShellFrameMapping",
+        template="Rigid3d,Vec3d",
+        name="shell_frame_collision_mapping",
+        input=" ".join(frame_state_paths),
+        output=collision_mo.getLinkPath(),
+        samplesPerStrip=SAMPLES_PER_STRIP,
+        samplesPerSection=SAMPLES_PER_SECTION,
+        closed=_effective_shell_closed(),
+        drawShell=False,
+        drawPointSize=0.1,
+        color=[0.0, 0.9, 0.2, 0.8],
+    )
+    return collision_node
+
+
 def _add_required_plugins(root):
     for plugin in [
         "Sofa.Component.AnimationLoop",
@@ -518,8 +625,10 @@ def _add_floor(root):
         floor_collision_node.addObject("MeshTopology", src="@../floor_topology")
         floor_collision_node.addObject("MechanicalObject", template="Vec3d", name="floor_collision_mo", src="@../floor_mo")
         floor_collision_node.addObject("TriangleCollisionModel", name="floor_triangle_collision", moving=False, simulated=False)
-        floor_collision_node.addObject("LineCollisionModel", name="floor_line_collision", moving=False, simulated=False)
-        floor_collision_node.addObject("PointCollisionModel", name="floor_point_collision", moving=False, simulated=False)
+        if FLOOR_LINE_COLLISION:
+            floor_collision_node.addObject("LineCollisionModel", name="floor_line_collision", moving=False, simulated=False)
+        if FLOOR_POINT_COLLISION:
+            floor_collision_node.addObject("PointCollisionModel", name="floor_point_collision", moving=False, simulated=False)
         floor_collision_node.addObject("IdentityMapping", input="@../floor_mo", output="@floor_collision_mo")
 
     floor_visual_node = floor_node.addChild("visual")
@@ -538,6 +647,7 @@ def createScene(root):
     _add_required_plugins(root)
     root.gravity = GRAVITY if _use_sofa_frame_gravity() else [0.0, 0.0, 0.0]
     root.dt = TIME_STEP
+    # root.addObject("ViewerSetting", objectPickingMethod="Ray casting")
     root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
     if MOUSE_ATTACH_ENABLED:
         root.addObject(
@@ -565,7 +675,7 @@ def createScene(root):
     )
     root.addObject(
         "VisualStyle",
-        displayFlags="showVisualModels showBehaviorModels hideMechanicalMappings hideCollisionModels",
+        displayFlags="showVisualModels showBehaviorModels showCollisionModels hideMechanicalMappings",
     )
 
     solver = root.addChild("solver")
@@ -580,21 +690,23 @@ def createScene(root):
     solver.addObject("GenericConstraintCorrection")
 
     rod_state_paths = []
+    frame_state_paths = []
     frame_loads = []
     for rod in range(_n_rods()):
         rod_node = solver.addChild(f"rod_{rod}_strain")
-        base_node = rod_node.addChild("base")
-        base_mo = base_node.addObject(
-            "MechanicalObject",
-            template="Rigid3d",
-            name="base_mo",
-            position=[_rod_frame_positions(rod)[0]],
-            showObject=False,
-            showIndices=False,
-            showObjectScale=RIGID_FRAME_SCALE,
-            tags="NoPicking",
-        )
+        base_mo = None
         if CLAMP_BASE:
+            base_node = rod_node.addChild("base")
+            base_mo = base_node.addObject(
+                "MechanicalObject",
+                template="Rigid3d",
+                name="base_mo",
+                position=[_rod_frame_positions(rod)[0]],
+                showObject=False,
+                showIndices=False,
+                showObjectScale=RIGID_FRAME_SCALE,
+                tags="NoPicking",
+            )
             base_node.addObject(
                 "RestShapeSpringsForceField",
                 name="base_spring",
@@ -616,6 +728,7 @@ def createScene(root):
             showIndices=False,
             showObjectScale=RIGID_FRAME_SCALE,
         )
+        frame_state_paths.append(frames_mo.getLinkPath())
         if CLAMP_BASE:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
@@ -626,6 +739,38 @@ def createScene(root):
                 mstate="@FramesMO",
                 points=[0],
                 template="Rigid3d",
+            )
+        if not CLAMP_BASE and MAP_BASE_TO_FIRST_FRAME_WHEN_UNCLAMPED:
+            base_node = frame_node.addChild("base_from_first_frame")
+            base_mo = base_node.addObject(
+                "MechanicalObject",
+                template="Rigid3d",
+                name="base_mo",
+                position=[_rod_frame_positions(rod)[0]],
+                showObject=False,
+                showIndices=False,
+                showObjectScale=RIGID_FRAME_SCALE,
+                tags="NoPicking",
+            )
+            base_node.addObject(
+                "SubsetMapping",
+                name="base_from_first_frame_mapping",
+                input=frames_mo.getLinkPath(),
+                output=base_mo.getLinkPath(),
+                indices=[0],
+                handleTopologyChange=False,
+            )
+        if base_mo is None:
+            base_node = rod_node.addChild("base")
+            base_mo = base_node.addObject(
+                "MechanicalObject",
+                template="Rigid3d",
+                name="base_mo",
+                position=[_rod_frame_positions(rod)[0]],
+                showObject=False,
+                showIndices=False,
+                showObjectScale=RIGID_FRAME_SCALE,
+                tags="NoPicking",
             )
         if _needs_frame_mass():
             frame_node.addObject(
@@ -776,8 +921,10 @@ def createScene(root):
                 steps=LOAD_RAMP_STEPS,
             )
         )
+    _add_shell_frame_collision(solver, frame_state_paths)
+
     shell = solver.addChild("shell_surface")
-    shell.addObject("MeshTopology", name="shell_topology", quads=_shell_quads())
+    shell.addObject("MeshTopology", name="shell_topology", quads=_shell_quads(), triangles=_shell_triangles())
     shell_mo = shell.addObject(
         "MechanicalObject",
         template="Vec3d",

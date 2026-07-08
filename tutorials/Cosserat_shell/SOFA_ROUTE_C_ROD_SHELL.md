@@ -1099,10 +1099,9 @@ $$
 当前没有实现。
 
 4. 质量、重力、外力和对流惯性仍使用 zeta Taylor1 投影。
-
 5. 当前稳定性主要来自残差和能量一致，而不是 solver trick、mass floor、diagonal mass、CG 或冻结线性模型。
-
-6. 如果遇到极大扭转、极大拉伸或非常大的瞬时交互力，仍可能需要更完整的一致二阶切线、载荷步控制或更细 section 才能继续提高鲁棒性。
+6. `Frames2StrainCosseratMapping` 的 Jacobian 必须随当前构型每步重算；不能使用 `areJacobiansConstant=True` 冻结 mapping Jacobian，否则隐式矩阵不再对应当前构型，大变形和生长场景中容易导致 LU 矩阵数值失效。
+7. 如果遇到极大扭转、极大拉伸或非常大的瞬时交互力，仍可能需要更完整的一致二阶切线、载荷步控制或更细 section 才能继续提高鲁棒性。
 
 ## 22. 当前推荐配置
 
