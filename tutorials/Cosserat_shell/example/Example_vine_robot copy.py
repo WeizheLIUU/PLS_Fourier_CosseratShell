@@ -72,7 +72,6 @@ SHELL_SELF_COLLISION_PATCH_SECTIONS = 4
 SHELL_SELF_COLLISION_GROUP_OFFSET = 1000
 CLAMP_BASE = True
 CLAMP_STIFFNESS = 1.0e10
-MAP_BASE_TO_FIRST_FRAME_WHEN_UNCLAMPED = True
 MOUSE_ATTACH_ENABLED = True
 MOUSE_ATTACH_BUTTON = "Left"
 MOUSE_ATTACH_STIFFNESS = 300.0
@@ -94,7 +93,7 @@ LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
 GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
-GRAVITY = [0.0, 0.0, -39.81]
+GRAVITY = [0.0, 0.0, -9.81]
 
 MASS_DENSITY = 1.0
 MASS_THICKNESS = 0.01
@@ -125,6 +124,14 @@ PARALLEL_SHELL_ASSEMBLY = True
 PARALLEL_MASS_ASSEMBLY = True
 PARALLEL_ASSEMBLY_THREADS = 8
 PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64
+
+SHELL_FORCEFIELD_COLOR_ENABLED = True
+SHELL_FORCEFIELD_COLOR_QUANTITY = "strainNorm"  # options: "strainNorm", "energyDensity"
+SHELL_FORCEFIELD_COLOR_AUTO_RANGE = True
+SHELL_FORCEFIELD_COLOR_RANGE = [0.0, 0.5]
+SHELL_FORCEFIELD_COLOR_ALPHA = 0.65
+SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION = 6
+SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP = 6
 
 
 def _n_rods():
@@ -413,6 +420,10 @@ def _frame_interaction_mass_per_rod():
     shell_area = LENGTH * _cross_section_measure()
     total_mass = MASS_DENSITY * MASS_THICKNESS * _mass_scale() * shell_area
     return FRAME_INTERACTION_MASS_SCALE * total_mass / n_rods
+
+
+def _base_interaction_mass_per_rod():
+    return _frame_interaction_mass_per_rod() / max(1, N_SECTIONS + 1)
 
 
 def _needs_frame_mass():
@@ -730,6 +741,8 @@ def _shell_triangles(samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SA
     for a, b, c, d in _shell_quads(samples_per_strip, samples_per_section):
         triangles.append([a, b, c])
         triangles.append([a, c, d])
+        triangles.append([c, b, a])
+        triangles.append([d, c, a])
     return triangles
 
 
@@ -763,6 +776,8 @@ def _shell_collision_patch(start_axial, end_axial, samples_per_strip, samples_pe
                 ld = local_index(d)
                 triangles.append([la, lb, lc])
                 triangles.append([la, lc, ld])
+                triangles.append([lc, lb, la])
+                triangles.append([ld, lc, la])
     return indices, triangles
 
 
@@ -935,6 +950,41 @@ def _add_linear_solver(parent):
     parent.addObject("EigenSparseLU", name="linear_solver", template="CompressedRowSparseMatrixd")
 
 
+def _add_rod_base(rod_node, rod_index):
+    base_node = rod_node.addChild("base")
+    base_mo = base_node.addObject(
+        "MechanicalObject",
+        template="Rigid3d",
+        name="base_mo",
+        position=[_rod_frame_positions(rod_index)[0]],
+        rest_position=[_rod_reference_frame_positions(rod_index)[0]],
+        showObject=False,
+        showIndices=False,
+        showObjectScale=RIGID_FRAME_SCALE,
+        tags="NoPicking",
+    )
+    if CLAMP_BASE:
+        base_node.addObject(
+            "RestShapeSpringsForceField",
+            name="base_spring",
+            stiffness=CLAMP_STIFFNESS,
+            angularStiffness=CLAMP_STIFFNESS,
+            external_points=[0],
+            mstate="@base_mo",
+            points=[0],
+            template="Rigid3d",
+        )
+    elif _needs_frame_mass():
+        base_node.addObject(
+            "UniformMass",
+            template="Rigid3d",
+            name="base_interaction_mass",
+            totalMass=_base_interaction_mass_per_rod(),
+            showAxisSizeFactor=0.0,
+        )
+    return base_mo
+
+
 def _add_floor(root):
     if not FLOOR_ENABLED:
         return None
@@ -1034,13 +1084,13 @@ def createScene(root):
     )
     root.addObject(
         "RuleBasedContactManager",
-        responseParams="mu=0.0 stiffness=100",
+        responseParams="mu=0.0 stiffness=1000",
         response="FrictionContactConstraint",
         rules="default",
     )
     root.addObject(
         "VisualStyle",
-        displayFlags="showVisualModels showBehaviorModels showCollisionModels hideMechanicalMappings",
+        displayFlags="showVisualModels hideMechanicalMappings",
     )
 
     solver = root.addChild("solver")
@@ -1060,30 +1110,7 @@ def createScene(root):
     growth_rods = []
     for rod in range(_n_rods()):
         rod_node = solver.addChild(f"rod_{rod}_strain")
-        base_mo = None
-        if CLAMP_BASE:
-            base_node = rod_node.addChild("base")
-            base_mo = base_node.addObject(
-                "MechanicalObject",
-                template="Rigid3d",
-                name="base_mo",
-                position=[_rod_frame_positions(rod)[0]],
-                rest_position=[_rod_reference_frame_positions(rod)[0]],
-                showObject=False,
-                showIndices=False,
-                showObjectScale=RIGID_FRAME_SCALE,
-                tags="NoPicking",
-            )
-            base_node.addObject(
-                "RestShapeSpringsForceField",
-                name="base_spring",
-                stiffness=CLAMP_STIFFNESS,
-                angularStiffness=CLAMP_STIFFNESS,
-                external_points=[0],
-                mstate="@base_mo",
-                points=[0],
-                template="Rigid3d",
-            )
+        base_mo = _add_rod_base(rod_node, rod)
 
         frame_node = rod_node.addChild("frames")
         frames_mo = frame_node.addObject(
@@ -1097,6 +1124,17 @@ def createScene(root):
             showObjectScale=RIGID_FRAME_SCALE,
         )
         frame_state_paths.append(frames_mo.getLinkPath())
+        if CLAMP_BASE:
+            frame_node.addObject(
+                "RestShapeSpringsForceField",
+                name="frame_base_spring",
+                stiffness=CLAMP_STIFFNESS,
+                angularStiffness=CLAMP_STIFFNESS,
+                external_points=[0],
+                mstate="@FramesMO",
+                points=[0],
+                template="Rigid3d",
+            )
         guide_node = frame_node.addChild("growth_path")
         guide_mo = guide_node.addObject(
             "MechanicalObject",
@@ -1134,51 +1172,6 @@ def createScene(root):
             template="Rigid3d",
         )
         growth_rods.append((rod, frames_mo, guide_mo, inner_storage_spring, fold_guide_spring))
-        if CLAMP_BASE:
-            frame_node.addObject(
-                "RestShapeSpringsForceField",
-                name="frame_base_spring",
-                stiffness=CLAMP_STIFFNESS,
-                angularStiffness=CLAMP_STIFFNESS,
-                external_points=[0],
-                mstate="@FramesMO",
-                points=[0],
-                template="Rigid3d",
-            )
-        if not CLAMP_BASE and MAP_BASE_TO_FIRST_FRAME_WHEN_UNCLAMPED:
-            base_node = frame_node.addChild("base_from_first_frame")
-            base_mo = base_node.addObject(
-                "MechanicalObject",
-                template="Rigid3d",
-                name="base_mo",
-                position=[_rod_frame_positions(rod)[0]],
-                rest_position=[_rod_reference_frame_positions(rod)[0]],
-                showObject=False,
-                showIndices=False,
-                showObjectScale=RIGID_FRAME_SCALE,
-                tags="NoPicking",
-            )
-            base_node.addObject(
-                "SubsetMapping",
-                name="base_from_first_frame_mapping",
-                input=frames_mo.getLinkPath(),
-                output=base_mo.getLinkPath(),
-                indices=[0],
-                handleTopologyChange=False,
-            )
-        if base_mo is None:
-            base_node = rod_node.addChild("base")
-            base_mo = base_node.addObject(
-                "MechanicalObject",
-                template="Rigid3d",
-                name="base_mo",
-                position=[_rod_frame_positions(rod)[0]],
-                rest_position=[_rod_reference_frame_positions(rod)[0]],
-                showObject=False,
-                showIndices=False,
-                showObjectScale=RIGID_FRAME_SCALE,
-                tags="NoPicking",
-            )
         if _needs_frame_mass():
             frame_node.addObject(
                 "UniformMass",
@@ -1263,6 +1256,14 @@ def createScene(root):
         parallelAssembly=PARALLEL_SHELL_ASSEMBLY,
         parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
         parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
+        drawStrainEnergy=SHELL_FORCEFIELD_COLOR_ENABLED,
+        drawColorQuantity=SHELL_FORCEFIELD_COLOR_QUANTITY,
+        drawAutoRange=SHELL_FORCEFIELD_COLOR_AUTO_RANGE,
+        drawEnergyMin=SHELL_FORCEFIELD_COLOR_RANGE[0],
+        drawEnergyMax=SHELL_FORCEFIELD_COLOR_RANGE[1],
+        drawOverlayAlpha=SHELL_FORCEFIELD_COLOR_ALPHA,
+        drawSamplesPerSection=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION,
+        drawSamplesPerStrip=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP,
     )
 
     shell_q.addObject(
@@ -1358,21 +1359,15 @@ def createScene(root):
         tags="NoPicking",
     )
     shell.addObject(
-        "ShellGaussPointMapping",
-        template="Vec6d,Vec3d",
-        input=shell_q_mo.getLinkPath(),
+        "CylinderShellFrameMapping",
+        template="Rigid3d,Vec3d",
+        name="shell_surface_frame_mapping",
+        input=" ".join(frame_state_paths),
         output=shell_mo.getLinkPath(),
-        nRods=_n_rods(),
-        nSections=N_SECTIONS,
-        length=LENGTH,
-        radius=RADIUS,
-        geometryMode=SHELL_GEOMETRY,
-        width=SHELL_WIDTH,
-        basePositions=CUSTOM_BASE_POSITIONS,
         samplesPerStrip=SAMPLES_PER_STRIP,
         samplesPerSection=SAMPLES_PER_SECTION,
         closed=_effective_shell_closed(),
-        drawPoints=False,
+        drawShell=False,
         drawPointSize=0.1,
         color=[0.2, 0.6, 1.0, 0.8],
     )

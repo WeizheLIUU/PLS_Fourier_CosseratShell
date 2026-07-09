@@ -64,6 +64,8 @@ public:
 	double getPotentialEnergy(const sofa::core::MechanicalParams *mparams,
 							  const DataVecCoord &x) const override;
 
+	void draw(const sofa::core::visual::VisualParams *vparams) override;
+
 protected:
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
@@ -84,9 +86,19 @@ protected:
 	sofa::Data<bool> d_parallelAssembly;
 	sofa::Data<unsigned int> d_parallelAssemblyThreads;
 	sofa::Data<unsigned int> d_parallelAssemblyMinGaussPoints;
+	sofa::Data<bool> d_drawStrainEnergy;
+	sofa::Data<std::string> d_drawColorQuantity;
+	sofa::Data<bool> d_drawAutoRange;
+	sofa::Data<Real> d_drawEnergyMin;
+	sofa::Data<Real> d_drawEnergyMax;
+	sofa::Data<Real> d_drawOverlayAlpha;
+	sofa::Data<unsigned int> d_drawSamplesPerSection;
+	sofa::Data<unsigned int> d_drawSamplesPerStrip;
 	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<Real> d_lastEnergy;
+	sofa::Data<sofa::type::vector<Real>> d_visualStrainEnergyDensity;
+	sofa::Data<sofa::type::vector<Real>> d_visualStrainNorm;
 	sofa::Data<sofa::type::vector<Real>> d_lastInternalResidual;
 	sofa::Data<sofa::type::vector<Real>> d_lastTangentMatrix;
 

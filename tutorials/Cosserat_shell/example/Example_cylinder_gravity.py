@@ -81,6 +81,14 @@ PARALLEL_MASS_ASSEMBLY = True
 PARALLEL_ASSEMBLY_THREADS = 8
 PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64
 
+SHELL_FORCEFIELD_COLOR_ENABLED = True
+SHELL_FORCEFIELD_COLOR_QUANTITY = "strainNorm"  # options: "strainNorm", "energyDensity"
+SHELL_FORCEFIELD_COLOR_AUTO_RANGE = True
+SHELL_FORCEFIELD_COLOR_RANGE = [0.0, 0.5]
+SHELL_FORCEFIELD_COLOR_ALPHA = 0.65
+SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION = 6
+SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP = 6
+
 
 def _n_rods():
     return max(1, int(N_RODS) * max(1, int(TRANSVERSE_REFINEMENT)))
@@ -206,6 +214,10 @@ def _frame_interaction_mass_per_rod():
     shell_area = LENGTH * _cross_section_measure()
     total_mass = MASS_DENSITY * MASS_THICKNESS * _mass_scale() * shell_area
     return FRAME_INTERACTION_MASS_SCALE * total_mass / n_rods
+
+
+def _base_interaction_mass_per_rod():
+    return _frame_interaction_mass_per_rod() / max(1, N_SECTIONS + 1)
 
 
 def _needs_frame_mass():
@@ -477,6 +489,14 @@ def createScene(root):
                 points=[0],
                 template="Rigid3d",
             )
+        elif _needs_frame_mass():
+            base_node.addObject(
+                "UniformMass",
+                template="Rigid3d",
+                name="base_interaction_mass",
+                totalMass=_base_interaction_mass_per_rod(),
+                showAxisSizeFactor=0.0,
+            )
 
         frame_node = rod_node.addChild("frames")
         frames_mo = frame_node.addObject(
@@ -578,6 +598,14 @@ def createScene(root):
         parallelAssembly=PARALLEL_SHELL_ASSEMBLY,
         parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
         parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
+        drawStrainEnergy=SHELL_FORCEFIELD_COLOR_ENABLED,
+        drawColorQuantity=SHELL_FORCEFIELD_COLOR_QUANTITY,
+        drawAutoRange=SHELL_FORCEFIELD_COLOR_AUTO_RANGE,
+        drawEnergyMin=SHELL_FORCEFIELD_COLOR_RANGE[0],
+        drawEnergyMax=SHELL_FORCEFIELD_COLOR_RANGE[1],
+        drawOverlayAlpha=SHELL_FORCEFIELD_COLOR_ALPHA,
+        drawSamplesPerSection=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION,
+        drawSamplesPerStrip=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP,
     )
 
     shell_q.addObject(

@@ -14,9 +14,12 @@
 
 #include <sofa/core/MechanicalParams.h>
 #include <sofa/core/behavior/MultiMatrixAccessor.h>
+#include <sofa/core/visual/VisualParams.h>
 #include <sofa/core/ObjectFactory.h>
 #include <sofa/helper/accessor.h>
+#include <sofa/helper/visual/DrawTool.h>
 #include <sofa/linearalgebra/BaseMatrix.h>
+#include <sofa/type/RGBAColor.h>
 
 #include <Eigen/Dense>
 
@@ -139,7 +142,45 @@ struct AssemblyResult {
 	const MatXd *tangentAlias = nullptr;
 	std::shared_ptr<TangentBlocks> tangentBlocks;
 	double energy = 0.0;
+	std::vector<double> cellEnergyDensity;
+	std::vector<double> cellStrainNorm;
+	std::vector<double> cellMeasure;
 };
+
+template<typename Real>
+void writeWeightedAverageData(sofa::Data<sofa::type::vector<Real>> &data,
+							  const std::vector<double> &weightedValues,
+							  const std::vector<double> &measures)
+{
+	sofa::type::vector<Real> values;
+	values.resize(weightedValues.size());
+	for (std::size_t i = 0; i < weightedValues.size(); ++i) {
+		const double measure = i < measures.size() ? measures[i] : 0.0;
+		values[i] = static_cast<Real>(measure > 0.0 ? weightedValues[i] / measure : 0.0);
+	}
+	data.setValue(values);
+}
+
+sofa::type::RGBAColor energyColor(const double value, const double minValue, const double maxValue, const double alpha)
+{
+	const double denom = std::max(1e-12, maxValue - minValue);
+	const double t = std::clamp((value - minValue) / denom, 0.0, 1.0);
+	const double x = 4.0 * t;
+	const double r = std::clamp(std::min(x - 1.5, -x + 4.5), 0.0, 1.0);
+	const double g = std::clamp(std::min(x - 0.5, -x + 3.5), 0.0, 1.0);
+	const double b = std::clamp(std::min(x + 0.5, -x + 2.5), 0.0, 1.0);
+	return sofa::type::RGBAColor(static_cast<float>(r),
+								 static_cast<float>(g),
+								 static_cast<float>(b),
+								 static_cast<float>(std::clamp(alpha, 0.0, 1.0)));
+}
+
+sofa::type::Vec3 toSofaVec3(const Vec3d &v)
+{
+	return sofa::type::Vec3(static_cast<SReal>(v[0]),
+							static_cast<SReal>(v[1]),
+							static_cast<SReal>(v[2]));
+}
 
 Mat3d so3RightJacobian(const Vec3d &w)
 {
@@ -319,6 +360,7 @@ Vec6d adTVector(const Vec6d &xi, const Vec6d &S)
 
 template<typename DataTypes>
 class ShellHookeLawForceField<DataTypes>::Impl {
+	friend class ShellHookeLawForceField<DataTypes>;
 public:
 	unsigned int nRods = 0;
 	unsigned int nSections = 0;
@@ -335,7 +377,16 @@ public:
 	std::vector<Transform> rodBases;
 	std::vector<GaussPoint> gaussPoints;
 	std::vector<Vec12d> referenceXi;
+	VecCoord referenceRest;
 	std::vector<StripTopologyContext> stripTopologyCache;
+	bool drawStrainEnergy = true;
+	std::string drawColorQuantity = "energyDensity";
+	bool drawAutoRange = false;
+	double drawEnergyMin = 0.0;
+	double drawEnergyMax = 1.0;
+	double drawOverlayAlpha = 0.65;
+	unsigned int drawSamplesPerSection = 6;
+	unsigned int drawSamplesPerStrip = 4;
 	bool useEnergyGradientResidual = false;
 	bool parallelAssembly = false;
 	unsigned int parallelAssemblyThreads = 0;
@@ -592,6 +643,14 @@ public:
 		parallelAssembly = owner.d_parallelAssembly.getValue();
 		parallelAssemblyThreads = owner.d_parallelAssemblyThreads.getValue();
 		parallelAssemblyMinGaussPoints = owner.d_parallelAssemblyMinGaussPoints.getValue();
+		drawStrainEnergy = owner.d_drawStrainEnergy.getValue();
+		drawColorQuantity = owner.d_drawColorQuantity.getValue();
+		drawAutoRange = owner.d_drawAutoRange.getValue();
+		drawEnergyMin = owner.d_drawEnergyMin.getValue();
+		drawEnergyMax = owner.d_drawEnergyMax.getValue();
+		drawOverlayAlpha = owner.d_drawOverlayAlpha.getValue();
+		drawSamplesPerSection = std::max(1u, owner.d_drawSamplesPerSection.getValue());
+		drawSamplesPerStrip = std::max(1u, owner.d_drawSamplesPerStrip.getValue());
 		H = makeH(owner.d_youngModulus.getValue(),
 				  owner.d_poissonRatio.getValue(),
 				  owner.d_shellThickness.getValue(),
@@ -662,6 +721,7 @@ public:
 		void buildReference(const VecCoord &rest)
 		{
 			referenceXi.clear();
+			referenceRest = rest;
 			invalidateCache();
 			if (rest.size() != stateEntryCount())
 				return;
@@ -830,6 +890,10 @@ private:
 		AssemblyResult result;
 		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
 		result.force = Eigen::VectorXd::Zero(n);
+		const std::size_t cellCount = static_cast<std::size_t>(stripCount()) * nSections;
+		result.cellEnergyDensity.assign(cellCount, 0.0);
+		result.cellStrainNorm.assign(cellCount, 0.0);
+		result.cellMeasure.assign(cellCount, 0.0);
 		if (needTangent && useTangentBlocks)
 			result.tangentBlocks = std::make_shared<TangentBlocks>(makeEmptyTangentBlocks());
 		else if (needTangent)
@@ -872,7 +936,14 @@ private:
 		const Vec12d delta = state.Xi - xiRef;
 		const Mat12d &Hg = materialMatrixForStrip(gp.strip);
 		const Vec12d S = Hg * delta;
-		result.energy += 0.5 * gp.weight * delta.dot(S);
+		const double energyDensity = 0.5 * delta.dot(S);
+		result.energy += gp.weight * energyDensity;
+		const std::size_t cellIndex = static_cast<std::size_t>(gp.strip) * nSections + gp.section;
+		if (cellIndex < result.cellEnergyDensity.size()) {
+			result.cellEnergyDensity[cellIndex] += gp.weight * energyDensity;
+			result.cellStrainNorm[cellIndex] += gp.weight * delta.norm();
+			result.cellMeasure[cellIndex] += gp.weight;
+		}
 
 		const auto &context = stripContexts[gp.strip];
 		if (needTangent) {
@@ -939,6 +1010,16 @@ private:
 				else if (needTangent)
 					result.tangent.noalias() += local.tangent;
 				result.energy += local.energy;
+				for (std::size_t i = 0; i < result.cellEnergyDensity.size()
+					 && i < local.cellEnergyDensity.size()
+					 && i < result.cellStrainNorm.size()
+					 && i < local.cellStrainNorm.size()
+					 && i < result.cellMeasure.size()
+					 && i < local.cellMeasure.size(); ++i) {
+					result.cellEnergyDensity[i] += local.cellEnergyDensity[i];
+					result.cellStrainNorm[i] += local.cellStrainNorm[i];
+					result.cellMeasure[i] += local.cellMeasure[i];
+				}
 			}
 			return result;
 		}
@@ -1046,6 +1127,177 @@ private:
 		state.xi2 << kappa2, Gamma2;
 		state.Xi << state.xi1, state.xi2;
 		return state;
+	}
+
+	ShellState shellStrainAt(const SectionStrains &q,
+							 const StartPoses &starts,
+							 const unsigned int strip,
+							 const double x,
+							 const double lambda) const
+	{
+		GaussPoint gp;
+		gp.strip = strip;
+		const auto [section, s] = findSection(xNodes, x);
+		gp.section = section;
+		gp.x = x;
+		gp.s = s;
+		gp.h = stripWidth(strip);
+		gp.lambda = lambda;
+
+		ShellState state;
+		state.strip = strip;
+		const StripTopologyContext &topo = stripTopologyCache[strip];
+		state.leftRod = topo.leftRod;
+		state.rightRod = topo.rightRod;
+		state.left = rodStateAtX(q, starts, xNodes, state.leftRod, x);
+		state.right = rodStateAtX(q, starts, xNodes, state.rightRod, x);
+		state.section = gp.section;
+		state.s = gp.s;
+		state.h = gp.h;
+		state.lambda = lambda;
+
+		const Mat3d R0 = state.left.g.R;
+		const Mat3d R1 = state.right.g.R;
+		const Vec3d r0 = state.left.g.r;
+		const Vec3d r1 = state.right.g.r;
+		const Vec6d xi0 = state.left.xi;
+		const Vec6d xi1 = state.right.xi;
+		const Vec3d k0 = xi0.template segment<3>(0);
+		const Vec3d G0 = xi0.template segment<3>(3);
+		const Vec3d k1 = xi1.template segment<3>(0);
+		const Vec3d G1 = xi1.template segment<3>(3);
+
+		const Mat3d A = R0.transpose() * R1;
+		const Vec3d theta = so3Log(A);
+		const Mat3d Srot = so3Exp(lambda * theta);
+		state.g.R = R0 * Srot;
+		state.g.r = (1.0 - lambda) * r0 + lambda * r1;
+
+		const Vec3d thetaS = so3RightJacobianInv(theta) * (k1 - A.transpose() * k0);
+		const Vec3d kappa1 = Srot.transpose() * k0
+							+ so3RightJacobian(lambda * theta) * (lambda * thetaS);
+		const Vec3d Gamma1 = state.g.R.transpose()
+							* ((1.0 - lambda) * (R0 * G0) + lambda * (R1 * G1));
+		const Vec3d kappa2 = theta / state.h;
+		const Vec3d Gamma2 = state.g.R.transpose() * (r1 - r0) / state.h;
+
+		state.xi1 << kappa1, Gamma1;
+		state.xi2 << kappa2, Gamma2;
+		state.Xi << state.xi1, state.xi2;
+		return state;
+	}
+
+	double strainEnergyDensityAt(const SectionStrains &q,
+								 const StartPoses &starts,
+								 const SectionStrains &qRef,
+								 const StartPoses &startsRef,
+								 const unsigned int strip,
+								 const double x,
+								 const double lambda) const
+	{
+		const ShellState state = shellStrainAt(q, starts, strip, x, lambda);
+		const ShellState ref = shellStrainAt(qRef, startsRef, strip, x, lambda);
+		const Vec12d delta = state.Xi - ref.Xi;
+		return 0.5 * delta.dot(materialMatrixForStrip(strip) * delta);
+	}
+
+	double drawScalarAt(const SectionStrains &q,
+						const StartPoses &starts,
+						const SectionStrains &qRef,
+						const StartPoses &startsRef,
+						const unsigned int strip,
+						const double x,
+						const double lambda) const
+	{
+		const ShellState state = shellStrainAt(q, starts, strip, x, lambda);
+		const ShellState ref = shellStrainAt(qRef, startsRef, strip, x, lambda);
+		const Vec12d delta = state.Xi - ref.Xi;
+		if (drawColorQuantity == "strainNorm")
+			return delta.norm();
+		return 0.5 * delta.dot(materialMatrixForStrip(strip) * delta);
+	}
+
+	void drawStrainEnergyOverlay(const sofa::core::visual::VisualParams *vparams, const VecCoord &x) const
+	{
+		if (!drawStrainEnergy || !vparams || !vparams->drawTool())
+			return;
+		if (!vparams->displayFlags().getShowForceFields())
+			return;
+		if (x.size() != stateEntryCount() || referenceRest.size() != stateEntryCount())
+			return;
+
+		const SectionStrains q = toSectionStrains(x, nRods, nSections);
+		const StartPoses starts = Cosserat::shell::rodStartPoses(q, rodBases, xNodes);
+		const SectionStrains qRef = toSectionStrains(referenceRest, nRods, nSections);
+		const StartPoses startsRef = Cosserat::shell::rodStartPoses(qRef, rodBases, xNodes);
+
+		std::vector<sofa::type::Vec3> points;
+		std::vector<double> scalars;
+		const std::size_t quadCount = static_cast<std::size_t>(stripCount())
+									* nSections
+									* drawSamplesPerSection
+									* drawSamplesPerStrip;
+		points.reserve(4 * quadCount);
+		scalars.reserve(4 * quadCount);
+
+		const auto addVertex = [&](const SectionStrains &qNow,
+								   const StartPoses &startsNow,
+								   const unsigned int strip,
+								   const double xSample,
+								   const double lambda) {
+			const ShellState state = shellStrainAt(qNow, startsNow, strip, xSample, lambda);
+			const double e = drawScalarAt(qNow, startsNow, qRef, startsRef, strip, xSample, lambda);
+			points.push_back(toSofaVec3(state.g.r));
+			scalars.push_back(e);
+		};
+
+		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
+			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				const double x0 = xNodes[sec];
+				const double x1 = xNodes[sec + 1];
+				for (unsigned int ia = 0; ia < drawSamplesPerSection; ++ia) {
+					const double a0 = static_cast<double>(ia) / drawSamplesPerSection;
+					const double a1 = static_cast<double>(ia + 1) / drawSamplesPerSection;
+					const double xa = (1.0 - a0) * x0 + a0 * x1;
+					const double xb = (1.0 - a1) * x0 + a1 * x1;
+					for (unsigned int il = 0; il < drawSamplesPerStrip; ++il) {
+						const double l0 = static_cast<double>(il) / drawSamplesPerStrip;
+						const double l1 = static_cast<double>(il + 1) / drawSamplesPerStrip;
+						addVertex(q, starts, strip, xa, l0);
+						addVertex(q, starts, strip, xa, l1);
+						addVertex(q, starts, strip, xb, l1);
+						addVertex(q, starts, strip, xb, l0);
+					}
+				}
+			}
+		}
+
+		if (!points.empty()) {
+			double minValue = drawEnergyMin;
+			double maxValue = drawEnergyMax;
+			if (drawAutoRange) {
+				minValue = 0.0;
+				maxValue = 0.0;
+				for (const double value : scalars)
+					if (std::isfinite(value))
+						maxValue = std::max(maxValue, value);
+				maxValue *= 1.05;
+			}
+			if (!(maxValue > minValue)) {
+				minValue = 0.0;
+				maxValue = 1.0;
+			}
+			std::vector<sofa::type::RGBAColor> colors;
+			colors.reserve(scalars.size());
+			for (const double value : scalars)
+				colors.push_back(energyColor(value, minValue, maxValue, drawOverlayAlpha));
+
+			auto *drawTool = vparams->drawTool();
+			const auto stateLifeCycle = drawTool->makeStateLifeCycle();
+			drawTool->setLightingEnabled(false);
+			drawTool->drawQuads(points, colors);
+			drawTool->setLightingEnabled(true);
+		}
 	}
 
 	Vec6d localDxiRow(const std::array<int, 6> &local, const Eigen::Index row) const
@@ -2218,18 +2470,40 @@ template<typename DataTypes>
 										 "Number of worker tasks for parallelAssembly. 0 uses hardware threads capped at 8."))
 	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
 												"Minimum number of Gauss points before parallelAssembly is used."))
+	, d_drawStrainEnergy(initData(&d_drawStrainEnergy, true, "drawStrainEnergy",
+								  "Draw shell strain energy density overlay when showForceFields is enabled."))
+	, d_drawColorQuantity(initData(&d_drawColorQuantity, std::string("energyDensity"), "drawColorQuantity",
+								   "Forcefield overlay scalar: 'energyDensity' or 'strainNorm'."))
+	, d_drawAutoRange(initData(&d_drawAutoRange, false, "drawAutoRange",
+							   "Use the current sampled scalar maximum as the forcefield overlay color range."))
+	, d_drawEnergyMin(initData(&d_drawEnergyMin, Real(0.0), "drawEnergyMin",
+							   "Minimum strain energy density for forcefield color overlay."))
+	, d_drawEnergyMax(initData(&d_drawEnergyMax, Real(1.0), "drawEnergyMax",
+							   "Maximum strain energy density for forcefield color overlay."))
+	, d_drawOverlayAlpha(initData(&d_drawOverlayAlpha, Real(0.65), "drawOverlayAlpha",
+								  "Alpha for the forcefield strain energy overlay."))
+	, d_drawSamplesPerSection(initData(&d_drawSamplesPerSection, 6u, "drawSamplesPerSection",
+									   "Number of forcefield overlay quads per section in the axial direction."))
+	, d_drawSamplesPerStrip(initData(&d_drawSamplesPerStrip, 4u, "drawSamplesPerStrip",
+									 "Number of forcefield overlay quads across each strip."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",
 								   "Store the last assembled residual/tangent/energy for Python validation."))
 	, d_lastDofCount(initData(&d_lastDofCount, 0u, "lastDofCount",
 							   "Number of scalar generalized coordinates in the last shell shell diagnostic assembly."))
 	, d_lastEnergy(initData(&d_lastEnergy, Real(0.0), "lastEnergy",
 							 "Last assembled shell shell strain energy."))
+	, d_visualStrainEnergyDensity(initData(&d_visualStrainEnergyDensity, "visualStrainEnergyDensity",
+										   "Cell-averaged shell strain energy density from the Gauss integration loop."))
+	, d_visualStrainNorm(initData(&d_visualStrainNorm, "visualStrainNorm",
+								  "Cell-averaged norm of Xi-Xi0 from the Gauss integration loop."))
 	, d_lastInternalResidual(initData(&d_lastInternalResidual, "lastInternalResidual",
 									  "Last positive Python-sign internal residual f_int before SOFA force sign conversion."))
 	, d_lastTangentMatrix(initData(&d_lastTangentMatrix, "lastTangentMatrix",
 								   "Last positive Python-sign internal tangent flattened row-major."))
 	, m_impl(std::make_unique<Impl>())
 {
+	d_visualStrainEnergyDensity.setReadOnly(true);
+	d_visualStrainNorm.setReadOnly(true);
 }
 
 template<typename DataTypes>
@@ -2255,6 +2529,8 @@ void ShellHookeLawForceField<DataTypes>::init()
 		const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, diagnosticTangent && d_useGeometricStiffness.getValue());
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
+		writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
+		writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 		writeVectorData(d_lastInternalResidual, assembled.force);
 		if (diagnosticTangent) {
 			const MatXd K = m_impl->denseTangentOf(assembled);
@@ -2280,6 +2556,8 @@ void ShellHookeLawForceField<DataTypes>::reinit()
 		const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, diagnosticTangent && d_useGeometricStiffness.getValue());
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
+		writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
+		writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 		writeVectorData(d_lastInternalResidual, assembled.force);
 		if (diagnosticTangent) {
 			const MatXd K = m_impl->denseTangentOf(assembled);
@@ -2308,6 +2586,8 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 	const bool precomputeTangent = d_cacheTangentOnForce.getValue();
 	const AssemblyResult &assembled = m_impl->assembleCached(
 			x, precomputeTangent, precomputeTangent && d_useGeometricStiffness.getValue());
+	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
+	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 	if (d_enableDiagnostics.getValue()) {
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
@@ -2337,6 +2617,8 @@ void ShellHookeLawForceField<DataTypes>::addDForce(const sofa::core::MechanicalP
 		return;
 
 	const AssemblyResult &assembled = m_impl->assembleCached(x, true, d_useGeometricStiffness.getValue());
+	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
+	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 	if (d_enableDiagnostics.getValue()) {
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
@@ -2376,6 +2658,8 @@ void ShellHookeLawForceField<DataTypes>::addKToMatrix(
 		return;
 
 	const AssemblyResult &assembled = m_impl->assembleCached(x, true, d_useGeometricStiffness.getValue());
+	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
+	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 	if (d_enableDiagnostics.getValue()) {
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
@@ -2406,6 +2690,16 @@ double ShellHookeLawForceField<DataTypes>::getPotentialEnergy(const sofa::core::
 	if (x.size() != expectedEntries)
 		return 0.0;
 	return m_impl->assembleCached(x, false, false).energy;
+}
+
+template<typename DataTypes>
+void ShellHookeLawForceField<DataTypes>::draw(const sofa::core::visual::VisualParams *vparams)
+{
+	const auto *state = this->getMState();
+	if (!state)
+		return;
+	const VecCoord &x = state->read(sofa::core::vec_id::read_access::position)->getValue();
+	m_impl->drawStrainEnergyOverlay(vparams, x);
 }
 
 template class SOFA_COSSERAT_API ShellHookeLawForceField<sofa::defaulttype::Vec6Types>;
