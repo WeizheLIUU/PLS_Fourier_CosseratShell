@@ -67,7 +67,12 @@ namespace Cosserat::mapping {
 							 "This parameter defines the index of the rigid "
 							 "base of Cosserat models, 0 by default this can"
 							 "take another value if the rigid base is given "
-							 "by another body."))
+							 "by another body.")),
+		d_baseLocalPose(initData(&d_baseLocalPose, "baseLocalPose",
+								 "Optional local pose [x y z qx qy qz qw] from the input base to this rod base.")),
+		d_useExplicitBaseFrame(initData(&d_useExplicitBaseFrame, true, "useExplicitBaseFrame",
+										"True when input1 contains a duplicate frame[0] at the base. "
+										"False when input1 starts at the first physical frame after the external base."))
         
     {
         this->addUpdateCallback("updateFrames", {&d_curv_abs_section, &d_curv_abs_frames, &d_debug},
@@ -151,6 +156,11 @@ namespace Cosserat::mapping {
 		}
 
 		const auto baseIndex = d_baseIndex.getValue();
+		const auto frameOffset = d_useExplicitBaseFrame.getValue() ? 1u : 0u;
+		if (framePositions.size() < nbSections + frameOffset) {
+			dataVecOutPos[0]->endEdit();
+			return;
+		}
         
         //Get base config g(0)
 		const auto &base_rigid = rigidBase[baseIndex];
@@ -159,6 +169,14 @@ namespace Cosserat::mapping {
 		// Convert SOFA quaternion to Eigen quaternion (SOFA: x,y,z,w; Eigen: w,x,y,z)
 		const auto &base_sofa_quat = base_rigid.getOrientation();
 		Eigen::Quaternion<double> base_rot(base_sofa_quat[3], base_sofa_quat[0], base_sofa_quat[1], base_sofa_quat[2]);
+		const auto &baseLocalPose = d_baseLocalPose.getValue();
+		if (baseLocalPose.size() >= 7) {
+			const Vector3 local_trans(baseLocalPose[0], baseLocalPose[1], baseLocalPose[2]);
+			const Eigen::Quaternion<double> local_rot(
+				baseLocalPose[6], baseLocalPose[3], baseLocalPose[4], baseLocalPose[5]);
+			base_trans += base_rot * local_trans;
+			base_rot = (base_rot * local_rot).normalized();
+		}
 
 		// Create SE3 transformation
 		SE3Types g_base(SE3Types::SO3Type(base_rot), base_trans);
@@ -167,19 +185,7 @@ namespace Cosserat::mapping {
         // for each frame (except the base frame), compute  g(L_{n-1}).inverse * g(X) = g_rel
         // then compute the strain  => strain_n = log(g_rel)/(X-L_{n-1})
     
-		const auto &curv_abs_sections = d_curv_abs_section.getValue();
-		const auto &curv_abs_frames = d_curv_abs_frames.getValue();
-
-		//frame a
-	 	const auto& frame_a = framePositions[0];
-		Vector3 trans_a(frame_a.getCenter()[0], frame_a.getCenter()[1], frame_a.getCenter()[2]);
-
-		// Convert SOFA quaternion to Eigen quaternion (SOFA: x,y,z,w; Eigen: w,x,y,z)
-		const auto &quat_a = frame_a.getOrientation();
-		Eigen::Quaternion<double> rot_a(quat_a[3], quat_a[0], quat_a[1], quat_a[2]);
-
-		
-		SE3Types g_prev = SE3Types(SE3Types::SO3Type(rot_a), trans_a);
+		SE3Types g_prev = g_base;
 		
 		// std::cout<<"Frame 0: "<< std::setprecision(16)<<frame_a<<std::endl;
 
@@ -188,8 +194,9 @@ namespace Cosserat::mapping {
 			const auto& section = m_section_properties[i+1];
 			double dx = section.getLength();
 
-			//frame b
-			const auto& frame_b = framePositions[i+1];
+			// frame b. In the legacy layout frame 0 is an explicit base duplicate.
+			// In the compact layout input1 starts directly at the first physical frame.
+			const auto& frame_b = framePositions[i + frameOffset];
 			
 			// std::cout<<"Frame "<<i+1<<": "<< std::setprecision(16)<<frame_b<<std::endl;
 
@@ -205,7 +212,8 @@ namespace Cosserat::mapping {
 
 			TangentVector xi = g_rel.computeLog()/dx;
 
-			for(int j=0; j<6; j++){
+			constexpr int N = TOut::deriv_total_size;
+			for(int j=0; j<N; j++){
 				strains[i][j] = xi[j];
 			}
 			g_prev = g_curr;
@@ -362,7 +370,7 @@ namespace Cosserat::mapping {
 
 	template<class TIn1, class TIn2, class TOut>	
 	void 
-	Frames2StrainCosseratMapping<TIn1, TIn2, TOut>::applyJ(const sofa::core::MechanicalParams *mparams,
+	Frames2StrainCosseratMapping<TIn1, TIn2, TOut>::applyJ(const sofa::core::MechanicalParams * /*mparams*/,
 														const sofa::type::vector<sofa::DataVecDeriv_t<Out> *> &dataVecOutVel,
 														const sofa::type::vector<const sofa::DataVecDeriv_t<In1> *> &dataVecIn1Vel,
 														const sofa::type::vector<const sofa::DataVecDeriv_t<In2> *> &dataVecIn2Vel){
@@ -386,26 +394,26 @@ namespace Cosserat::mapping {
 		const sofa::DataVecCoord_t<In1> *x1fromData =
      		 	m_strain_state->read(sofa::core::vec_id::read_access::position);
 		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();				
+		const sofa::DataVecCoord_t<In2> *x2fromData =
+     		 	m_rigid_base->read(sofa::core::vec_id::read_access::position);
+		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue();
 
 		const auto base_index = d_baseIndex.getValue();
 		const auto section_count = d_curv_abs_section.getValue().size() - 1;
+		const auto frameOffset = d_useExplicitBaseFrame.getValue() ? 1u : 0u;
 
 		strain_vel.resize(section_count);
 		for (auto &vel : strain_vel){
 			vel.clear();
 		}
+		if (framePositions.size() < section_count + frameOffset
+			|| frame_vel.size() < section_count + frameOffset) {
+			dataVecOutVel[0]->endEdit();
+			return;
+		}
 										
 
 
-		// Compute the base velocity in SE(3) tangent space
-		//    Convert base velocity to se(3) tangent vector
-		TangentVector base_vel_local = TangentVector::Zero();
-		for (auto u = 0; u < 6; u++)
-			base_vel_local[u] = base_vel[base_index][u];
-
-
-		// std::cout<<"(in) Base Velocity : ["<<base_vel_local.transpose()<<"]"<<std::endl;
-				
 		// for(int i=0; i<frame_vel.size(); i++)
 		// 	std::cout<<"(in) Frame velocity ["<<i<<"]: "<<frame_vel[i]<<std::endl;
 
@@ -433,14 +441,15 @@ namespace Cosserat::mapping {
 		// J1 = 1/h dexp^-1_{-Omega)} Ad_{exp(-Omega)}
 		// J2 = 1/h dexp^-1_{Omega}
 
-		for(int i=0; i<section_count; i++){
+		for(std::size_t i=0; i<section_count; i++){
 			// std::cout<<"Section "<<i<<": "<<std::endl;
 			const auto &section = m_section_properties[i+1];
 			double dx = section.getLength();
 
 			TangentVector strain_i = TangentVector::Zero();
 
-			for(int j=0; j<6; j++)
+			constexpr int N = TOut::deriv_total_size;
+			for(int j=0; j<N; j++)
 				strain_i[j] = strain[i][j];
 
 			TangentVector Omega_i = dx*strain_i;
@@ -459,22 +468,57 @@ namespace Cosserat::mapping {
 		
 
 			//Projection (global -> local)
-			//frame a
-			SE3Types ga =g_frames[i];
-			AdjointMatrix a_projector = ga.buildProjectionMatrix(ga.rotation().matrix());
-			TangentVector vela_global(frame_vel[i][0], frame_vel[i][1], frame_vel[i][2], frame_vel[i][3], frame_vel[i][4], frame_vel[i][5]);
-			
-			eta_a = a_projector.transpose()* vela_global;
+			if (i == 0) {
+				const auto &base_rigid = rigidBase[base_index];
+				Vector3 base_trans(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
+				const auto &base_quat = base_rigid.getOrientation();
+				Eigen::Quaternion<double> base_rot(base_quat[3], base_quat[0], base_quat[1], base_quat[2]);
+				Vector3 base_offset_world = Vector3::Zero();
+				const auto &baseLocalPose = d_baseLocalPose.getValue();
+				if (baseLocalPose.size() >= 7) {
+					const Vector3 local_trans(baseLocalPose[0], baseLocalPose[1], baseLocalPose[2]);
+					const Eigen::Quaternion<double> local_rot(
+						baseLocalPose[6], baseLocalPose[3], baseLocalPose[4], baseLocalPose[5]);
+					base_offset_world = base_rot * local_trans;
+					base_trans += base_offset_world;
+					base_rot = (base_rot * local_rot).normalized();
+				}
+				SE3Types ga = SE3Types(SE3Types::SO3Type(base_rot), base_trans);
+				AdjointMatrix a_projector = ga.buildProjectionMatrix(ga.rotation().matrix());
+				TangentVector vela_global(base_vel[base_index][0], base_vel[base_index][1], base_vel[base_index][2],
+										  base_vel[base_index][3], base_vel[base_index][4], base_vel[base_index][5]);
+				if (baseLocalPose.size() >= 7) {
+					const Vector3 common_v(vela_global[0], vela_global[1], vela_global[2]);
+					const Vector3 common_w(vela_global[3], vela_global[4], vela_global[5]);
+					const Vector3 effective_v = common_v + common_w.cross(base_offset_world);
+					vela_global[0] = effective_v[0];
+					vela_global[1] = effective_v[1];
+					vela_global[2] = effective_v[2];
+				}
+				eta_a = a_projector.transpose() * vela_global;
+			} else {
+				SE3Types ga = g_frames[i - 1 + frameOffset];
+				AdjointMatrix a_projector = ga.buildProjectionMatrix(ga.rotation().matrix());
+				TangentVector vela_global(frame_vel[i - 1 + frameOffset][0],
+										  frame_vel[i - 1 + frameOffset][1],
+										  frame_vel[i - 1 + frameOffset][2],
+										  frame_vel[i - 1 + frameOffset][3],
+										  frame_vel[i - 1 + frameOffset][4],
+										  frame_vel[i - 1 + frameOffset][5]);
+				eta_a = a_projector.transpose() * vela_global;
+			}
 
 			// idem pour le frame b
-			SE3Types gb = g_frames[i+1];
+			SE3Types gb = g_frames[i + frameOffset];
 			AdjointMatrix b_projector = gb.buildProjectionMatrix(gb.rotation().matrix());
-			TangentVector velb_global(frame_vel[i+1][0], frame_vel[i+1][1], frame_vel[i+1][2], frame_vel[i+1][3], frame_vel[i+1][4], frame_vel[i+1][5]);
+			TangentVector velb_global(frame_vel[i + frameOffset][0], frame_vel[i + frameOffset][1],
+									  frame_vel[i + frameOffset][2], frame_vel[i + frameOffset][3],
+									  frame_vel[i + frameOffset][4], frame_vel[i + frameOffset][5]);
 			
 			eta_b = b_projector.transpose() * velb_global;
 			
 			TangentVector output_vel = J1*eta_a + J2*eta_b;
-			for(int k=0; k<6; k++){
+			for(int k=0; k<N; k++){
 				strain_vel[i][k] = output_vel[k];
 			}
 
@@ -506,8 +550,13 @@ namespace Cosserat::mapping {
 
 
 		const sofa::VecDeriv_t<Out> &strainForces = dataVecInForce[0]->getValue();
+		const bool sameForceData =
+				static_cast<const void *>(dataVecOut1Force[0])
+				== static_cast<const void *>(dataVecOut2Force[0]);
 		sofa::VecDeriv_t<In1> &frameForces = *dataVecOut1Force[0]->beginEdit();
-		sofa::VecDeriv_t<In2> &baseForces = *dataVecOut2Force[0]->beginEdit();
+		sofa::VecDeriv_t<In2> *baseForces = nullptr;
+		if (!sameForceData)
+			baseForces = dataVecOut2Force[0]->beginEdit();
 		const auto baseIndex = d_baseIndex.getValue();
 
 		// Get current strain of each section
@@ -517,10 +566,17 @@ namespace Cosserat::mapping {
 		const sofa::DataVecCoord_t<In1> *x1fromData =
      		 	m_strain_state->read(sofa::core::vec_id::read_access::position);
 		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();	
+		const sofa::DataVecCoord_t<In2> *x2fromData =
+     		 	m_rigid_base->read(sofa::core::vec_id::read_access::position);
+		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue();
 
 		
 		// Initialize output forces
 		frameForces.resize(framePositions.size());
+		if (sameForceData && frameForces.size() <= baseIndex)
+			frameForces.resize(baseIndex + 1);
+		if (!sameForceData && baseForces->size() <= baseIndex)
+			baseForces->resize(baseIndex + 1);
 		//Ne pas faire clear() ou mettre à zéro frameForces !!!
 
 		// std::cout<<"(in) Strain forces: "<<std::endl;
@@ -546,6 +602,13 @@ namespace Cosserat::mapping {
 
 
 		const auto section_count = d_curv_abs_section.getValue().size() - 1;
+		const auto frameOffset = d_useExplicitBaseFrame.getValue() ? 1u : 0u;
+		if (framePositions.size() < section_count + frameOffset) {
+			dataVecOut1Force[0]->endEdit();
+			if (!sameForceData)
+				dataVecOut2Force[0]->endEdit();
+			return;
+		}
 
 		for(unsigned int i=0; i<section_count; i++){
 			// std::cout<<"## Section "<<i <<std::endl;
@@ -560,7 +623,8 @@ namespace Cosserat::mapping {
 			TangentVector lambda = TangentVector::Zero();
 
 
-			for(int j=0; j<6; j++){
+			constexpr int N = TOut::deriv_total_size;
+			for(int j=0; j<N; j++){
 				strain_i[j] = strainState[i][j];
 				lambda[j] = strainForces[i][j];
 			}
@@ -586,14 +650,42 @@ namespace Cosserat::mapping {
 
 
 			//Projection (local -> global)
-			//frame a
-			SE3Types ga = g_frames[i];
+			SE3Types ga;
+			Vector3 base_offset_world = Vector3::Zero();
+			bool has_base_local_pose = false;
+			if (i == 0) {
+				const auto &base_rigid = rigidBase[baseIndex];
+				Vector3 base_trans(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
+				const auto &base_quat = base_rigid.getOrientation();
+				Eigen::Quaternion<double> base_rot(base_quat[3], base_quat[0], base_quat[1], base_quat[2]);
+				const auto &baseLocalPose = d_baseLocalPose.getValue();
+				has_base_local_pose = baseLocalPose.size() >= 7;
+				if (has_base_local_pose) {
+					const Vector3 local_trans(baseLocalPose[0], baseLocalPose[1], baseLocalPose[2]);
+					const Eigen::Quaternion<double> local_rot(
+						baseLocalPose[6], baseLocalPose[3], baseLocalPose[4], baseLocalPose[5]);
+					base_offset_world = base_rot * local_trans;
+					base_trans += base_offset_world;
+					base_rot = (base_rot * local_rot).normalized();
+				}
+				ga = SE3Types(SE3Types::SO3Type(base_rot), base_trans);
+			} else {
+				ga = g_frames[i - 1 + frameOffset];
+			}
 			AdjointMatrix a_projector = ga.buildProjectionMatrix(ga.rotation().matrix());
 			TangentVector fa_global = a_projector * fa_local;
+			TangentVector fa_parent = fa_global;
+			if (i == 0 && has_base_local_pose) {
+				const Vector3 force(fa_global[0], fa_global[1], fa_global[2]);
+				const Vector3 moment_offset = base_offset_world.cross(force);
+				fa_parent[3] += moment_offset[0];
+				fa_parent[4] += moment_offset[1];
+				fa_parent[5] += moment_offset[2];
+			}
 			
 
 			// idem pour le frame b
-			SE3Types gb = g_frames[i+1];
+			SE3Types gb = g_frames[i + frameOffset];
 			AdjointMatrix b_projector = gb.buildProjectionMatrix(gb.rotation().matrix());
 			TangentVector fb_global = b_projector * fb_local;
 
@@ -602,8 +694,15 @@ namespace Cosserat::mapping {
 			// std::cout<<"fb_global: "<<fb_global.transpose()<<std::endl;
 
 			for(int k=0; k<6; k++){
-				frameForces[i][k] += fa_global[k];
-				frameForces[i+1][k] += fb_global[k];
+				if (i == 0) {
+					if (sameForceData)
+						frameForces[baseIndex][k] += fa_parent[k];
+					else
+						(*baseForces)[baseIndex][k] += fa_parent[k];
+				}
+				else
+					frameForces[i - 1 + frameOffset][k] += fa_global[k];
+				frameForces[i + frameOffset][k] += fb_global[k];
 			}
 
 
@@ -618,7 +717,8 @@ namespace Cosserat::mapping {
     	// std::cout << "(out)base Force: " << baseForces[baseIndex] << std::endl;
 
 		dataVecOut1Force[0]->endEdit();
-		dataVecOut2Force[0]->endEdit();
+		if (!sameForceData)
+			dataVecOut2Force[0]->endEdit();
 					
 	}
 
@@ -642,18 +742,28 @@ namespace Cosserat::mapping {
 
 		
 		// Prepare input and output data matrices
+		const bool sameConstraintData =
+				static_cast<const void *>(dataMatOut1Const[0])
+				== static_cast<const void *>(dataMatOut2Const[0]);
 		sofa::MatrixDeriv_t<In1> &out1 = *dataMatOut1Const[0]->beginEdit(); // frames
-		sofa::MatrixDeriv_t<In2> &out2 = *dataMatOut2Const[0]->beginEdit(); // rigid base
+		sofa::MatrixDeriv_t<In2> *out2 = nullptr;
+		if (!sameConstraintData)
+			out2 = dataMatOut2Const[0]->beginEdit(); // rigid base
 		const sofa::MatrixDeriv_t<Out> &in = dataMatInConst[0]->getValue(); // strain
+		const auto baseIndex = d_baseIndex.getValue();
 
 		// Get current positions to compute transformations
 		const sofa::DataVecCoord_t<In1> *x1fromData =
 		m_strain_state->read(sofa::core::vec_id::read_access::position);
 		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue(); 
+		const sofa::DataVecCoord_t<In2> *x2fromData =
+		m_rigid_base->read(sofa::core::vec_id::read_access::position);
+		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue(); 
 
 		// Get current strain of each section
 		const sofa::VecCoord_t<Out> &strainState =
 		this->m_frames->read(sofa::core::vec_id::read_access::position)->getValue();
+		const auto frameOffset = d_useExplicitBaseFrame.getValue() ? 1u : 0u;
 
 
 		// Process constraints
@@ -664,10 +774,16 @@ namespace Cosserat::mapping {
 			continue; 
 
 			typename sofa::MatrixDeriv_t<In1>::RowIterator o1 = out1.writeLine(rowIt.index());
-			// typename sofa::MatrixDeriv_t<In2>::RowIterator o2 = out2.writeLine(rowIt.inde));
+			typename sofa::MatrixDeriv_t<In2>::RowIterator o2 =
+					sameConstraintData ? o1 : out2->writeLine(rowIt.index());
 
 			while(colIt != rowIt.end()){
 				int strainIndex = colIt.index(); //quel strain est constrain
+				if (strainIndex < 0
+					|| static_cast<std::size_t>(strainIndex + frameOffset) >= framePositions.size()) {
+					colIt++;
+					continue;
+				}
 
 				const auto& section = m_section_properties[strainIndex+1];
 
@@ -677,7 +793,8 @@ namespace Cosserat::mapping {
 
 				// Convert constraint value to TangentVector
 				const sofa::Deriv_t<Out> val = colIt.val();
-				for (unsigned int j = 0; j < 6; ++j) {
+				constexpr int N = TOut::deriv_total_size;
+				for (int j = 0; j < N; ++j) {
 					strain[j] = strainState[strainIndex][j];
 					constraintValue[j] = val[j];
 				}
@@ -699,22 +816,46 @@ namespace Cosserat::mapping {
 
 
 				//Projection (local -> global)
-				//frame a
-				const auto& frame_a = framePositions[strainIndex];
-				Vector3 trans_a(frame_a.getCenter()[0], frame_a.getCenter()[1], frame_a.getCenter()[2]);
-
-				// Convert SOFA quaternion to Eigen quaternion (SOFA: x,y,z,w; Eigen: w,x,y,z)
-				const auto &quat_a = frame_a.getOrientation();
-				Eigen::Quaternion<double> rot_a(quat_a[3], quat_a[0], quat_a[1], quat_a[2]);
-
-		
-				SE3Types ga = SE3Types(SE3Types::SO3Type(rot_a), trans_a);
+				SE3Types ga;
+				Vector3 base_offset_world = Vector3::Zero();
+				bool has_base_local_pose = false;
+				if (strainIndex == 0) {
+					const auto& base_rigid = rigidBase[baseIndex];
+					Vector3 trans_a(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
+					const auto &quat_a = base_rigid.getOrientation();
+					Eigen::Quaternion<double> rot_a(quat_a[3], quat_a[0], quat_a[1], quat_a[2]);
+					const auto &baseLocalPose = d_baseLocalPose.getValue();
+					has_base_local_pose = baseLocalPose.size() >= 7;
+					if (has_base_local_pose) {
+						const Vector3 local_trans(baseLocalPose[0], baseLocalPose[1], baseLocalPose[2]);
+						const Eigen::Quaternion<double> local_rot(
+							baseLocalPose[6], baseLocalPose[3], baseLocalPose[4], baseLocalPose[5]);
+						base_offset_world = rot_a * local_trans;
+						trans_a += base_offset_world;
+						rot_a = (rot_a * local_rot).normalized();
+					}
+					ga = SE3Types(SE3Types::SO3Type(rot_a), trans_a);
+				} else {
+					const auto& frame_a = framePositions[strainIndex - 1 + frameOffset];
+					Vector3 trans_a(frame_a.getCenter()[0], frame_a.getCenter()[1], frame_a.getCenter()[2]);
+					const auto &quat_a = frame_a.getOrientation();
+					Eigen::Quaternion<double> rot_a(quat_a[3], quat_a[0], quat_a[1], quat_a[2]);
+					ga = SE3Types(SE3Types::SO3Type(rot_a), trans_a);
+				}
 				AdjointMatrix a_projector = ga.buildProjectionMatrix(ga.rotation().matrix());
 				TangentVector fa_global = a_projector * fa_local;
+				TangentVector fa_parent = fa_global;
+				if (strainIndex == 0 && has_base_local_pose) {
+					const Vector3 force(fa_global[0], fa_global[1], fa_global[2]);
+					const Vector3 moment_offset = base_offset_world.cross(force);
+					fa_parent[3] += moment_offset[0];
+					fa_parent[4] += moment_offset[1];
+					fa_parent[5] += moment_offset[2];
+				}
 				
 
 				// idem pour le frame b
-				const auto& frame_b = framePositions[strainIndex+1];
+				const auto& frame_b = framePositions[strainIndex + frameOffset];
 				Vector3 trans_b(frame_b.getCenter()[0], frame_b.getCenter()[1], frame_b.getCenter()[2]);
 
 				// Convert SOFA quaternion to Eigen quaternion (SOFA: x,y,z,w; Eigen: w,x,y,z)
@@ -728,12 +869,19 @@ namespace Cosserat::mapping {
 				sofa::type::Vec<6, double> fa_vec, fb_vec;
 
 				for(int k=0; k<6; k++){ 
-					fa_vec[k] = fa_global[k]; 
+					fa_vec[k] = fa_parent[k]; 
 					fb_vec[k] = fb_global[k];
 				}
 				
-				o1.addCol(strainIndex, fa_vec); // Impact sur Frame A
-				o1.addCol(strainIndex + 1, fb_vec); // Impact sur Frame B
+				if (strainIndex == 0) {
+					if (sameConstraintData)
+						o1.addCol(baseIndex, fa_vec); // Impact on frame 0 when input2 aliases input1.
+					else
+						o2.addCol(baseIndex, fa_vec); // Impact sur base input
+				}
+				else
+					o1.addCol(strainIndex - 1 + frameOffset, fa_vec); // Impact sur Frame A
+				o1.addCol(strainIndex + frameOffset, fb_vec); // Impact sur Frame B
 				
 				colIt++;
 			}
@@ -741,7 +889,8 @@ namespace Cosserat::mapping {
 		}
 
 		dataMatOut1Const[0]->endEdit();
-		dataMatOut2Const[0]->endEdit();														
+		if (!sameConstraintData)
+			dataMatOut2Const[0]->endEdit();														
 
 	}
 		
@@ -779,11 +928,32 @@ namespace Cosserat::mapping {
 		vector<sofa::type::Quat<SReal>> Orientation;
 		positions.clear();
 		Orientation.clear();
+		if (!d_useExplicitBaseFrame.getValue()) {
+			const sofa::DataVecCoord_t<In2> *baseData =
+					this->m_rigid_base->read(sofa::core::vec_id::read_access::position);
+			const sofa::VecCoord_t<In2> baseDataValue = baseData->getValue();
+			const auto baseIndex = d_baseIndex.getValue();
+			if (baseIndex < baseDataValue.size()) {
+				auto baseCenter = baseDataValue[baseIndex].getCenter();
+				auto baseOrientation = baseDataValue[baseIndex].getOrientation();
+				const auto &baseLocalPose = d_baseLocalPose.getValue();
+				if (baseLocalPose.size() >= 7) {
+					typename In2::Vec3 local(
+						static_cast<typename In2::Real>(baseLocalPose[0]),
+						static_cast<typename In2::Real>(baseLocalPose[1]),
+						static_cast<typename In2::Real>(baseLocalPose[2]));
+					baseCenter += baseOrientation.rotate(local);
+				}
+				positions.push_back(baseCenter);
+				Orientation.push_back(baseOrientation);
+			}
+		}
 		unsigned int sz = xData.size();
 		for (unsigned int i = 0; i < sz; i++) {
 			positions.push_back(xData[i].getCenter());
 			Orientation.push_back(xData[i].getOrientation());
 		}
+		sz = positions.size();
 
 		RGBAColor drawColor = d_color.getValue();
 		// draw each segment of the beam as a cylinder.
@@ -807,8 +977,12 @@ namespace Cosserat::mapping {
 		} else {
 			int j = 0;
 			for (unsigned int i = 0; i < sz - 1; i++) {
-				j = m_indices_vectors[i] - 1; // to get the articulation on which the frame is related to
-				RGBAColor color = _eval(xPos[j][d_deformationAxis.getValue()]);
+				if (!xPos.empty()) {
+					j = static_cast<int>(std::min<std::size_t>(i, xPos.size() - 1));
+				}
+				RGBAColor color = xPos.empty()
+						? d_color.getValue()
+						: _eval(xPos[j][d_deformationAxis.getValue()]);
 				vparams->drawTool()->drawLine(positions[i], positions[i + 1], color);
 			}
 		}

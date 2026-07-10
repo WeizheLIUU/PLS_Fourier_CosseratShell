@@ -5,7 +5,7 @@ import math
 import Sofa
 
 
-N_RODS = 6
+N_RODS = 8
 N_SECTIONS = 10
 TRANSVERSE_REFINEMENT = 1
 
@@ -52,13 +52,13 @@ FLOOR_Z = -0.1
 FLOOR_SIZE = 0.8
 FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
 SPHERE_POSITION = [0.4, 0.0, 0.5]
-SPHERE_RADIUS = 0.10
+SPHERE_RADIUS = 0.05
 SPHERE_VISUAL_RINGS = 12
 SPHERE_VISUAL_SEGMENTS = 24
 SPHERE_VISUAL_COLOR = [0.95, 0.38, 0.18, 1.0]
 SPHERE_FIXED = False
-SAMPLES_PER_STRIP = 2
-SAMPLES_PER_SECTION = 2
+SAMPLES_PER_STRIP = 1
+SAMPLES_PER_SECTION = 1
 CLAMP_BASE = True
 CLAMP_TIP = True
 CLAMP_STIFFNESS = 1.0e10
@@ -81,7 +81,6 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
-GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
 GRAVITY = [0.0, 0.0, -29.8]
 
 MASS_DENSITY = 1.0
@@ -105,10 +104,8 @@ SHELL_GEOMETRIC_STIFFNESS = True
 CONVECTIVE_INERTIA = True
 CONVECTIVE_ZDOT = True
 CONVECTIVE_AD = True
-GRAVITY_TANGENT = True
 LOAD_TANGENT = True
 CACHE_TANGENT_ON_FORCE = True
-CACHE_GRAVITY_TANGENT_ON_FORCE = True
 PARALLEL_SHELL_ASSEMBLY = True
 PARALLEL_MASS_ASSEMBLY = True
 PARALLEL_ASSEMBLY_THREADS = 8
@@ -149,12 +146,10 @@ def _use_shell_point_wrench():
     return _has_point_wrench() and not _use_native_frame_load()
 
 
-def _use_cosserat_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("cosserat", "zeta", "shell", "both")
 
 
 def _use_sofa_frame_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("sofa", "sofa_frame", "frame", "frames", "root", "both")
+    return GRAVITY_ENABLED
 
 
 def _geometry_mode():
@@ -944,11 +939,6 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
-        enableGravity=_use_cosserat_gravity(),
-        useContextGravity=False,
-        gravity=GRAVITY,
-        useGravityTangent=GRAVITY_TANGENT,
-        cacheGravityTangentOnForce=CACHE_GRAVITY_TANGENT_ON_FORCE,
         enableConvectiveInertia=CONVECTIVE_INERTIA,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,
@@ -1087,32 +1077,32 @@ def createScene(root):
 
     sphere.addObject('GenericConstraintCorrection')
 
-    sphere_visual = sphere.addChild("visual")
-    sphere_visual.addObject(
-        "MeshTopology",
-        name="sphere_visual_topology",
-        position=_sphere_visual_offsets(),
-        triangles=_sphere_visual_triangles(),
-    )
-    sphere_visual.addObject(
-        "OglModel",
-        template="Vec3d",
-        name="Visual",
-        position=_sphere_visual_offsets(),
-        triangles="@sphere_visual_topology.triangles",
-        color=SPHERE_VISUAL_COLOR,
-        material=(
-            "Default Diffuse 1 0.95 0.38 0.18 1 "
-            "Ambient 1 0.18 0.06 0.03 1 "
-            "Specular 1 0.9 0.55 0.35 1 "
-            "Emissive 0 0 0 0 1 Shininess 0 45"
-        ),
-    )
-    sphere_visual.addObject(
-        "RigidMapping",
-        name="sphere_visual_mapping",
-        input=sphereMO.getLinkPath(),
-        output="@Visual",
-    )
+    # sphere_visual = sphere.addChild("visual")
+    # sphere_visual.addObject(
+    #     "MeshTopology",
+    #     name="sphere_visual_topology",
+    #     position=_sphere_visual_offsets(),
+    #     triangles=_sphere_visual_triangles(),
+    # )
+    # sphere_visual.addObject(
+    #     "OglModel",
+    #     template="Vec3d",
+    #     name="Visual",
+    #     position=_sphere_visual_offsets(),
+    #     triangles="@sphere_visual_topology.triangles",
+    #     color=SPHERE_VISUAL_COLOR,
+    #     material=(
+    #         "Default Diffuse 1 0.95 0.38 0.18 1 "
+    #         "Ambient 1 0.18 0.06 0.03 1 "
+    #         "Specular 1 0.9 0.55 0.35 1 "
+    #         "Emissive 0 0 0 0 1 Shininess 0 45"
+    #     ),
+    # )
+    # sphere_visual.addObject(
+    #     "RigidMapping",
+    #     name="sphere_visual_mapping",
+    #     input=sphereMO.getLinkPath(),
+    #     output="@Visual",
+    # )
 
     return root

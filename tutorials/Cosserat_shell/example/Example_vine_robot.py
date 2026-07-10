@@ -23,8 +23,7 @@ VINE_FOLD_LENGTH = 0.16
 VINE_FOLD_X_BULGE = 0.055
 VINE_INNER_STORED_LENGTH = 0.25
 LENGTH = VINE_FINAL_OUTER_LENGTH + VINE_FOLD_LENGTH + VINE_INNER_STORED_LENGTH
-GROWTH_CONTROLLER_ENABLED = True
-GROWTH_SPEED = 0.08
+GROWTH_CONTROLLER_ENABLED = False
 GROWTH_UPDATE_EVERY_STEPS = 1
 GROWTH_PROJECT_STORED_FRAMES = True
 GROWTH_PROJECT_FOLD_FRAMES = False
@@ -32,11 +31,20 @@ VINE_INNER_ANCHOR_STIFFNESS = 2.0e2
 VINE_INNER_ANCHOR_ANGULAR_STIFFNESS = 2.0e2
 VINE_FOLD_GUIDE_STIFFNESS = 2e1
 VINE_FOLD_GUIDE_ANGULAR_STIFFNESS = 2e1
-VINE_SURFACE_PRESSURE_ENABLED = True
+VINE_SURFACE_PRESSURE_ENABLED = False
 VINE_SURFACE_PRESSURE = 45.0
 VINE_SURFACE_PRESSURE_INCLUDE_FOLD = True
 VINE_SURFACE_PRESSURE_USE_TANGENT = True
 VINE_SURFACE_PRESSURE_DRAW_SCALE = 0.0
+VINE_PRESSURE_DRIVEN_GROWTH = False
+VINE_GROWTH_INITIAL_SPEED = 0.0
+VINE_GROWTH_EFFECTIVE_MASS = 0.03
+VINE_GROWTH_CONTACT_RESISTANCE = 0.015
+VINE_GROWTH_VISCOUS_RESISTANCE = 1.8
+VINE_GROWTH_MAX_SPEED = 0.12
+VINE_PRESSURE_FRONT_LOAD_ENABLED = True
+VINE_PRESSURE_FRONT_SHOW_ARROW_SIZE = 0.02
+VINE_EXTERNAL_FORCES_ON_GENERATED_ONLY = True
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
@@ -82,7 +90,7 @@ MOUSE_ATTACH_BUTTON = "Left"
 MOUSE_ATTACH_STIFFNESS = 300.0
 MOUSE_ATTACH_ARROW_SIZE = 0.01
 
-VINE_GROWTH_THRUST = 0.18
+VINE_GROWTH_THRUST = 0.0
 LOAD_FORCE = [VINE_GROWTH_THRUST, 0.0, 0.0]
 LOAD_MOMENT = [0, 0.0, 0.0]
 LOAD_TARGET = "frame"
@@ -97,7 +105,6 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
-GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
 GRAVITY = [0.0, 0.0, -9.81]
 
 MASS_DENSITY = 1.0
@@ -108,7 +115,7 @@ PLATE_MASS_SCALE = 1.0
 FRAME_INTERACTION_MASS = False
 FRAME_INTERACTION_MASS_SCALE = 1.0
 
-SHELL_YOUNG_MODULUS = 7.5e4
+SHELL_YOUNG_MODULUS = 7.5e3
 PLATE_YOUNG_MODULUS = 2.0e4
 SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.006
@@ -121,10 +128,8 @@ SHELL_GEOMETRIC_STIFFNESS = True
 CONVECTIVE_INERTIA = True
 CONVECTIVE_ZDOT = True
 CONVECTIVE_AD = True
-GRAVITY_TANGENT = True
 LOAD_TANGENT = True
 CACHE_TANGENT_ON_FORCE = True
-CACHE_GRAVITY_TANGENT_ON_FORCE = True
 PARALLEL_SHELL_ASSEMBLY = True
 PARALLEL_MASS_ASSEMBLY = True
 PARALLEL_ASSEMBLY_THREADS = 8
@@ -173,12 +178,10 @@ def _use_shell_point_wrench():
     return _has_point_wrench() and not _use_native_frame_load()
 
 
-def _use_cosserat_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("cosserat", "zeta", "shell", "both")
 
 
 def _use_sofa_frame_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("sofa", "sofa_frame", "frame", "frames", "root", "both")
+    return GRAVITY_ENABLED
 
 
 def _geometry_mode():
@@ -237,6 +240,20 @@ def _generated_shell_s_limit(outer_length):
     return max(0.0, min(limit, LENGTH))
 
 
+def _external_force_s_limit():
+    if not VINE_EXTERNAL_FORCES_ON_GENERATED_ONLY:
+        return LENGTH
+    return _generated_shell_s_limit(VINE_OUTER_LENGTH)
+
+
+def _active_generated_frame_indices():
+    if not VINE_EXTERNAL_FORCES_ON_GENERATED_ONLY:
+        return list(range(N_SECTIONS + 1))
+    s_limit = _external_force_s_limit()
+    last = max(0, min(N_SECTIONS, int(math.floor(N_SECTIONS * s_limit / max(1.0e-12, LENGTH)))))
+    return list(range(last + 1))
+
+
 def _shell_quad_indices_until_s(s_limit, samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SAMPLES_PER_SECTION):
     samples_per_strip = max(1, int(samples_per_strip))
     samples_per_section = max(1, int(samples_per_section))
@@ -255,10 +272,64 @@ def _shell_quad_indices_until_s(s_limit, samples_per_strip=SAMPLES_PER_STRIP, sa
     return quad_indices
 
 
+def _shell_quads_until_s(s_limit, samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SAMPLES_PER_SECTION):
+    quads = []
+    samples_per_strip = max(1, int(samples_per_strip))
+    samples_per_section = max(1, int(samples_per_section))
+    cross_count = samples_per_strip + 1
+    axial_count = N_SECTIONS * samples_per_section + 1
+    strip_block = axial_count * cross_count
+    for strip in range(_strip_count()):
+        base = strip * strip_block
+        for axial in range(axial_count - 1):
+            quad_center_s = LENGTH * (axial + 0.5) / (axial_count - 1)
+            if quad_center_s > s_limit:
+                continue
+            for j in range(samples_per_strip):
+                a = base + axial * cross_count + j
+                quads.append([a, a + 1, base + (axial + 1) * cross_count + j + 1, base + (axial + 1) * cross_count + j])
+    return quads
+
+
+def _shell_triangles_until_s(s_limit, samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SAMPLES_PER_SECTION):
+    triangles = []
+    for a, b, c, d in _shell_quads_until_s(s_limit, samples_per_strip, samples_per_section):
+        triangles.append([a, b, c])
+        triangles.append([a, c, d])
+        triangles.append([c, b, a])
+        triangles.append([d, c, a])
+    return triangles
+
+
 def _active_pressure_quad_indices(outer_length):
     if not VINE_SURFACE_PRESSURE_ENABLED:
         return []
     return _shell_quad_indices_until_s(_generated_shell_s_limit(outer_length))
+
+
+def _vine_front_cap_area():
+    if _geometry_mode() == "cylinder":
+        return math.pi * RADIUS * RADIUS
+    if _geometry_mode() == "plate":
+        return SHELL_WIDTH * SHELL_THICKNESS
+    return math.pi * RADIUS * RADIUS
+
+
+def _vine_pressure_front_total_force():
+    if not VINE_PRESSURE_FRONT_LOAD_ENABLED:
+        return 0.0
+    return max(0.0, VINE_SURFACE_PRESSURE) * _vine_front_cap_area()
+
+
+def _vine_pressure_front_wrench():
+    force_per_rod = _vine_pressure_front_total_force() / max(1, _n_rods())
+    return [force_per_rod, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+
+def _vine_pressure_cap_area():
+    if _geometry_mode() == "plate":
+        return SHELL_WIDTH * SHELL_THICKNESS
+    return math.pi * RADIUS * RADIUS
 
 
 def _rod_strain_buffer():
@@ -453,7 +524,7 @@ def _frame_interaction_mass_per_rod():
     n_rods = _n_rods()
     if n_rods <= 0:
         return 0.0
-    shell_area = LENGTH * _cross_section_measure()
+    shell_area = _external_force_s_limit() * _cross_section_measure()
     total_mass = MASS_DENSITY * MASS_THICKNESS * _mass_scale() * shell_area
     return FRAME_INTERACTION_MASS_SCALE * total_mass / n_rods
 
@@ -464,6 +535,14 @@ def _base_interaction_mass_per_rod():
 
 def _needs_frame_mass():
     return FRAME_INTERACTION_MASS or _use_sofa_frame_gravity()
+
+
+def _active_frame_gravity_forces():
+    indices = _active_generated_frame_indices()
+    if not indices:
+        return []
+    mass_per_frame = _frame_interaction_mass_per_rod() / len(indices)
+    return [[mass_per_frame * GRAVITY[0], mass_per_frame * GRAVITY[1], mass_per_frame * GRAVITY[2], 0.0, 0.0, 0.0] for _ in indices]
 
 
 def _vec_add(a, b):
@@ -569,64 +648,6 @@ class LoadRampController(Sofa.Core.Controller):
             force_field.forces.value = [[alpha * v for v in target_force]]
         if self.shell_point_wrench is not None:
             self.shell_point_wrench.scale.value = alpha * self.target_scale
-
-
-class VineGrowthController(Sofa.Core.Controller):
-    def __init__(self, *args, **kwargs):
-        Sofa.Core.Controller.__init__(self, *args, **kwargs)
-        self.rods = kwargs.get("rods", [])
-        self.frame_loads = kwargs.get("frameLoads", [])
-        self.surface_pressure = kwargs.get("surfacePressure", None)
-        self.outer_length = _clamped_outer_length(kwargs.get("initialOuterLength", VINE_INITIAL_OUTER_LENGTH))
-        self.previous_outer_length = self.outer_length
-        self.final_outer_length = _clamped_outer_length(kwargs.get("finalOuterLength", VINE_FINAL_OUTER_LENGTH))
-        self.growth_speed = float(kwargs.get("growthSpeed", GROWTH_SPEED))
-        self.update_every = max(1, int(kwargs.get("updateEverySteps", GROWTH_UPDATE_EVERY_STEPS)))
-        self.step = 0
-
-    def onSimulationInitDoneEvent(self, event):
-        self._apply_growth_state(project_all=True)
-
-    def onAnimateBeginEvent(self, event):
-        dt = TIME_STEP
-        if isinstance(event, dict) and "dt" in event:
-            dt = float(event["dt"])
-        previous = self.outer_length
-        if self.outer_length < self.final_outer_length:
-            self.outer_length = min(self.final_outer_length, self.outer_length + self.growth_speed * dt)
-        self.previous_outer_length = previous
-        self.step += 1
-        if self.step % self.update_every == 0:
-            self._apply_growth_state(project_all=False)
-
-    def _apply_growth_state(self, project_all):
-        outer = _clamped_outer_length(self.outer_length)
-        inner_indices = _stored_inner_frame_indices(outer)
-        fold_indices = _fold_frame_indices(outer)
-        guided_indices = set(inner_indices)
-        if GROWTH_PROJECT_FOLD_FRAMES:
-            guided_indices.update(fold_indices)
-
-        for rod_index, frames_mo, guide_mo, inner_spring, fold_spring in self.rods:
-            target = _rod_frame_positions(rod_index, outer_length=outer)
-            guide_mo.position.value = target
-            guide_mo.rest_position.value = target
-            inner_spring.points.value = inner_indices
-            inner_spring.external_points.value = inner_indices
-            fold_spring.points.value = fold_indices
-            fold_spring.external_points.value = fold_indices
-
-            if GROWTH_PROJECT_STORED_FRAMES:
-                indices = range(len(target)) if project_all else sorted(guided_indices)
-                with frames_mo.position.writeable() as pos:
-                    for index in indices:
-                        pos[index] = target[index]
-
-        front_index = _growth_front_frame_index_for_outer(outer)
-        for force_field, _target_force in self.frame_loads:
-            force_field.indices.value = [front_index]
-        if self.surface_pressure is not None:
-            self.surface_pressure.quadIndices.value = _active_pressure_quad_indices(outer)
 
 
 def _rod_visual_positions(rod_index):
@@ -791,7 +812,7 @@ def _shell_grid_index(strip, axial, transverse, samples_per_strip, samples_per_s
     return strip * axial_count * cross_count + axial * cross_count + transverse
 
 
-def _shell_collision_patch(start_axial, end_axial, samples_per_strip, samples_per_section):
+def _shell_collision_patch(start_axial, end_axial, samples_per_strip, samples_per_section, s_limit=None):
     indices = []
     local_by_global = {}
     triangles = []
@@ -804,6 +825,9 @@ def _shell_collision_patch(start_axial, end_axial, samples_per_strip, samples_pe
 
     for strip in range(_strip_count()):
         for axial in range(start_axial, end_axial):
+            quad_center_s = LENGTH * (axial + 0.5) / max(1, N_SECTIONS * samples_per_section)
+            if s_limit is not None and quad_center_s > s_limit:
+                continue
             for transverse in range(samples_per_strip):
                 a = _shell_grid_index(strip, axial, transverse, samples_per_strip, samples_per_section)
                 b = _shell_grid_index(strip, axial, transverse + 1, samples_per_strip, samples_per_section)
@@ -825,12 +849,13 @@ def _shell_collision_patch_groups(patch_index):
     return [base + patch_index, base + patch_index + 1]
 
 
-def _add_shell_collision_patch(parent_node, collision_mo, collision_positions, patch_index, start_axial, end_axial):
+def _add_shell_collision_patch(parent_node, collision_mo, collision_positions, patch_index, start_axial, end_axial, s_limit=None):
     indices, triangles = _shell_collision_patch(
         start_axial,
         end_axial,
         COLLISION_SAMPLES_PER_STRIP,
         COLLISION_SAMPLES_PER_SECTION,
+        s_limit,
     )
     if not indices or not triangles:
         return None
@@ -879,8 +904,9 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
 
     collision_node = parent_node.addChild("shell_frame_collision")
     collision_positions = _shell_positions(COLLISION_SAMPLES_PER_STRIP, COLLISION_SAMPLES_PER_SECTION)
-    collision_quads = _shell_quads(COLLISION_SAMPLES_PER_STRIP, COLLISION_SAMPLES_PER_SECTION)
-    collision_triangles = _shell_triangles(COLLISION_SAMPLES_PER_STRIP, COLLISION_SAMPLES_PER_SECTION)
+    external_s_limit = _external_force_s_limit()
+    collision_quads = _shell_quads_until_s(external_s_limit, COLLISION_SAMPLES_PER_STRIP, COLLISION_SAMPLES_PER_SECTION)
+    collision_triangles = _shell_triangles_until_s(external_s_limit, COLLISION_SAMPLES_PER_STRIP, COLLISION_SAMPLES_PER_SECTION)
     collision_node.addObject(
         "MeshTopology",
         name="shell_frame_collision_topology",
@@ -913,6 +939,7 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
                 patch_index,
                 start_axial,
                 end_axial,
+                external_s_limit,
             )
             patch_index += 1
     elif SHELL_TRIANGLE_COLLISION:
@@ -1099,7 +1126,7 @@ def _add_base_nozzle(root):
 
 def createScene(root):
     _add_required_plugins(root)
-    root.gravity = GRAVITY if _use_sofa_frame_gravity() else [0.0, 0.0, 0.0]
+    root.gravity = [0.0, 0.0, 0.0]
     root.dt = TIME_STEP
     root.addObject("ViewerSetting", objectPickingMethod="Ray casting")
     root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
@@ -1143,6 +1170,38 @@ def createScene(root):
     _add_linear_solver(solver)
     solver.addObject("GenericConstraintCorrection")
 
+    if VINE_PRESSURE_DRIVEN_GROWTH:
+        growth_node = solver.addChild("growth_pressure_state")
+        growth_node.addObject(
+            "MechanicalObject",
+            template="Vec1d",
+            name="active_length",
+            position=[VINE_INITIAL_OUTER_LENGTH],
+            rest_position=[VINE_INITIAL_OUTER_LENGTH],
+            velocity=[VINE_GROWTH_INITIAL_SPEED],
+            showObject=False,
+        )
+        growth_node.addObject(
+            "UniformMass",
+            template="Vec1d",
+            name="active_length_mass",
+            totalMass=VINE_GROWTH_EFFECTIVE_MASS,
+        )
+        growth_node.addObject(
+            "VineEversionPressureForceField",
+            template="Vec1d",
+            name="pressure_driven_growth",
+            pressure=VINE_SURFACE_PRESSURE,
+            radius=RADIUS,
+            area=_vine_pressure_cap_area(),
+            minLength=VINE_INITIAL_OUTER_LENGTH,
+            maxLength=VINE_FINAL_OUTER_LENGTH,
+            contactResistance=VINE_GROWTH_CONTACT_RESISTANCE,
+            viscousResistance=VINE_GROWTH_VISCOUS_RESISTANCE,
+            allowRetraction=False,
+            index=0,
+        )
+
     rod_state_paths = []
     frame_state_paths = []
     frame_loads = []
@@ -1162,6 +1221,24 @@ def createScene(root):
             showIndices=False,
             showObjectScale=RIGID_FRAME_SCALE,
         )
+        if VINE_PRESSURE_DRIVEN_GROWTH:
+            frame_node.addObject(
+                "VineEversionFrameMapping",
+                template="Vec1d,Rigid3d",
+                name="pressure_growth_to_frames",
+                input="@../../growth_pressure_state/active_length",
+                output="@FramesMO",
+                rodIndex=rod,
+                nRods=_n_rods(),
+                nSections=N_SECTIONS,
+                length=LENGTH,
+                radius=RADIUS,
+                innerRadiusScale=VINE_INNER_RADIUS_SCALE,
+                foldLength=VINE_FOLD_LENGTH,
+                foldBulge=VINE_FOLD_X_BULGE,
+                minOuterLength=VINE_INITIAL_OUTER_LENGTH,
+                maxOuterLength=VINE_FINAL_OUTER_LENGTH,
+            )
         frame_state_paths.append(frames_mo.getLinkPath())
         if CLAMP_BASE:
             frame_node.addObject(
@@ -1174,43 +1251,44 @@ def createScene(root):
                 points=[0],
                 template="Rigid3d",
             )
-        guide_node = frame_node.addChild("growth_path")
-        guide_mo = guide_node.addObject(
-            "MechanicalObject",
-            template="Rigid3d",
-            name="growth_path_guide",
-            position=_rod_frame_positions(rod),
-            rest_position=_rod_frame_positions(rod),
-            showObject=False,
-            showIndices=False,
-            tags="NoPicking",
-        )
-        guide_node.addObject(
-            "FixedProjectiveConstraint",
-            name="fix_growth_path_guide",
-            indices=list(range(N_SECTIONS + 1)),
-        )
-        inner_storage_spring = frame_node.addObject(
-            "RestShapeSpringsForceField",
-            name="inner_storage_path_spring",
-            stiffness=VINE_INNER_ANCHOR_STIFFNESS if GROWTH_CONTROLLER_ENABLED else 0.0,
-            angularStiffness=VINE_INNER_ANCHOR_ANGULAR_STIFFNESS if GROWTH_CONTROLLER_ENABLED else 0.0,
-            points=_stored_inner_frame_indices(VINE_OUTER_LENGTH),
-            external_points=_stored_inner_frame_indices(VINE_OUTER_LENGTH),
-            external_rest_shape=guide_mo.getLinkPath(),
-            template="Rigid3d",
-        )
-        fold_guide_spring = frame_node.addObject(
-            "RestShapeSpringsForceField",
-            name="eversion_fold_guide_spring",
-            stiffness=VINE_FOLD_GUIDE_STIFFNESS if GROWTH_CONTROLLER_ENABLED else 0.0,
-            angularStiffness=VINE_FOLD_GUIDE_ANGULAR_STIFFNESS if GROWTH_CONTROLLER_ENABLED else 0.0,
-            points=_fold_frame_indices(VINE_OUTER_LENGTH),
-            external_points=_fold_frame_indices(VINE_OUTER_LENGTH),
-            external_rest_shape=guide_mo.getLinkPath(),
-            template="Rigid3d",
-        )
-        growth_rods.append((rod, frames_mo, guide_mo, inner_storage_spring, fold_guide_spring))
+        if GROWTH_CONTROLLER_ENABLED:
+            guide_node = frame_node.addChild("growth_path")
+            guide_mo = guide_node.addObject(
+                "MechanicalObject",
+                template="Rigid3d",
+                name="growth_path_guide",
+                position=_rod_frame_positions(rod),
+                rest_position=_rod_frame_positions(rod),
+                showObject=False,
+                showIndices=False,
+                tags="NoPicking",
+            )
+            guide_node.addObject(
+                "FixedProjectiveConstraint",
+                name="fix_growth_path_guide",
+                indices=list(range(N_SECTIONS + 1)),
+            )
+            inner_storage_spring = frame_node.addObject(
+                "RestShapeSpringsForceField",
+                name="inner_storage_path_spring",
+                stiffness=VINE_INNER_ANCHOR_STIFFNESS,
+                angularStiffness=VINE_INNER_ANCHOR_ANGULAR_STIFFNESS,
+                points=_stored_inner_frame_indices(VINE_OUTER_LENGTH),
+                external_points=_stored_inner_frame_indices(VINE_OUTER_LENGTH),
+                external_rest_shape=guide_mo.getLinkPath(),
+                template="Rigid3d",
+            )
+            fold_guide_spring = frame_node.addObject(
+                "RestShapeSpringsForceField",
+                name="eversion_fold_guide_spring",
+                stiffness=VINE_FOLD_GUIDE_STIFFNESS,
+                angularStiffness=VINE_FOLD_GUIDE_ANGULAR_STIFFNESS,
+                points=_fold_frame_indices(VINE_OUTER_LENGTH),
+                external_points=_fold_frame_indices(VINE_OUTER_LENGTH),
+                external_rest_shape=guide_mo.getLinkPath(),
+                template="Rigid3d",
+            )
+            growth_rods.append((rod, frames_mo, guide_mo, inner_storage_spring, fold_guide_spring))
         if _needs_frame_mass():
             frame_node.addObject(
                 "UniformMass",
@@ -1218,6 +1296,16 @@ def createScene(root):
                 name="frame_interaction_mass",
                 totalMass=_frame_interaction_mass_per_rod(),
                 showAxisSizeFactor=0.0,
+            )
+        if _use_sofa_frame_gravity():
+            active_gravity_indices = _active_generated_frame_indices()
+            frame_node.addObject(
+                "ConstantForceField",
+                template="Rigid3d",
+                name="generated_frame_gravity",
+                indices=active_gravity_indices,
+                forces=_active_frame_gravity_forces(),
+                showArrowSize=0.0,
             )
         _add_rod_collision(frame_node, frames_mo, rod)
 
@@ -1255,6 +1343,17 @@ def createScene(root):
                 showArrowSize=LOAD_SHOW_ARROW_SIZE,
             )
             frame_loads.append((tip_frame_load, target))
+        if VINE_PRESSURE_FRONT_LOAD_ENABLED:
+            frame_node.addObject(
+                "VineEversionCapPressureForceField",
+                template="Rigid3d",
+                name="vine_pressure_cap_load",
+                index=_growth_front_frame_index(),
+                pressure=VINE_SURFACE_PRESSURE,
+                area=_vine_front_cap_area() / max(1, _n_rods()),
+                direction=[1.0, 0.0, 0.0],
+                followerDirection=False,
+            )
 
     shell_q = solver.addChild("shell_q")
     shell_q_mo = shell_q.addObject(
@@ -1321,11 +1420,6 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
-        enableGravity=_use_cosserat_gravity(),
-        useContextGravity=False,
-        gravity=GRAVITY,
-        useGravityTangent=GRAVITY_TANGENT,
-        cacheGravityTangentOnForce=CACHE_GRAVITY_TANGENT_ON_FORCE,
         enableConvectiveInertia=CONVECTIVE_INERTIA,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,
@@ -1425,20 +1519,6 @@ def createScene(root):
         ),
     )
     shell_visual.addObject("IdentityMapping", input="@../shell_points", output="@Visual")
-    if GROWTH_CONTROLLER_ENABLED:
-        solver.addObject(
-            VineGrowthController(
-                name="vine_growth_controller",
-                rods=growth_rods,
-                frameLoads=frame_loads,
-                surfacePressure=surface_pressure,
-                initialOuterLength=VINE_INITIAL_OUTER_LENGTH,
-                finalOuterLength=VINE_FINAL_OUTER_LENGTH,
-                growthSpeed=GROWTH_SPEED,
-                updateEverySteps=GROWTH_UPDATE_EVERY_STEPS,
-            )
-        )
-
     _add_base_nozzle(root)
     _add_floor(root)
 

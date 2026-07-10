@@ -75,6 +75,8 @@ namespace Cosserat::mapping{
 		sofa::Data<sofa::type::RGBAColor> d_color;
 		sofa::Data<sofa::type::vector<int>> d_index;
 		sofa::Data<unsigned int> d_baseIndex;
+		sofa::Data<sofa::type::vector<SReal>> d_baseLocalPose;
+		sofa::Data<bool> d_useExplicitBaseFrame;
 		/// @}
 		//////////////////////////////////////////////////////////////////////
 

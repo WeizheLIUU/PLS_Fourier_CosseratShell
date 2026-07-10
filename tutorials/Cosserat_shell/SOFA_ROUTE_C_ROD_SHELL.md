@@ -2075,7 +2075,507 @@ $$
 
 因此，如果要让鼠标、外力、约束在 frame 上生效，关键不是 visual point，而是 frame mechanical object 和 `Frames2StrainCosseratMapping` 的 `applyJ/applyJT` 链路必须完整。
 
-## 29. 当前 C++ 代码和公式的对应关系
+## 29. base free 时真正要改的是什么
+
+这个结论很重要：`base free` 不是改 shell strain 定义，也不是在 shell forcefield 里随意补一个 base force。要改的是从广义坐标到 rod 构型的映射。
+
+fixed base 时，第 \(a\) 根 rod 的构型写成：
+
+$$
+g_a(X)
+=
+g_{a,0}^{ref}F_a(X;q_a),
+$$
+
+其中：
+
+$$
+F_a(X;q_a)
+=
+\mathcal{P}\exp
+\left(
+\int_0^X
+\widehat{\xi_a^r(\sigma)}
+\,d\sigma
+\right).
+$$
+
+PCS section 内：
+
+$$
+F_a(x_k+s;q_a)
+=
+\prod_{m=0}^{k-1}
+\exp(L_m\widehat{\xi}_{a,m})
+\exp(s\widehat{\xi}_{a,k}).
+$$
+
+如果 base 自由，base pose 本身必须成为自由变量：
+
+$$
+G_a\in SE(3).
+$$
+
+于是：
+
+$$
+\boxed{
+g_a(X)
+=
+G_aF_a(X;q_a).
+}
+$$
+
+固定 base 只是特殊情况：
+
+$$
+G_a=g_{a,0}^{ref}.
+$$
+
+广义坐标也从 strain-only：
+
+$$
+q=(q_0,q_1,\ldots)
+$$
+
+变成：
+
+$$
+\boxed{
+Q=(G_0,G_1,\ldots,G_{N_r-1},q_0,q_1,\ldots,q_{N_r-1}).
+}
+$$
+
+对 \(SE(3)\) base 变量不能用普通加法扰动，而应使用右扰动：
+
+$$
+\delta G_a
+=
+G_a\widehat{\beta_a},
+\qquad
+\beta_a
+=
+(G_a^{-1}\delta G_a)^\vee.
+$$
+
+因此：
+
+$$
+\boxed{
+\delta Q
+=
+\begin{bmatrix}
+\beta_0\\
+\beta_1\\
+\vdots\\
+\delta q
+\end{bmatrix}.
+}
+$$
+
+对 rod 右平凡化虚位移：
+
+$$
+\widehat{\zeta_a(X)}
+=
+g_a(X)^{-1}\delta g_a(X).
+$$
+
+由 \(g_a(X)=G_aF_a(X)\) 得：
+
+$$
+g_a^{-1}\delta g_a
+=
+F_a^{-1}(G_a^{-1}\delta G_a)F_a
++
+F_a^{-1}\delta F_a.
+$$
+
+所以：
+
+$$
+\boxed{
+\zeta_a(X)
+=
+\operatorname{Ad}_{F_a(X)^{-1}}\beta_a
++
+\zeta_a^{strain}(X).
+}
+$$
+
+fixed base 时：
+
+$$
+\beta_a=0,
+\qquad
+\zeta_a(0)=0.
+$$
+
+free base 时：
+
+$$
+\boxed{
+\zeta_a(0)=\beta_a.
+}
+$$
+
+也就是说，rod 虚位移 ODE 本身不变：
+
+$$
+\frac{\partial \zeta_a}{\partial X}
+=
+\delta\xi_a^r
+-
+\operatorname{ad}_{\xi_a^r}\zeta_a,
+$$
+
+变的是初值。
+
+对单个 PCS section，若：
+
+$$
+\xi_a^r=\xi_a,
+\qquad
+\delta\xi_a^r=\delta\xi_a
+$$
+
+为常量，则：
+
+$$
+\boxed{
+\zeta_a(X)
+=
+\exp(-X\operatorname{ad}_{\xi_a})\beta_a
++
+XJ_r^{SE(3)}(X\xi_a)\delta\xi_a.
+}
+$$
+
+Taylor1 下：
+
+$$
+\boxed{
+\zeta_a(X)
+\approx
+(I-X\operatorname{ad}_{\xi_a})\beta_a
++
+X\delta\xi_a
+-
+\frac{X^2}{2}\operatorname{ad}_{\xi_a}\delta\xi_a.
+}
+$$
+
+因此，free base 后并不是把旧的 \(q\) 模型简单松开，而是多了 base contribution：
+
+$$
+\boxed{
+\zeta_a^{base}(X)
+=
+\operatorname{Ad}_{F_a(X)^{-1}}\beta_a.
+}
+$$
+
+### shell strain 仍然不变
+
+相邻两根 rod 的横向插值仍然是：
+
+$$
+r_\lambda
+=
+(1-\lambda)r_0+\lambda r_1,
+$$
+
+$$
+A=R_0^TR_1,
+\qquad
+\theta=\log A,
+$$
+
+$$
+R_\lambda
+=
+R_0\exp(\lambda\widehat{\theta}).
+$$
+
+所以：
+
+$$
+g_\lambda
+=
+\begin{bmatrix}
+R_\lambda&r_\lambda\\
+0&1
+\end{bmatrix}.
+$$
+
+shell strain 定义仍然是：
+
+$$
+\boxed{
+\xi_1
+=
+\left(
+g_\lambda^{-1}
+\frac{\partial g_\lambda}{\partial X^1}
+\right)^\vee,
+\qquad
+\xi_2
+=
+\left(
+g_\lambda^{-1}
+\frac{\partial g_\lambda}{\partial X^2}
+\right)^\vee.
+}
+$$
+
+区别只是：
+
+$$
+\Xi_g(q)
+\quad\longrightarrow\quad
+\Xi_g(G_0,G_1,q_0,q_1).
+$$
+
+能量仍然是：
+
+$$
+\boxed{
+E(Q)
+=
+\frac12
+\sum_g
+w_g
+\Delta\Xi_g(Q)^T
+H
+\Delta\Xi_g(Q).
+}
+$$
+
+其中参考 strain 必须由参考构型 \(Q_0\) 计算：
+
+$$
+\Xi_{0,g}
+=
+\Xi_g(Q_0),
+\qquad
+Q=Q_0
+\Rightarrow
+\Delta\Xi_g=0.
+$$
+
+### residual 和 tangent 的扩展形式
+
+free base 后：
+
+$$
+\delta\Xi_g
+=
+B_{\beta,g}\beta
++
+B_{q,g}\delta q.
+$$
+
+记：
+
+$$
+\boxed{
+B_{Q,g}
+=
+\begin{bmatrix}
+B_{\beta,g} & B_{q,g}
+\end{bmatrix}.
+}
+$$
+
+则弹性残差为：
+
+$$
+\boxed{
+R_Q
+=
+\sum_g
+w_g
+B_{Q,g}^T
+H
+\Delta\Xi_g.
+}
+$$
+
+拆开：
+
+$$
+\boxed{
+R_\beta
+=
+\sum_g
+w_g
+B_{\beta,g}^T
+H
+\Delta\Xi_g,
+\qquad
+R_q
+=
+\sum_g
+w_g
+B_{q,g}^T
+H
+\Delta\Xi_g.
+}
+$$
+
+material tangent 相应扩展成：
+
+$$
+\boxed{
+K_{QQ}^{mat}
+=
+\sum_g
+w_g
+B_{Q,g}^T
+H
+B_{Q,g}.
+}
+$$
+
+也就是：
+
+$$
+K_{QQ}^{mat}
+=
+\begin{bmatrix}
+K_{\beta\beta} & K_{\beta q}\\
+K_{q\beta} & K_{qq}
+\end{bmatrix}.
+$$
+
+完整 Hessian 仍然还有：
+
+$$
+K_{geo}
+=
+\sum_g
+w_g
+\sum_i
+S_{g,i}
+\frac{\partial^2\Xi_{g,i}}{\partial Q^2}.
+$$
+
+如果继续采用当前 material tangent approximation，则只保留：
+
+$$
+K_{QQ}
+\approx
+K_{QQ}^{mat}.
+$$
+
+### 公共 base 和每根 rod 独立 base 不一样
+
+如果整个 shell 只有一个公共刚体 base：
+
+$$
+G_a=G_BG_a^0,
+$$
+
+则：
+
+$$
+g_a(X)
+=
+G_BG_a^0F_a(X;q_a).
+$$
+
+因为 \(G_B\) 不依赖 \(X^1,X^2\)，所以：
+
+$$
+g_\lambda^{-1}\partial_\alpha g_\lambda
+=
+(g_\lambda^{local})^{-1}
+\partial_\alpha g_\lambda^{local}.
+$$
+
+于是：
+
+$$
+\boxed{
+\Xi_g(G_B,q)=\Xi_g(q),
+\qquad
+\frac{\partial\Xi_g}{\partial G_B}=0.
+}
+$$
+
+这说明公共刚体 base 不应该从 shell 弹性能量里获得恢复力：
+
+$$
+\boxed{
+R_{G_B}^{elastic}=0.
+}
+$$
+
+公共 base 的运动应该由质量、重力、接触、外力、约束和阻尼决定，而不是由弹性项固定。
+
+如果每根 rod 的 base 独立：
+
+$$
+G_a\neq G_b,
+$$
+
+相邻 rod 的相对 base 会改变：
+
+$$
+R_0^TR_1,
+\qquad
+r_1-r_0.
+$$
+
+因此：
+
+$$
+\boxed{
+\frac{\partial\Xi_g}{\partial G_a}\neq0.
+}
+$$
+
+这时才必须装配 \(R_\beta\)、\(K_{\beta q}\)、\(K_{\beta\beta}\) 等 base block。
+
+### 对当前 SOFA 实现的结论
+
+当前推荐主链路仍然是：
+
+$$
+g_{frame}
+\xrightarrow{\text{Frames2Strain}}
+q_{strain}
+\xrightarrow{\text{StrainAssembly}}
+q_{shell}
+\xrightarrow{\text{ShellHookeLawForceField / CosseratMass}}
+f_{shell}
+\xrightarrow{\text{StrainAssembly}^T}
+f_{strain}
+\xrightarrow{\text{Frames2Strain}^T}
+f_{frame}.
+$$
+
+因此：
+
+1. `Frames2StrainCosseratMapping` 已经负责把 frame/base 的运动映射到 strain，也通过 `applyJT` 把 shell force 传回 frame/base。
+2. `ShellHookeLawForceField` 的主模型应保持在 q 上，不能同时打开一套不一致的手写 base elastic force。
+3. 公共 base 模式下，弹性 base residual 理论上为零；不应该打开 `assembleBaseFrameForces` 来让公共 base 获得弹性恢复力。
+4. 每根 rod 独立 base 是另一个模型：必须把 \(B_{\beta,g}\) 和 base mass/inertia/tangent 全部一致装配，否则会出现软模态、重复力或缺失力。
+5. `useBaseFrameStatesInAssembly` 可以用于让显示/诊断读取动态 base，但它不等价于“free base 弹性模型已经完整实现”。
+6. `baseFrameStatesAreIndependent` 是 C++ 里的安全门槛：只有它为 `True` 时，`assembleBaseFrameForces`、`assembleBaseFrameTangent` 和 `assembleBaseFrameMass` 才会把 linked base states 当作独立 per-rod \(G_a\) 装配；公共 base 或由公共 base 映射出来的 per-rod base 必须保持为 `False`。
+
+这也是为什么当前稳定 scene 默认保持：
+
+```python
+SHELL_USE_BASE_STATES_IN_ASSEMBLY = False
+SHELL_ASSEMBLE_BASE_FRAME_FORCES = False
+SHELL_ASSEMBLE_BASE_FRAME_TANGENT = False
+SHELL_ASSEMBLE_BASE_FRAME_MASS = False
+```
+
+如果后续要做真正的 per-rod free base shell，应按本节的 \(Q=(G_a,q_a)\) 形式重写为一致的 multi-state 模型，而不是在 strain-only forcefield 外侧临时补力。
+
+## 30. 当前 C++ 代码和公式的对应关系
 
 主要对应关系如下：
 

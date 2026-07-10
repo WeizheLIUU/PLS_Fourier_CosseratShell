@@ -5,14 +5,14 @@ import math
 import Sofa
 
 
-N_RODS = 4
-N_SECTIONS = 10
+N_RODS = 8
+N_SECTIONS = 8
 TRANSVERSE_REFINEMENT = 1
 
-RADIUS = 0.05
+RADIUS = 0.01
 RADIUS_rod=0.005
-SHELL_GEOMETRY = "plate"
-SHELL_CLOSED = False
+SHELL_GEOMETRY = "cylinder"
+SHELL_CLOSED = True
 SHELL_WIDTH = 2.0 * RADIUS
 CUSTOM_BASE_POSITIONS = []
 LENGTH = 0.3
@@ -20,8 +20,8 @@ LENGTH = 0.3
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
 RAYLEIGH_MASS = 0.05
-RAYLEIGH_STIFFNESS = 0.05
-SHOW_RIGID_FRAMES = True
+RAYLEIGH_STIFFNESS = 0.05   
+SHOW_RIGID_FRAMES = False
 SHOW_ROD_CENTERLINES = True
 RIGID_FRAME_SCALE = 0.01
 ROD_VISUAL_LINE_WIDTH = 0.01
@@ -36,7 +36,7 @@ SHELL_LINE_COLLISION = False
 SHELL_POINT_COLLISION = True
 SHELL_COLLISION_GROUP = ROD_COLLISION_GROUP
 COLLISION_ALARM_DISTANCE = 0.01
-COLLISION_CONTACT_DISTANCE = 0.005
+COLLISION_CONTACT_DISTANCE = 0.001
 FLOOR_ENABLED = True
 FLOOR_COLLISION_ENABLED = True
 FLOOR_LINE_COLLISION = False
@@ -44,8 +44,8 @@ FLOOR_POINT_COLLISION = False
 FLOOR_Z = -0.1
 FLOOR_SIZE = 0.8
 FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
-SAMPLES_PER_STRIP = 2
-SAMPLES_PER_SECTION = 2
+SAMPLES_PER_STRIP = 1
+SAMPLES_PER_SECTION = 1
 CLAMP_BASE = True
 CLAMP_STIFFNESS = 1.0e10
 MOUSE_ATTACH_ENABLED = True
@@ -67,7 +67,6 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
-GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
 GRAVITY = [0.0, 0.0, -98]
 
 MASS_DENSITY = 1.0
@@ -91,14 +90,12 @@ SHELL_GEOMETRIC_STIFFNESS = True
 CONVECTIVE_INERTIA = True
 CONVECTIVE_ZDOT = True
 CONVECTIVE_AD = True
-GRAVITY_TANGENT = True
 LOAD_TANGENT = True
 CACHE_TANGENT_ON_FORCE = True
-CACHE_GRAVITY_TANGENT_ON_FORCE = True
-PARALLEL_SHELL_ASSEMBLY = False
-PARALLEL_MASS_ASSEMBLY = False
-PARALLEL_ASSEMBLY_THREADS = 0
-PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 10000
+PARALLEL_SHELL_ASSEMBLY = True
+PARALLEL_MASS_ASSEMBLY = True
+PARALLEL_ASSEMBLY_THREADS = 8
+PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64
 
 SHELL_FORCEFIELD_COLOR_ENABLED = True
 SHELL_FORCEFIELD_COLOR_QUANTITY = "energyDensity"  # options: "strainNorm", "energyDensity"
@@ -143,12 +140,10 @@ def _use_shell_point_wrench():
     return _has_point_wrench() and not _use_native_frame_load()
 
 
-def _use_cosserat_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("cosserat", "zeta", "shell", "both")
 
 
 def _use_sofa_frame_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("sofa", "sofa_frame", "frame", "frames", "root", "both")
+    return GRAVITY_ENABLED
 
 
 def _geometry_mode():
@@ -481,8 +476,8 @@ def _shell_triangles():
     for a, b, c, d in _shell_quads():
         triangles.append([a, b, c])
         triangles.append([a, c, d])
-        triangles.append([c, b, a])
-        triangles.append([d, c, a])
+        # triangles.append([c, b, a])
+        # triangles.append([d, c, a])
     return triangles
 
 
@@ -732,7 +727,7 @@ def createScene(root):
     )
     root.addObject(
         "RuleBasedContactManager",
-        responseParams="mu=0.0 stiffness=1000",
+        responseParams="mu=0.1 stiffness=1000",
         response="FrictionContactConstraint",
         rules="default",
     )
@@ -887,11 +882,6 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
-        enableGravity=_use_cosserat_gravity(),
-        useContextGravity=False,
-        gravity=GRAVITY,
-        useGravityTangent=GRAVITY_TANGENT,
-        cacheGravityTangentOnForce=CACHE_GRAVITY_TANGENT_ON_FORCE,
         enableConvectiveInertia=CONVECTIVE_INERTIA,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,

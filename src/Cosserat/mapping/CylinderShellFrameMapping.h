@@ -5,6 +5,8 @@
 
 #include <Cosserat/config.h>
 
+#include <liegroups/SE3.h>
+
 #include <sofa/core/MultiMapping.h>
 #include <sofa/defaulttype/RigidTypes.h>
 #include <sofa/defaulttype/VecTypes.h>
@@ -45,9 +47,14 @@ public:
 	using OutVecCoord = typename TOut::VecCoord;
 	using OutVecDeriv = typename TOut::VecDeriv;
 	using OutMatrixDeriv = typename TOut::MatrixDeriv;
+	using SE3Type = sofa::component::cosserat::liegroups::SE3<double>;
+	using SE3Vector3 = typename SE3Type::Vector3;
 
 	sofa::Data<unsigned int> d_samplesPerStrip;
 	sofa::Data<unsigned int> d_samplesPerSection;
+	sofa::Data<unsigned int> d_baseInputOffset;
+	sofa::Data<sofa::type::vector<SReal>> d_baseLocalPoses;
+	sofa::Data<bool> d_useExplicitBaseFrame;
 	sofa::Data<bool> d_closed;
 	sofa::Data<bool> d_drawShell;
 	sofa::Data<SReal> d_drawPointSize;
@@ -97,12 +104,39 @@ protected:
 
 	unsigned int samplesPerStrip() const;
 	unsigned int samplesPerSection() const;
+	std::size_t frameRodCount(std::size_t inputCount) const;
+	bool useBaseInputs(std::size_t inputCount) const;
+	bool useCommonBaseInput(std::size_t inputCount) const;
+	bool useSharedBaseInput(std::size_t inputCount) const;
 	std::size_t stripCount(std::size_t rodCount) const;
-	std::size_t axialFrameCount(const sofa::type::vector<const InDataVecCoord *> &inputs) const;
+	std::size_t axialFrameCount(const sofa::type::vector<const InDataVecCoord *> &inputs,
+								std::size_t rodCount) const;
+	std::size_t storedFrameIndex(unsigned int axialIndex, bool hasBaseInputs) const;
 	std::size_t axialSampleCount(std::size_t axialCount) const;
 	std::size_t outputPointCount(std::size_t rodCount, std::size_t axialCount) const;
 	SampleInfo decodeSample(std::size_t pointIndex, std::size_t rodCount, std::size_t axialCount) const;
+	SE3Type coordToSE3(const InCoord &pose) const;
+	OutCoord outCoordFromSE3Vector(const SE3Vector3 &v) const;
+	typename InCoord::Vec3 inVecFromSE3Vector(const SE3Vector3 &v) const;
+	SE3Type interpolateFrameTransform(const SE3Type &a, const SE3Type &b, double alpha) const;
+	SE3Vector3 interpolateFrameTranslation(const SE3Type &a, const SE3Type &b, double alpha) const;
+	SE3Type perturbSpatial(const SE3Type &pose,
+							const SE3Vector3 &linear,
+							const SE3Vector3 &angular,
+							double eps) const;
 	OutCoord interpolateFrameCenter(const InCoord &a, const InCoord &b, double alpha) const;
+	OutCoord interpolateFrameVelocity(const InCoord &a,
+									  const InCoord &b,
+									  const InDeriv &va,
+									  const InDeriv &vb,
+									  double alpha) const;
+	void addPCSPointForce(InDeriv &fa,
+						  InDeriv &fb,
+						  const InCoord &a,
+						  const InCoord &b,
+						  const OutDeriv &pointForce,
+						  double alpha,
+						  SReal weight) const;
 };
 
 #if !defined(SOFA_COSSERAT_CPP_CylinderShellFrameMapping)

@@ -68,6 +68,7 @@ protected:
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
 	sofa::Data<Real> d_length;
+	sofa::Data<sofa::type::vector<Real>> d_rodLengths;
 	sofa::Data<Real> d_radius;
 	sofa::Data<std::string> d_geometryMode;
 	sofa::Data<Real> d_width;

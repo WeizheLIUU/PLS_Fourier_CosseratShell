@@ -91,6 +91,25 @@ inline StartPoses rodStartPoses(const SectionStrains &q,
 	return starts;
 }
 
+inline StartPoses rodStartPoses(const SectionStrains &q,
+								const std::vector<Transform> &rodBases,
+								const std::vector<std::vector<double>> &rodXNodes)
+{
+	const unsigned int nRods = static_cast<unsigned int>(q.size());
+	const unsigned int nSections = nRods == 0 ? 0u : static_cast<unsigned int>(q.front().size());
+	StartPoses starts(nRods, std::vector<Transform>(nSections));
+	for (unsigned int rod = 0; rod < nRods; ++rod) {
+		const auto &nodes = rod < rodXNodes.size() ? rodXNodes[rod] : rodXNodes.front();
+		Transform g = rodBases[rod];
+		for (unsigned int sec = 0; sec < nSections; ++sec) {
+			starts[rod][sec] = g;
+			const double Lk = nodes[sec + 1] - nodes[sec];
+			g = multiply(g, se3Exp(q[rod][sec], Lk));
+		}
+	}
+	return starts;
+}
+
 inline std::pair<unsigned int, double> findSection(const std::vector<double> &xNodes, const double x)
 {
 	const unsigned int nSections = static_cast<unsigned int>(xNodes.size() - 1);
@@ -109,6 +128,21 @@ inline RodState rodStateAtX(const SectionStrains &q,
 							const double x)
 {
 	const auto [sec, s] = findSection(xNodes, x);
+	RodState st;
+	st.rod = rod;
+	st.section = sec;
+	st.s = s;
+	st.xi = q[rod][sec];
+	st.g = multiply(starts[rod][sec], se3Exp(st.xi, s));
+	return st;
+}
+
+inline RodState rodStateAtSectionS(const SectionStrains &q,
+								   const StartPoses &starts,
+								   const unsigned int rod,
+								   const unsigned int sec,
+								   const double s)
+{
 	RodState st;
 	st.rod = rod;
 	st.section = sec;

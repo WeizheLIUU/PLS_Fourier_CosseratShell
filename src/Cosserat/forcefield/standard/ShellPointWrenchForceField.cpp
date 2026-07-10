@@ -57,7 +57,7 @@ using Cosserat::shell::matmulLast6;
 using Cosserat::shell::multiply;
 using Cosserat::shell::normalizedLower;
 using Cosserat::shell::rightJacobianSE3;
-using Cosserat::shell::rodStateAtX;
+using Cosserat::shell::rodStateAtSectionS;
 using Cosserat::shell::se3Exp;
 using Cosserat::shell::sectionLocalIndices;
 using Cosserat::shell::sofaVec3ToEigen;
@@ -128,6 +128,8 @@ public:
 	LoadMode mode = LoadMode::Follower;
 	bool useFollowerTangent = true;
 	std::vector<double> xNodes;
+	std::vector<double> rodLengths;
+	std::vector<std::vector<double>> rodXNodes;
 	std::vector<Transform> rodBases;
 	std::vector<LoadSpec> loads;
 	bool useCentralForceCouple = false;
@@ -178,6 +180,18 @@ public:
 		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
 		for (unsigned int i = 0; i <= nSections; ++i)
 			xNodes[i] = length * static_cast<double>(i) / static_cast<double>(nSections);
+		rodLengths.assign(nRods, length);
+		const auto &rodLengthData = owner.d_rodLengths.getValue();
+		if (rodLengthData.size() == nRods) {
+			for (unsigned int rod = 0; rod < nRods; ++rod) {
+				const double value = static_cast<double>(rodLengthData[rod]);
+				rodLengths[rod] = value > 1.0e-12 ? value : length;
+			}
+		}
+		rodXNodes.assign(nRods, std::vector<double>(static_cast<std::size_t>(nSections) + 1, 0.0));
+		for (unsigned int rod = 0; rod < nRods; ++rod)
+			for (unsigned int i = 0; i <= nSections; ++i)
+				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
 
 		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
 		rodBases.resize(nRods);
@@ -277,13 +291,13 @@ public:
 			if (x.size() != stateEntryCount())
 				return result;
 			const auto q = toSectionStrains(x, nRods, nSections);
-			const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, xNodes);
+			const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, rodXNodes);
 			addCentralForceCoupleContributions(result, q, starts, needTangent);
 			return result;
 		}
 
 		const auto q = toSectionStrains(x, nRods, nSections);
-		const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, xNodes);
+		const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, rodXNodes);
 		for (const auto &load : loads)
 			addLoadContribution(result, q, starts, load, needTangent);
 		return result;
@@ -295,10 +309,31 @@ private:
 		std::vector<Tensor6> ZStarts;
 	};
 
+	double sectionLength(const unsigned int rod, const unsigned int sec) const
+	{
+		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		return nodes[sec + 1] - nodes[sec];
+	}
+
+	std::pair<unsigned int, double> sectionAndSFromX(const unsigned int rod, const double x) const
+	{
+		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		return findSection(nodes, x);
+	}
+
 	double loadX(const LoadSpec &load) const
 	{
 		const unsigned int sec = std::min(load.section, nSections - 1);
-		return xNodes[sec] + load.xi * (xNodes[sec + 1] - xNodes[sec]);
+		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(load.rod, nRods - 1)];
+		return nodes[sec] + load.xi * (nodes[sec + 1] - nodes[sec]);
+	}
+
+	RodState rodStateAtLoad(const SectionStrains &q,
+							const std::vector<std::vector<Transform>> &starts,
+							const LoadSpec &load) const
+	{
+		const auto [sec, s] = sectionAndSFromX(load.rod, loadX(load));
+		return rodStateAtSectionS(q, starts, load.rod, sec, s);
 	}
 
 	std::vector<Mat6d> adBasis() const
@@ -325,7 +360,7 @@ private:
 		ends.reserve(nSections);
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Mat6d A = adSE3(q[rod][sec]);
 			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 			const Mat6d M = Mat6d::Identity() - Lk * A;
@@ -346,7 +381,7 @@ private:
 								  const std::vector<MatX6d> &traceStarts) const
 	{
 		SOFA_UNUSED(m);
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromX(rod, x);
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 		const Mat6d M = Mat6d::Identity() - s * A;
@@ -373,7 +408,7 @@ private:
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			trace.zetaStarts.push_back(zetaStart);
 			trace.ZStarts.push_back(ZStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Mat6d A = adSE3(q[rod][sec]);
 			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 			const Mat6d M = Mat6d::Identity() - Lk * A;
@@ -407,7 +442,7 @@ private:
 	{
 		const auto basis = adBasis();
 		SOFA_UNUSED(m);
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromX(rod, x);
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 		const Mat6d M = Mat6d::Identity() - s * A;
@@ -447,7 +482,7 @@ private:
 
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Vec6d integratedXi = q[rod][sec] * Lk;
 			const Mat6d P = adjointExpSE3(integratedXi, -1.0);
 			const Mat6d Jr = rightJacobianSE3(integratedXi);
@@ -468,7 +503,7 @@ private:
 								const std::vector<MatX6d> &traceStarts) const
 	{
 		SOFA_UNUSED(m);
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromX(rod, x);
 		const Vec6d integratedXi = q[rod][sec] * s;
 		const Mat6d P = adjointExpSE3(integratedXi, -1.0);
 		const Mat6d Jr = rightJacobianSE3(integratedXi);
@@ -491,7 +526,7 @@ private:
 			return baseWrench;
 
 		const Transform &base = rodBases[load.rod];
-		const RodState state = rodStateAtX(q, starts, xNodes, load.rod, loadX(load));
+		const RodState state = rodStateAtLoad(q, starts, load);
 		Vec3d forceWorld = load.force;
 		Vec3d momentWorld = load.moment;
 		if (load.frame == WrenchFrame::Body) {
@@ -513,7 +548,7 @@ private:
 	{
 		const Vec6d wrenchBase = wrenchInRodBase(q, starts, load);
 		const Transform &base = rodBases[load.rod];
-		const RodState state = rodStateAtX(q, starts, xNodes, load.rod, loadX(load));
+		const RodState state = rodStateAtLoad(q, starts, load);
 		const Mat3d Rrel = base.R.transpose() * state.g.R;
 		const Vec3d rrel = base.R.transpose() * (state.g.r - base.r);
 		return adjointSE3FromPose(Rrel, rrel).transpose() * wrenchBase;
@@ -532,7 +567,7 @@ private:
 		Vec3d totalForce = Vec3d::Zero();
 		Vec3d totalMoment = Vec3d::Zero();
 		for (const auto &load : loads) {
-			const RodState state = rodStateAtX(q, starts, xNodes, load.rod, loadX(load));
+			const RodState state = rodStateAtLoad(q, starts, load);
 			points.push_back(state.g.r);
 			center += state.g.r;
 			totalForce += load.force;
@@ -588,7 +623,7 @@ private:
 			return out;
 		}
 
-		const RodState state = rodStateAtX(q, starts, xNodes, load.rod, loadX(load));
+		const RodState state = rodStateAtLoad(q, starts, load);
 		const Vec3d momentBody = state.g.R.transpose() * load.moment;
 		const Vec3d forceBody = state.g.R.transpose() * load.force;
 		out.wrench << momentBody, forceBody;
@@ -657,6 +692,8 @@ ShellPointWrenchForceField<DataTypes>::ShellPointWrenchForceField()
 	: d_nRods(initData(&d_nRods, 6u, "nRods", "Number of Cosserat rods around the cylindrical shell."))
 	, d_nSections(initData(&d_nSections, 3u, "nSections", "Number of PCS sections per rod."))
 	, d_length(initData(&d_length, Real(1.0), "length", "Cylinder length."))
+	, d_rodLengths(initData(&d_rodLengths, "rodLengths",
+							 "Optional per-rod lengths. If omitted or size != nRods, all rods use length."))
 	, d_radius(initData(&d_radius, Real(0.05), "radius", "Cylinder radius used when geometryMode='cylinder'."))
 	, d_geometryMode(initData(&d_geometryMode, std::string("cylinder"), "geometryMode",
 							  "Base geometry: 'cylinder', 'plate', or 'custom'. Custom uses basePositions."))

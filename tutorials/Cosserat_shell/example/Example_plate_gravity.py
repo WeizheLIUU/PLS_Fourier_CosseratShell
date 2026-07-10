@@ -5,30 +5,57 @@ import math
 import Sofa
 
 
-N_RODS = 4
-N_SECTIONS = 10
+N_RODS = 8
+N_SECTIONS = 8
 TRANSVERSE_REFINEMENT = 1
 
-RADIUS = 0.05
+
+SHELL_GEOMETRY = "custom"
+RADIUS = 0.1
 RADIUS_rod=0.005
-SHELL_GEOMETRY = "plate"
 SHELL_CLOSED = False
 SHELL_WIDTH = 2.0 * RADIUS
-CUSTOM_BASE_POSITIONS = []
-LENGTH = 0.3
+LENGTH = 0.2
+
+WING_LAYOUT_ENABLED = True
+WING_LAYOUT_PRESET = "fan"  # options: "gull", "swift", "fan"
+WING_ROOT_Y = -0.10
+WING_SPAN = 0.28
+WING_ROOT_CHORD = LENGTH
+WING_TIP_CHORD = 0.42 * LENGTH
+WING_LEADING_EDGE_SWEEP = 0.045
+WING_DIHEDRAL = 0.012
+WING_TAPER_EXPONENT = 0.85
+WING_SPAN_DISTRIBUTION_EXPONENT = 1.15
+CUSTOM_BASE_POSITIONS = []  # optional manual override [x0,y0,z0,...]
+ROD_LENGTHS = []  # optional manual override; use [] to keep generated wing taper
+
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
 RAYLEIGH_MASS = 0.05
 RAYLEIGH_STIFFNESS = 0.05
-SHOW_RIGID_FRAMES = True
+SHOW_RIGID_FRAMES =    True
 SHOW_ROD_CENTERLINES = True
 RIGID_FRAME_SCALE = 0.01
 ROD_VISUAL_LINE_WIDTH = 0.01
 SAMPLES_PER_STRIP = 2
 SAMPLES_PER_SECTION = 2
+SHELL_BASE_STATES_ARE_INDEPENDENT = True
 CLAMP_BASE = True
 CLAMP_STIFFNESS = 1.0e10
+CLAMP_ANGULAR_STIFFNESS = 0.001
+PASSIVE_BASE_STIFFNESS = 1.0e9
+PASSIVE_BASE_ANGULAR_STIFFNESS = 1.0
+
+BASE_FLAP_ENABLED = True
+BASE_FLAP_AXIS = "y"
+BASE_FLAP_AMPLITUDE_DEG = 60
+BASE_FLAP_FREQUENCY = 0.5
+BASE_FLAP_PHASE_DEG = 0.0
+BASE_FLAP_DIFFERENTIAL_PHASE_DEG = 130
+BASE_FLAP_INTERPOLATE_SPAN = True
+BASE_FLAP_RODS = "ends"  # options: "all", "ends", or a list like [0, 3]
 MOUSE_ATTACH_ENABLED = True
 MOUSE_ATTACH_BUTTON = "Left"
 MOUSE_ATTACH_STIFFNESS = 300.0
@@ -48,8 +75,7 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
-GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
-GRAVITY = [0.0, 0.0, -40]
+GRAVITY = [0.0, -1, 0]
 
 MASS_DENSITY = 1.0
 MASS_THICKNESS = 0.01
@@ -59,8 +85,8 @@ PLATE_MASS_SCALE = 1.0
 FRAME_INTERACTION_MASS = False
 FRAME_INTERACTION_MASS_SCALE = 1.0
 
-SHELL_YOUNG_MODULUS = 2.0e5
-PLATE_YOUNG_MODULUS = 2.0e4
+SHELL_YOUNG_MODULUS = 2.0e6
+PLATE_YOUNG_MODULUS = 5e6
 SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.01
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
@@ -68,14 +94,17 @@ SHELL_DRILLING_CORRECTION = 1
 SHELL_ENERGY_GRADIENT_RESIDUAL = True
 
 SHELL_GEOMETRIC_STIFFNESS = True
+SHELL_USE_BASE_STATES_IN_ASSEMBLY = SHELL_BASE_STATES_ARE_INDEPENDENT
+SHELL_ASSEMBLE_BASE_FRAME_FORCES = False
+SHELL_ASSEMBLE_BASE_FRAME_TANGENT = False
+SHELL_ASSEMBLE_BASE_FRAME_MASS = False
+SHELL_ASSEMBLE_BASE_FRAME_GRAVITY = False
 
 CONVECTIVE_INERTIA = True
 CONVECTIVE_ZDOT = True
 CONVECTIVE_AD = True
-GRAVITY_TANGENT = True
 LOAD_TANGENT = True
 CACHE_TANGENT_ON_FORCE = True
-CACHE_GRAVITY_TANGENT_ON_FORCE = True
 PARALLEL_SHELL_ASSEMBLY = True
 PARALLEL_MASS_ASSEMBLY = True
 PARALLEL_ASSEMBLY_THREADS = 8
@@ -92,6 +121,107 @@ SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP = 6
 
 def _n_rods():
     return max(1, int(N_RODS) * max(1, int(TRANSVERSE_REFINEMENT)))
+
+
+def _wing_layout_params():
+    preset = WING_LAYOUT_PRESET.lower()
+    presets = {
+        "gull": {
+            "root_y": -0.10,
+            "span": 0.28,
+            "root_chord": LENGTH,
+            "tip_chord": 0.42 * LENGTH,
+            "leading_edge_sweep": 0.045,
+            "dihedral": 0.012,
+            "taper_exponent": 0.85,
+            "span_distribution_exponent": 1.15,
+        },
+        "swift": {
+            "root_y": -0.11,
+            "span": 0.33,
+            "root_chord": 0.90 * LENGTH,
+            "tip_chord": 0.22 * LENGTH,
+            "leading_edge_sweep": 0.085,
+            "dihedral": 0.008,
+            "taper_exponent": 1.25,
+            "span_distribution_exponent": 1.35,
+        },
+        "fan": {
+            "root_y": -0.09,
+            "span": 0.24,
+            "root_chord": 1.05 * LENGTH,
+            "tip_chord": 0.62 * LENGTH,
+            "leading_edge_sweep": 0.020,
+            "dihedral": 0.018,
+            "taper_exponent": 0.60,
+            "span_distribution_exponent": 0.95,
+        },
+    }
+    custom = {
+        "root_y": WING_ROOT_Y,
+        "span": WING_SPAN,
+        "root_chord": WING_ROOT_CHORD,
+        "tip_chord": WING_TIP_CHORD,
+        "leading_edge_sweep": WING_LEADING_EDGE_SWEEP,
+        "dihedral": WING_DIHEDRAL,
+        "taper_exponent": WING_TAPER_EXPONENT,
+        "span_distribution_exponent": WING_SPAN_DISTRIBUTION_EXPONENT,
+    }
+    if preset == "custom":
+        return custom
+    return presets.get(preset, presets["gull"])
+
+
+def _wing_param(rod_index):
+    n_rods = _n_rods()
+    if n_rods <= 1:
+        return 0.0
+    params = _wing_layout_params()
+    return (rod_index / (n_rods - 1)) ** params["span_distribution_exponent"]
+
+
+def _generated_wing_base_positions():
+    params = _wing_layout_params()
+    positions = []
+    for rod in range(_n_rods()):
+        t = _wing_param(rod)
+        x = params["leading_edge_sweep"] * t * t
+        y = params["root_y"] + params["span"] * t
+        z = params["dihedral"] * math.sin(0.5 * math.pi * t) ** 2
+        positions.extend([x, y, z])
+    return positions
+
+
+def _generated_wing_rod_lengths():
+    params = _wing_layout_params()
+    lengths = []
+    for rod in range(_n_rods()):
+        t = _wing_param(rod)
+        chord = params["root_chord"] + (params["tip_chord"] - params["root_chord"]) * (t ** params["taper_exponent"])
+        lengths.append(max(1.0e-6, chord))
+    return lengths
+
+
+def _rod_lengths():
+    n_rods = _n_rods()
+    if len(ROD_LENGTHS) == n_rods:
+        return [float(v) if float(v) > 1.0e-12 else LENGTH for v in ROD_LENGTHS]
+    if WING_LAYOUT_ENABLED and _geometry_mode() == "custom":
+        return _generated_wing_rod_lengths()
+    return [float(LENGTH) for _ in range(n_rods)]
+
+
+def _rod_length(rod_index):
+    return _rod_lengths()[int(rod_index)]
+
+
+def _base_positions():
+    n_rods = _n_rods()
+    if len(CUSTOM_BASE_POSITIONS) >= 3 * n_rods:
+        return CUSTOM_BASE_POSITIONS
+    if WING_LAYOUT_ENABLED and _geometry_mode() == "custom":
+        return _generated_wing_base_positions()
+    return CUSTOM_BASE_POSITIONS
 
 
 def _has_point_wrench():
@@ -124,12 +254,10 @@ def _use_shell_point_wrench():
     return _has_point_wrench() and not _use_native_frame_load()
 
 
-def _use_cosserat_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("cosserat", "zeta", "shell", "both")
 
 
 def _use_sofa_frame_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("sofa", "sofa_frame", "frame", "frames", "root", "both")
+    return GRAVITY_ENABLED
 
 
 def _geometry_mode():
@@ -149,8 +277,9 @@ def _mass_scale():
     return PLATE_MASS_SCALE if _geometry_mode() == "plate" else MASS_SCALE
 
 
-def _curv_abs():
-    return [LENGTH * i / N_SECTIONS for i in range(N_SECTIONS + 1)]
+def _curv_abs(rod_index=None):
+    length = LENGTH if rod_index is None else _rod_length(rod_index)
+    return [length * i / N_SECTIONS for i in range(N_SECTIONS + 1)]
 
 
 def _strip_count():
@@ -160,12 +289,13 @@ def _strip_count():
 
 def _rod_base_position(rod_index):
     n_rods = _n_rods()
-    if len(CUSTOM_BASE_POSITIONS) >= 3 * n_rods:
+    base_positions = _base_positions()
+    if len(base_positions) >= 3 * n_rods:
         i = 3 * rod_index
         return [
-            CUSTOM_BASE_POSITIONS[i + 0],
-            CUSTOM_BASE_POSITIONS[i + 1],
-            CUSTOM_BASE_POSITIONS[i + 2],
+            base_positions[i + 0],
+            base_positions[i + 1],
+            base_positions[i + 2],
         ]
     if _geometry_mode() == "plate":
         t = 0.5 if n_rods <= 1 else rod_index / (n_rods - 1)
@@ -178,7 +308,41 @@ def _rod_frame_positions(rod_index, n_sections=None):
     if n_sections is None:
         n_sections = N_SECTIONS
     x0, y, z = _rod_base_position(rod_index)
-    return [[x0 + LENGTH * i / n_sections, y, z, 0.0, 0.0, 0.0, 1.0] for i in range(n_sections + 1)]
+    length = _rod_length(rod_index)
+    return [[x0 + length * i / n_sections, y, z, 0.0, 0.0, 0.0, 1.0] for i in range(n_sections + 1)]
+
+
+def _axis_vector(axis):
+    key = str(axis).lower()
+    if key in ("x", "roll"):
+        return [1.0, 0.0, 0.0]
+    if key in ("z", "yaw"):
+        return [0.0, 0.0, 1.0]
+    return [0.0, 1.0, 0.0]
+
+
+def _quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+
+
+def _quat_from_axis_angle(axis, angle):
+    vx, vy, vz = _axis_vector(axis)
+    half = 0.5 * angle
+    s = math.sin(half)
+    return [vx * s, vy * s, vz * s, math.cos(half)]
+
+
+def _flapped_pose(rest_pose, angle):
+    rest = [float(v) for v in rest_pose]
+    q = _quat_mul(_quat_from_axis_angle(BASE_FLAP_AXIS, angle), rest[3:7])
+    return [rest[0], rest[1], rest[2], q[0], q[1], q[2], q[3]]
 
 
 def _all_rod_frame_positions():
@@ -186,6 +350,39 @@ def _all_rod_frame_positions():
     for rod in range(_n_rods()):
         frames.extend(_rod_frame_positions(rod))
     return frames
+
+
+def _base_flap_rod_indices():
+    n_rods = _n_rods()
+    if isinstance(BASE_FLAP_RODS, str):
+        mode = BASE_FLAP_RODS.lower()
+        if mode == "all":
+            return set(range(n_rods))
+        if mode == "ends":
+            return {0, n_rods - 1}
+        return set()
+    return {int(i) for i in BASE_FLAP_RODS if 0 <= int(i) < n_rods}
+
+
+def _base_flap_kinematic_rod_indices():
+    n_rods = _n_rods()
+    if BASE_FLAP_INTERPOLATE_SPAN and isinstance(BASE_FLAP_RODS, str) and BASE_FLAP_RODS.lower() == "ends":
+        return set(range(n_rods))
+    return _base_flap_rod_indices()
+
+
+def _base_flap_phase_deg(rod_index):
+    n_rods = _n_rods()
+    if BASE_FLAP_INTERPOLATE_SPAN and isinstance(BASE_FLAP_RODS, str) and BASE_FLAP_RODS.lower() == "ends":
+        t = 0.0 if n_rods <= 1 else rod_index / (n_rods - 1)
+        return t * BASE_FLAP_DIFFERENTIAL_PHASE_DEG
+
+    rods = sorted(_base_flap_rod_indices())
+    if len(rods) <= 1:
+        return 0.0
+    if rod_index == rods[-1]:
+        return BASE_FLAP_DIFFERENTIAL_PHASE_DEG
+    return 0.0
 
 
 def _cross_section_measure():
@@ -207,21 +404,20 @@ def _cross_section_measure():
     return measure
 
 
-def _frame_interaction_mass_per_rod():
+def _frame_interaction_mass_per_rod(rod_index):
     n_rods = _n_rods()
     if n_rods <= 0:
         return 0.0
-    shell_area = LENGTH * _cross_section_measure()
-    total_mass = MASS_DENSITY * MASS_THICKNESS * _mass_scale() * shell_area
-    return FRAME_INTERACTION_MASS_SCALE * total_mass / n_rods
+    rod_area = _rod_length(rod_index) * _cross_section_measure() / n_rods
+    return FRAME_INTERACTION_MASS_SCALE * MASS_DENSITY * MASS_THICKNESS * _mass_scale() * rod_area
 
 
-def _base_interaction_mass_per_rod():
-    return _frame_interaction_mass_per_rod() / max(1, N_SECTIONS + 1)
+def _base_interaction_mass_per_rod(rod_index):
+    return _frame_interaction_mass_per_rod(rod_index) / max(1, N_SECTIONS + 1)
 
 
 def _needs_frame_mass():
-    return FRAME_INTERACTION_MASS or _use_sofa_frame_gravity()
+    return FRAME_INTERACTION_MASS or (_use_sofa_frame_gravity() and not SHELL_ASSEMBLE_BASE_FRAME_GRAVITY)
 
 
 def _vec_add(a, b):
@@ -327,6 +523,74 @@ class LoadRampController(Sofa.Core.Controller):
             force_field.forces.value = [[alpha * v for v in target_force]]
         if self.shell_point_wrench is not None:
             self.shell_point_wrench.scale.value = alpha * self.target_scale
+
+
+class BaseFlapController(Sofa.Core.Controller):
+    def __init__(self, *args, **kwargs):
+        Sofa.Core.Controller.__init__(self, *args, **kwargs)
+        self.base_controls = kwargs.get("baseControls", [])
+        self.amplitude = math.radians(float(kwargs["amplitudeDeg"]))
+        self.frequency = float(kwargs["frequency"])
+        self.phase = math.radians(float(kwargs["phaseDeg"]))
+        self.dt = float(kwargs["dt"])
+        self.time = 0.0
+        self._apply()
+
+    def _apply(self):
+        axis = _axis_vector(BASE_FLAP_AXIS)
+        omega_t = 2.0 * math.pi * self.frequency * self.time
+        for base_mo, frames_mo, rest_pose, phase_deg in self.base_controls:
+            phase = self.phase + math.radians(float(phase_deg))
+            angle = self.amplitude * math.sin(omega_t + phase)
+            angle_dot = self.amplitude * 2.0 * math.pi * self.frequency * math.cos(omega_t + phase)
+            velocity = [0.0, 0.0, 0.0, axis[0] * angle_dot, axis[1] * angle_dot, axis[2] * angle_dot]
+            pose = _flapped_pose(rest_pose, angle)
+            base_mo.position.value = [pose]
+            base_mo.rest_position.value = [pose]
+            base_mo.velocity.value = [velocity]
+            frame_pos = [list(p) for p in frames_mo.position.value]
+            frame_rest = [list(p) for p in frames_mo.rest_position.value]
+            frame_vel = [list(v) for v in frames_mo.velocity.value]
+            if frame_pos:
+                frame_pos[0] = pose
+                frames_mo.position.value = frame_pos
+            if frame_rest:
+                frame_rest[0] = pose
+                frames_mo.rest_position.value = frame_rest
+            if frame_vel:
+                frame_vel[0] = velocity
+                frames_mo.velocity.value = frame_vel
+
+    def onAnimateBeginEvent(self, event):
+        self.time += self.dt
+        self._apply()
+
+
+class BaseFrameDisplaySyncController(Sofa.Core.Controller):
+    def __init__(self, *args, **kwargs):
+        Sofa.Core.Controller.__init__(self, *args, **kwargs)
+        self.frame_pairs = kwargs.get("framePairs", [])
+        self._sync()
+
+    def _sync(self):
+        for base_mo, frames_mo in self.frame_pairs:
+            if not len(frames_mo.position.value):
+                continue
+            base_pose = list(base_mo.position.value[0])
+            frame_pos = [list(p) for p in frames_mo.position.value]
+            frame_rest = [list(p) for p in frames_mo.rest_position.value]
+            frame_vel = [list(v) for v in frames_mo.velocity.value]
+            frame_pos[0] = base_pose
+            frames_mo.position.value = frame_pos
+            if frame_rest:
+                frame_rest[0] = base_pose
+                frames_mo.rest_position.value = frame_rest
+            if frame_vel and len(base_mo.velocity.value):
+                frame_vel[0] = list(base_mo.velocity.value[0])
+                frames_mo.velocity.value = frame_vel
+
+    def onAnimateEndEvent(self, event):
+        self._sync()
 
 
 def _shell_q_rest_positions():
@@ -464,26 +728,37 @@ def createScene(root):
     solver.addObject("GenericConstraintCorrection")
 
     rod_state_paths = []
+    base_states = []
+    base_state_paths = []
     frame_loads = []
+    base_flap_controls = []
+    base_frame_display_pairs = []
+    base_flap_rods = _base_flap_kinematic_rod_indices()
     for rod in range(_n_rods()):
+        rod_is_flap_driven = BASE_FLAP_ENABLED and rod in base_flap_rods
         rod_node = solver.addChild(f"rod_{rod}_strain")
         base_node = rod_node.addChild("base")
+        base_rest_pose = _rod_frame_positions(rod)[0]
         base_mo = base_node.addObject(
             "MechanicalObject",
             template="Rigid3d",
             name="base_mo",
-            position=[_rod_frame_positions(rod)[0]],
+            position=[base_rest_pose],
             showObject=False,
             showIndices=False,
             showObjectScale=RIGID_FRAME_SCALE,
             tags="NoPicking",
         )
-        if CLAMP_BASE:
+        base_state_paths.append(base_mo.getLinkPath())
+        base_states.append(base_mo)
+        if CLAMP_BASE and rod_is_flap_driven:
+            base_node.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
+        elif CLAMP_BASE:
             base_node.addObject(
                 "RestShapeSpringsForceField",
                 name="base_spring",
-                stiffness=CLAMP_STIFFNESS,
-                angularStiffness=CLAMP_STIFFNESS,
+                stiffness=PASSIVE_BASE_STIFFNESS,
+                angularStiffness=PASSIVE_BASE_ANGULAR_STIFFNESS,
                 external_points=[0],
                 mstate="@base_mo",
                 points=[0],
@@ -494,7 +769,7 @@ def createScene(root):
                 "UniformMass",
                 template="Rigid3d",
                 name="base_interaction_mass",
-                totalMass=_base_interaction_mass_per_rod(),
+                totalMass=_base_interaction_mass_per_rod(rod),
                 showAxisSizeFactor=0.0,
             )
 
@@ -508,12 +783,16 @@ def createScene(root):
             showIndices=False,
             showObjectScale=RIGID_FRAME_SCALE,
         )
-        if CLAMP_BASE:
+        base_frame_display_pairs.append((base_mo, frames_mo))
+        if CLAMP_BASE and rod_is_flap_driven:
+            frame_node.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
+            base_flap_controls.append((base_mo, frames_mo, base_rest_pose, _base_flap_phase_deg(rod)))
+        elif CLAMP_BASE:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_base_spring",
-                stiffness=CLAMP_STIFFNESS,
-                angularStiffness=CLAMP_STIFFNESS,
+                stiffness=PASSIVE_BASE_STIFFNESS,
+                angularStiffness=PASSIVE_BASE_ANGULAR_STIFFNESS,
                 external_points=[0],
                 mstate="@FramesMO",
                 points=[0],
@@ -524,7 +803,7 @@ def createScene(root):
                 "UniformMass",
                 template="Rigid3d",
                 name="frame_interaction_mass",
-                totalMass=_frame_interaction_mass_per_rod(),
+                totalMass=_frame_interaction_mass_per_rod(rod),
                 showAxisSizeFactor=0.0,
             )
 
@@ -539,8 +818,8 @@ def createScene(root):
         rod_state_paths.append(rod_mo.getLinkPath())
         strain_node.addObject(
             "Frames2StrainCosseratMapping",
-            curv_abs_input=_curv_abs(),
-            curv_abs_output=_curv_abs(),
+            curv_abs_input=_curv_abs(rod),
+            curv_abs_output=_curv_abs(rod),
             name="frames_to_strain_mapping",
             input1=frames_mo.getLinkPath(),
             input2=base_mo.getLinkPath(),
@@ -560,6 +839,26 @@ def createScene(root):
                 showArrowSize=LOAD_SHOW_ARROW_SIZE,
             )
             frame_loads.append((tip_frame_load, target))
+
+    if BASE_FLAP_ENABLED and CLAMP_BASE and base_flap_controls:
+        solver.addObject(
+            BaseFlapController(
+                name="base_flap_controller",
+                baseControls=base_flap_controls,
+                amplitudeDeg=BASE_FLAP_AMPLITUDE_DEG,
+                frequency=BASE_FLAP_FREQUENCY,
+                phaseDeg=BASE_FLAP_PHASE_DEG,
+                dt=TIME_STEP,
+            )
+        )
+
+    if base_frame_display_pairs:
+        solver.addObject(
+            BaseFrameDisplaySyncController(
+                name="base_frame_display_sync",
+                framePairs=base_frame_display_pairs,
+            )
+        )
 
     shell_q = solver.addChild("shell_q")
     shell_q_mo = shell_q.addObject(
@@ -582,10 +881,11 @@ def createScene(root):
         nRods=_n_rods(),
         nSections=N_SECTIONS,
         length=LENGTH,
+        rodLengths=_rod_lengths(),
         radius=RADIUS,
         geometryMode=SHELL_GEOMETRY,
         width=SHELL_WIDTH,
-        basePositions=CUSTOM_BASE_POSITIONS,
+        basePositions=_base_positions(),
         closed=_effective_shell_closed(),
         youngModulus=_shell_young_modulus(),
         poissonRatio=SHELL_POISSON_RATIO,
@@ -606,6 +906,11 @@ def createScene(root):
         drawOverlayAlpha=SHELL_FORCEFIELD_COLOR_ALPHA,
         drawSamplesPerSection=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION,
         drawSamplesPerStrip=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP,
+        useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
+        baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
+        assembleBaseFrameForces=SHELL_ASSEMBLE_BASE_FRAME_FORCES,
+        assembleBaseFrameTangent=SHELL_ASSEMBLE_BASE_FRAME_TANGENT,
+        baseFrameStates=" ".join(base_state_paths),
     )
 
     shell_q.addObject(
@@ -615,26 +920,27 @@ def createScene(root):
         nRods=_n_rods(),
         nSections=N_SECTIONS,
         length=LENGTH,
+        rodLengths=_rod_lengths(),
         radius=RADIUS,
         geometryMode=SHELL_GEOMETRY,
         width=SHELL_WIDTH,
-        basePositions=CUSTOM_BASE_POSITIONS,
+        basePositions=_base_positions(),
         closed=_effective_shell_closed(),
         density=MASS_DENSITY,
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
-        enableGravity=_use_cosserat_gravity(),
-        useContextGravity=False,
-        gravity=GRAVITY,
-        useGravityTangent=GRAVITY_TANGENT,
-        cacheGravityTangentOnForce=CACHE_GRAVITY_TANGENT_ON_FORCE,
         enableConvectiveInertia=CONVECTIVE_INERTIA,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,
         parallelAssembly=PARALLEL_MASS_ASSEMBLY,
         parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
         parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
+        useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
+        baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
+        assembleBaseFrameMass=SHELL_ASSEMBLE_BASE_FRAME_MASS,
+        assembleBaseFrameGravity=SHELL_ASSEMBLE_BASE_FRAME_GRAVITY,
+        baseFrameStates=" ".join(base_state_paths),
     )
 
     shell_point_wrench = None
@@ -646,10 +952,11 @@ def createScene(root):
             nRods=_n_rods(),
             nSections=N_SECTIONS,
             length=LENGTH,
+            rodLengths=_rod_lengths(),
             radius=RADIUS,
             geometryMode=SHELL_GEOMETRY,
             width=SHELL_WIDTH,
-            basePositions=CUSTOM_BASE_POSITIONS,
+            basePositions=_base_positions(),
             closed=_effective_shell_closed(),
             rods=list(range(_n_rods())),
             section=N_SECTIONS - 1,
@@ -691,13 +998,15 @@ def createScene(root):
         template="Vec6d,Vec3d",
         input=shell_q_mo.getLinkPath(),
         output=shell_mo.getLinkPath(),
+        baseFrameStates=" ".join(base_state_paths),
         nRods=_n_rods(),
         nSections=N_SECTIONS,
         length=LENGTH,
+        rodLengths=_rod_lengths(),
         radius=RADIUS,
         geometryMode=SHELL_GEOMETRY,
         width=SHELL_WIDTH,
-        basePositions=CUSTOM_BASE_POSITIONS,
+        basePositions=_base_positions(),
         samplesPerStrip=SAMPLES_PER_STRIP,
         samplesPerSection=SAMPLES_PER_SECTION,
         closed=_effective_shell_closed(),

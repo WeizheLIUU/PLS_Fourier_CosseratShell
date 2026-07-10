@@ -38,7 +38,6 @@ using Vec3d = Eigen::Vector3d;
 using Vec6d = Eigen::Matrix<double, 6, 1>;
 using Mat3d = Eigen::Matrix3d;
 using Mat6d = Eigen::Matrix<double, 6, 6>;
-using MatX3d = Eigen::Matrix<double, Eigen::Dynamic, 3>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
 using AdCache = std::vector<std::vector<Mat6d>>;
@@ -60,11 +59,10 @@ using Cosserat::shell::hat3;
 using Cosserat::shell::localDirection;
 using Cosserat::shell::matmulLast6;
 using Cosserat::shell::multiply;
-using Cosserat::shell::rodStateAtX;
+using Cosserat::shell::rodStateAtSectionS;
 using Cosserat::shell::se3Exp;
 using Cosserat::shell::sectionLocalIndices;
 using Cosserat::shell::shellStateEntryCount;
-using Cosserat::shell::sofaVec3ToEigen;
 using Cosserat::shell::so3Exp;
 using Cosserat::shell::so3Log;
 using Cosserat::shell::toSectionStrains;
@@ -77,6 +75,7 @@ struct GaussPoint {
 	unsigned int section = 0;
 	double x = 0.0;
 	double s = 0.0;
+	double alpha = 0.0;
 	double lambda = 0.0;
 	double weight = 0.0;
 };
@@ -95,18 +94,6 @@ struct ZetaSecond {
 struct ZetaDirectional {
 	MatX6d zeta;
 	MatX6d zetaDot;
-};
-
-struct GravityAssembly {
-	Eigen::VectorXd force;
-	MatXd tangent;
-	std::shared_ptr<struct GravityTangentBlocks> ownedBlocks;
-};
-
-struct GravityTangentBlocks {
-	std::vector<MatXd> self;
-	std::vector<MatXd> crossLR;
-	std::vector<MatXd> crossRL;
 };
 
 std::size_t expectedEntryCount(const unsigned int nRods,
@@ -156,6 +143,12 @@ public:
 		std::vector<MatXd> cross;
 	};
 
+	struct CoupledMassBlocks {
+		MassBlocks q;
+		MatXd qBase;
+		MatXd baseBase;
+	};
+
 	struct StripVelocityContext {
 		Eigen::VectorXd qdotActive;
 		Eigen::VectorXd qdotLeft;
@@ -178,15 +171,19 @@ public:
 	double thickness = 0.01;
 	double drillingAlpha = 0.05;
 	double massScale = 80.0;
-	bool enableGravity = false;
-	bool useGravityTangent = true;
 	bool enableConvectiveInertia = false;
 	bool includeZDot = true;
 	bool includeAd = true;
 	bool parallelAssembly = false;
 	unsigned int parallelAssemblyThreads = 0;
 	unsigned int parallelAssemblyMinGaussPoints = 64;
+	bool useBaseFrameStatesInAssembly = false;
+	bool baseFrameStatesAreIndependent = false;
+	bool assembleBaseFrameMass = false;
+	bool assembleBaseFrameGravity = false;
 	std::vector<double> xNodes;
+	std::vector<double> rodLengths;
+	std::vector<std::vector<double>> rodXNodes;
 	std::vector<Transform> rodBases;
 	std::vector<GaussPoint> gaussPoints;
 	bool massCacheValid = false;
@@ -195,11 +192,10 @@ public:
 	bool massBlocksCacheValid = false;
 	VecCoord massBlocksCacheX;
 	MassBlocks massBlocksCache;
-	bool gravityCacheValid = false;
-	bool gravityCacheHasTangent = false;
-	VecCoord gravityCacheX;
-	Vec3d gravityCacheGravity = Vec3d::Zero();
-	GravityAssembly gravityCache;
+	bool coupledMassCacheValid = false;
+	VecCoord coupledMassCacheX;
+	std::vector<Transform> coupledMassCacheBases;
+	CoupledMassBlocks coupledMassCache;
 	bool firstStripCacheValid = false;
 	VecCoord firstStripCacheX;
 		std::vector<StripAssemblyContext> firstStripCache;
@@ -229,18 +225,33 @@ public:
 		thickness = static_cast<double>(owner.d_shellThickness.getValue());
 		drillingAlpha = static_cast<double>(owner.d_drillingAlpha.getValue());
 		massScale = static_cast<double>(owner.d_massScale.getValue());
-		enableGravity = owner.d_enableGravity.getValue();
-		useGravityTangent = owner.d_useGravityTangent.getValue();
 		enableConvectiveInertia = owner.d_enableConvectiveInertia.getValue();
 		includeZDot = owner.d_includeZDot.getValue();
 		includeAd = owner.d_includeAd.getValue();
 		parallelAssembly = owner.d_parallelAssembly.getValue();
 		parallelAssemblyThreads = owner.d_parallelAssemblyThreads.getValue();
 		parallelAssemblyMinGaussPoints = owner.d_parallelAssemblyMinGaussPoints.getValue();
+		useBaseFrameStatesInAssembly = owner.d_useBaseFrameStatesInAssembly.getValue();
+		baseFrameStatesAreIndependent = owner.d_baseFrameStatesAreIndependent.getValue();
+		assembleBaseFrameMass = owner.d_assembleBaseFrameMass.getValue();
+		assembleBaseFrameGravity = owner.d_assembleBaseFrameGravity.getValue();
 
 		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
 		for (unsigned int i = 0; i <= nSections; ++i)
 			xNodes[i] = length * static_cast<double>(i) / static_cast<double>(nSections);
+
+		rodLengths.assign(nRods, length);
+		const auto &rodLengthData = owner.d_rodLengths.getValue();
+		if (rodLengthData.size() == nRods) {
+			for (unsigned int rod = 0; rod < nRods; ++rod) {
+				const double value = static_cast<double>(rodLengthData[rod]);
+				rodLengths[rod] = value > 1.0e-12 ? value : length;
+			}
+		}
+		rodXNodes.assign(nRods, std::vector<double>(static_cast<std::size_t>(nSections) + 1, 0.0));
+		for (unsigned int rod = 0; rod < nRods; ++rod)
+			for (unsigned int i = 0; i <= nSections; ++i)
+				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
 
 		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
 		rodBases.resize(nRods);
@@ -252,6 +263,25 @@ public:
 		invalidateCaches();
 	}
 
+	double sectionLength(const unsigned int rod, const unsigned int sec) const
+	{
+		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		return nodes[sec + 1] - nodes[sec];
+	}
+
+	double localS(const GaussPoint &gp, const unsigned int rod) const
+	{
+		return gp.alpha * sectionLength(rod, gp.section);
+	}
+
+	std::pair<unsigned int, double> sectionAndSFromUnitX(const unsigned int rod, const double x) const
+	{
+		const double scaled = std::clamp(x, 0.0, 1.0) * static_cast<double>(nSections);
+		const unsigned int sec = std::min<unsigned int>(nSections - 1, static_cast<unsigned int>(scaled));
+		const double alpha = std::min(1.0, std::max(0.0, scaled - static_cast<double>(sec)));
+		return {sec, alpha * sectionLength(rod, sec)};
+	}
+
 	void invalidateCaches()
 	{
 		massCacheValid = false;
@@ -260,11 +290,10 @@ public:
 		massBlocksCacheValid = false;
 		massBlocksCacheX.clear();
 		massBlocksCache = MassBlocks();
-		gravityCacheValid = false;
-		gravityCacheHasTangent = false;
-		gravityCacheX.clear();
-		gravityCacheGravity.setZero();
-		gravityCache = GravityAssembly();
+		coupledMassCacheValid = false;
+		coupledMassCacheX.clear();
+		coupledMassCacheBases.clear();
+		coupledMassCache = CoupledMassBlocks();
 		firstStripCacheValid = false;
 		firstStripCacheX.clear();
 		firstStripCache.clear();
@@ -284,6 +313,236 @@ public:
 				if (a[i][c] != b[i][c])
 					return false;
 		return true;
+	}
+
+	bool sameBases(const std::vector<Transform> &a, const std::vector<Transform> &b) const
+	{
+		if (a.size() != b.size())
+			return false;
+		for (std::size_t i = 0; i < a.size(); ++i) {
+			if (!a[i].R.isApprox(b[i].R, 0.0) || !a[i].r.isApprox(b[i].r, 0.0))
+				return false;
+		}
+		return true;
+	}
+
+	std::size_t baseDofCount() const { return static_cast<std::size_t>(nRods) * 6; }
+
+	std::vector<Transform> currentRodBases(const CosseratMass<DataTypes> &owner,
+										   const bool useLinkedBaseStates) const
+	{
+		std::vector<Transform> bases = rodBases;
+		if (!useLinkedBaseStates)
+			return bases;
+		if (owner.l_baseFrameStates.size() == 1 && nRods > 1) {
+			const auto *baseState = owner.l_baseFrameStates[0];
+			if (baseState == nullptr)
+				return bases;
+			const auto &positions = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
+			if (positions.empty())
+				return bases;
+			if (positions.size() >= nRods) {
+				for (unsigned int rod = 0; rod < nRods; ++rod) {
+					const auto &pose = positions[rod];
+					const auto &center = pose.getCenter();
+					const auto &orientation = pose.getOrientation();
+					bases[rod].r = Vec3d(center[0], center[1], center[2]);
+					bases[rod].R = Eigen::Quaternion<double>(
+						orientation[3], orientation[0], orientation[1], orientation[2]).normalized().toRotationMatrix();
+				}
+				return bases;
+			}
+			const auto &pose = positions[0];
+			const auto &center = pose.getCenter();
+			const auto &orientation = pose.getOrientation();
+			const Vec3d commonR0(center[0], center[1], center[2]);
+			const Mat3d commonR = Eigen::Quaternion<double>(
+				orientation[3], orientation[0], orientation[1], orientation[2]).normalized().toRotationMatrix();
+			for (unsigned int rod = 0; rod < nRods; ++rod) {
+				bases[rod].r = commonR0 + commonR * rodBases[rod].r;
+				bases[rod].R = commonR * rodBases[rod].R;
+			}
+			return bases;
+		}
+		if (owner.l_baseFrameStates.size() < nRods)
+			return bases;
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
+			const auto *baseState = owner.l_baseFrameStates[rod];
+			if (baseState == nullptr)
+				continue;
+			const auto &positions = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
+			if (positions.empty())
+				continue;
+			const auto &pose = positions[0];
+			const auto &center = pose.getCenter();
+			const auto &orientation = pose.getOrientation();
+			bases[rod].r = Vec3d(center[0], center[1], center[2]);
+			bases[rod].R = Eigen::Quaternion<double>(
+				orientation[3], orientation[0], orientation[1], orientation[2]).normalized().toRotationMatrix();
+		}
+		return bases;
+	}
+
+	bool hasPerRodBaseState(const CosseratMass<DataTypes> &owner) const
+	{
+		if (nRods == 0)
+			return false;
+		if (owner.l_baseFrameStates.size() == 1) {
+			const auto *baseState = owner.l_baseFrameStates[0];
+			if (baseState == nullptr)
+				return false;
+			const auto &positions = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
+			return positions.size() >= nRods;
+		}
+		if (owner.l_baseFrameStates.size() < nRods)
+			return false;
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
+			const auto *baseState = owner.l_baseFrameStates[rod];
+			if (baseState == nullptr)
+				return false;
+			const auto &positions = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
+			if (positions.empty())
+				return false;
+		}
+		return true;
+	}
+
+	bool shouldAssembleBaseMass(const CosseratMass<DataTypes> &owner) const
+	{
+		return assembleBaseFrameMass
+			&& useBaseFrameStatesInAssembly
+			&& baseFrameStatesAreIndependent
+			&& hasPerRodBaseState(owner);
+	}
+
+	Eigen::VectorXd readBaseDeriv(const CosseratMass<DataTypes> &owner,
+								  const sofa::core::MechanicalParams *mparams,
+								  const bool dx) const
+	{
+		Eigen::VectorXd out = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(baseDofCount()));
+		if (!mparams)
+			return out;
+		const auto readOne = [&](const sofa::defaulttype::Rigid3Types::Deriv &value, const unsigned int rod) {
+			const Eigen::Index base = static_cast<Eigen::Index>(6 * rod);
+			const auto &linear = sofa::defaulttype::getVCenter(value);
+			const auto &angular = sofa::defaulttype::getVOrientation(value);
+			for (int c = 0; c < 3; ++c) {
+				out[base + c] = static_cast<double>(linear[c]);
+				out[base + 3 + c] = static_cast<double>(angular[c]);
+			}
+		};
+		if (owner.l_baseFrameStates.size() == 1) {
+			const auto *baseState = owner.l_baseFrameStates[0];
+			if (baseState == nullptr)
+				return out;
+			const auto *data = dx ? mparams->readDx(baseState) : mparams->readV(baseState);
+			if (data == nullptr)
+				return out;
+			const auto &values = data->getValue();
+			for (unsigned int rod = 0; rod < nRods && rod < values.size(); ++rod)
+				readOne(values[rod], rod);
+			return out;
+		}
+		for (unsigned int rod = 0; rod < nRods && rod < owner.l_baseFrameStates.size(); ++rod) {
+			const auto *baseState = owner.l_baseFrameStates[rod];
+			if (baseState == nullptr)
+				continue;
+			const auto *data = dx ? mparams->readDx(baseState) : mparams->readV(baseState);
+			if (data == nullptr)
+				continue;
+			const auto &values = data->getValue();
+			if (!values.empty())
+				readOne(values[0], rod);
+		}
+		return out;
+	}
+
+	Eigen::VectorXd readBaseForce(const CosseratMass<DataTypes> &owner,
+								  const sofa::core::MechanicalParams *mparams) const
+	{
+		Eigen::VectorXd out = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(baseDofCount()));
+		if (!mparams)
+			return out;
+		const auto readOne = [&](const sofa::defaulttype::Rigid3Types::Deriv &value, const unsigned int rod) {
+			const Eigen::Index base = static_cast<Eigen::Index>(6 * rod);
+			const auto &linear = sofa::defaulttype::getVCenter(value);
+			const auto &angular = sofa::defaulttype::getVOrientation(value);
+			for (int c = 0; c < 3; ++c) {
+				out[base + c] = static_cast<double>(linear[c]);
+				out[base + 3 + c] = static_cast<double>(angular[c]);
+			}
+		};
+		if (owner.l_baseFrameStates.size() == 1) {
+			const auto *baseState = owner.l_baseFrameStates[0];
+			if (baseState == nullptr)
+				return out;
+			const auto *data = mparams->readF(baseState);
+			if (data == nullptr)
+				return out;
+			const auto &values = data->getValue();
+			for (unsigned int rod = 0; rod < nRods && rod < values.size(); ++rod)
+				readOne(values[rod], rod);
+			return out;
+		}
+		for (unsigned int rod = 0; rod < nRods && rod < owner.l_baseFrameStates.size(); ++rod) {
+			const auto *baseState = owner.l_baseFrameStates[rod];
+			if (baseState == nullptr)
+				continue;
+			const auto *data = mparams->readF(baseState);
+			if (data == nullptr)
+				continue;
+			const auto &values = data->getValue();
+			if (!values.empty())
+				readOne(values[0], rod);
+		}
+		return out;
+	}
+
+	void addBaseVectorToDeriv(sofa::defaulttype::Rigid3Types::Deriv &dst,
+							  const Eigen::Ref<const Eigen::VectorXd> src,
+							  const double factor) const
+	{
+		if (src.size() < 6)
+			return;
+		auto &linear = sofa::defaulttype::getVCenter(dst);
+		auto &angular = sofa::defaulttype::getVOrientation(dst);
+		for (int c = 0; c < 3; ++c) {
+			linear[c] += static_cast<SReal>(factor * src[c]);
+			angular[c] += static_cast<SReal>(factor * src[3 + c]);
+		}
+	}
+
+	void addBaseVectorToMultiVec(const CosseratMass<DataTypes> &owner,
+								 sofa::core::MultiVecDerivId id,
+								 const Eigen::VectorXd &values,
+								 const double factor) const
+	{
+		if (values.size() != static_cast<Eigen::Index>(baseDofCount()))
+			return;
+		if (owner.l_baseFrameStates.size() == 1) {
+			auto *baseState = owner.l_baseFrameStates[0];
+			if (baseState == nullptr)
+				return;
+			auto &data = *id[baseState].write();
+			auto &out = *data.beginEdit();
+			if (out.size() < nRods)
+				out.resize(nRods);
+			for (unsigned int rod = 0; rod < nRods; ++rod)
+				addBaseVectorToDeriv(out[rod], values.segment(static_cast<Eigen::Index>(6 * rod), 6), factor);
+			data.endEdit();
+			return;
+		}
+		for (unsigned int rod = 0; rod < nRods && rod < owner.l_baseFrameStates.size(); ++rod) {
+			auto *baseState = owner.l_baseFrameStates[rod];
+			if (baseState == nullptr)
+				continue;
+			auto &data = *id[baseState].write();
+			auto &out = *data.beginEdit();
+			if (out.empty())
+				out.resize(1);
+			addBaseVectorToDeriv(out[0], values.segment(static_cast<Eigen::Index>(6 * rod), 6), factor);
+			data.endEdit();
+		}
 	}
 
 	bool canUseFullMassBlocks(const VecCoord &x) const
@@ -313,25 +572,6 @@ public:
 			massCacheValid = true;
 		}
 		return massCache;
-	}
-
-	const GravityAssembly &assembleGravityCached(const VecCoord &x,
-												 const Vec3d &gravity,
-												 const bool needTangent)
-	{
-		const bool sameGravity = (gravityCacheGravity - gravity).cwiseAbs().maxCoeff() == 0.0;
-		const bool cacheUsable = gravityCacheValid
-							  && sameCoords(gravityCacheX, x)
-							  && sameGravity
-							  && (!needTangent || gravityCacheHasTangent);
-		if (!cacheUsable) {
-			gravityCache = assembleGravity(x, gravity, needTangent);
-			gravityCacheX = x;
-			gravityCacheGravity = gravity;
-			gravityCacheValid = true;
-			gravityCacheHasTangent = needTangent;
-		}
-		return gravityCache;
 	}
 
 	template<typename SectionStrains>
@@ -408,247 +648,6 @@ public:
 										   ? autoThreads
 										   : parallelAssemblyThreads;
 		return std::max(1u, std::min<unsigned int>(requested, static_cast<unsigned int>(gaussPoints.size())));
-	}
-
-	GravityAssembly makeEmptyGravityAssembly(const bool needTangent) const
-	{
-		GravityAssembly result;
-		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
-		result.force = Eigen::VectorXd::Zero(n);
-		if (needTangent) {
-			if (stripCount() > 0) {
-				result.ownedBlocks = makeEmptyGravityTangentBlocks();
-			} else {
-				result.tangent = MatXd::Zero(n, n);
-			}
-		}
-		return result;
-	}
-
-	std::shared_ptr<GravityTangentBlocks> makeEmptyGravityTangentBlocks() const
-	{
-		auto blocks = std::make_shared<GravityTangentBlocks>();
-		const Eigen::Index r = rodDofCount();
-		blocks->self.resize(nRods);
-		for (auto &block : blocks->self)
-			block = MatXd::Zero(r, r);
-		blocks->crossLR.resize(stripCount());
-		blocks->crossRL.resize(stripCount());
-		for (std::size_t i = 0; i < stripCount(); ++i) {
-			blocks->crossLR[i] = MatXd::Zero(r, r);
-			blocks->crossRL[i] = MatXd::Zero(r, r);
-		}
-		return blocks;
-	}
-
-	void mergeGravityTangentBlocks(GravityTangentBlocks &dst, const GravityTangentBlocks &src) const
-	{
-		for (std::size_t i = 0; i < dst.self.size() && i < src.self.size(); ++i)
-			dst.self[i].noalias() += src.self[i];
-		for (std::size_t i = 0; i < dst.crossLR.size() && i < src.crossLR.size(); ++i)
-			dst.crossLR[i].noalias() += src.crossLR[i];
-		for (std::size_t i = 0; i < dst.crossRL.size() && i < src.crossRL.size(); ++i)
-			dst.crossRL[i].noalias() += src.crossRL[i];
-	}
-
-	MatXd denseGravityTangent(const GravityAssembly &assembly) const
-	{
-		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
-		if (!assembly.ownedBlocks) {
-			if (assembly.tangent.rows() == n && assembly.tangent.cols() == n)
-				return assembly.tangent;
-			return MatXd::Zero(n, n);
-		}
-		const Eigen::Index r = rodDofCount();
-		MatXd out = MatXd::Zero(n, n);
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			const Eigen::Index base = static_cast<Eigen::Index>(rod) * r;
-			out.block(base, base, r, r).noalias() += assembly.ownedBlocks->self[rod];
-		}
-		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			const auto [left, right] = stripPair(strip);
-			const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
-			const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
-			out.block(leftBase, rightBase, r, r).noalias() += assembly.ownedBlocks->crossLR[strip];
-			out.block(rightBase, leftBase, r, r).noalias() += assembly.ownedBlocks->crossRL[strip];
-		}
-		return out;
-	}
-
-	Eigen::VectorXd multiplyGravityTangent(const GravityAssembly &assembly, const Eigen::VectorXd &dx) const
-	{
-		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
-		if (!assembly.ownedBlocks) {
-			if (assembly.tangent.rows() == n && assembly.tangent.cols() == n)
-				return assembly.tangent * dx;
-			return Eigen::VectorXd::Zero(n);
-		}
-		const Eigen::Index r = rodDofCount();
-		Eigen::VectorXd out = Eigen::VectorXd::Zero(n);
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			const Eigen::Index base = static_cast<Eigen::Index>(rod) * r;
-			out.segment(base, r).noalias() += assembly.ownedBlocks->self[rod] * dx.segment(base, r);
-		}
-		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			const auto [left, right] = stripPair(strip);
-			const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
-			const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
-			out.segment(leftBase, r).noalias() += assembly.ownedBlocks->crossLR[strip] * dx.segment(rightBase, r);
-			out.segment(rightBase, r).noalias() += assembly.ownedBlocks->crossRL[strip] * dx.segment(leftBase, r);
-		}
-		return out;
-	}
-
-	template<typename SectionStrains>
-	void addGravityRange(GravityAssembly &result,
-						 const SectionStrains &q,
-						 const std::vector<std::vector<Transform>> &starts,
-						 const std::vector<StripAssemblyContext> &stripContexts,
-						 const Vec3d &gravity,
-						 const bool needTangent,
-						 const double massArea,
-						 const std::size_t begin,
-						 const std::size_t end) const
-	{
-		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
-			const auto &gp = gaussPoints[gpIndex];
-			const auto [left, right] = stripPair(gp.strip);
-			const StripAssemblyContext &context = stripContexts[gp.strip];
-			const Transform shell = shellPose(q, starts, gp);
-			const Vec3d forceBody = massArea * (shell.R.transpose() * gravity);
-			Vec6d wrenchBody = Vec6d::Zero();
-				wrenchBody.template segment<3>(3) = forceBody;
-
-				if (needTangent) {
-					if (context.secondCompactLeft && context.secondCompactRight) {
-						const Eigen::Index r = rodDofCount();
-						const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
-						const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
-						const double leftScale = 1.0 - gp.lambda;
-						const double rightScale = gp.lambda;
-						const ZetaSecond z0 = zetaTaylor1SecondRodAtX(q, left, gp.x, *context.secondCompactLeft);
-						const ZetaSecond z1 = zetaTaylor1SecondRodAtX(q, right, gp.x, *context.secondCompactRight);
-						const MatX6d zLeft = leftScale * z0.zeta;
-						const MatX6d zRight = rightScale * z1.zeta;
-						result.force.segment(leftBase, r).noalias() += gp.weight * (zLeft * wrenchBody);
-						result.force.segment(rightBase, r).noalias() += gp.weight * (zRight * wrenchBody);
-
-						const Mat3d hatForceT = hat3(forceBody).transpose();
-						const MatX3d dWLeftLinear = zLeft.leftCols(3) * hatForceT;
-						const MatX3d dWRightLinear = zRight.leftCols(3) * hatForceT;
-
-						MatXd Kll = gp.weight * (zLeft.rightCols(3) * dWLeftLinear.transpose());
-						MatXd Klr = gp.weight * (zLeft.rightCols(3) * dWRightLinear.transpose());
-						MatXd Krl = gp.weight * (zRight.rightCols(3) * dWLeftLinear.transpose());
-						MatXd Krr = gp.weight * (zRight.rightCols(3) * dWRightLinear.transpose());
-						for (int c = 3; c < 6; ++c) {
-							Kll.noalias() += gp.weight * (leftScale * wrenchBody[c])
-										  * z0.Z.a[static_cast<std::size_t>(c)];
-							Krr.noalias() += gp.weight * (rightScale * wrenchBody[c])
-										  * z1.Z.a[static_cast<std::size_t>(c)];
-						}
-						if (result.ownedBlocks) {
-							result.ownedBlocks->self[left].noalias() += Kll;
-							result.ownedBlocks->crossLR[gp.strip].noalias() += Klr;
-							result.ownedBlocks->crossRL[gp.strip].noalias() += Krl;
-							result.ownedBlocks->self[right].noalias() += Krr;
-						} else {
-							result.tangent.block(leftBase, leftBase, r, r).noalias() += Kll;
-							result.tangent.block(leftBase, rightBase, r, r).noalias() += Klr;
-							result.tangent.block(rightBase, leftBase, r, r).noalias() += Krl;
-							result.tangent.block(rightBase, rightBase, r, r).noalias() += Krr;
-						}
-						continue;
-					}
-					const ZetaSecond z0 = zetaTaylor1SecondLocalAtX(q, left, gp.x, context.activePos, context.m, context.secondLeft);
-					const ZetaSecond z1 = zetaTaylor1SecondLocalAtX(q, right, gp.x, context.activePos, context.m, context.secondRight);
-					const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
-					Tensor6 Z = tensorAffine(z0.Z, z1.Z, gp.lambda);
-					const Eigen::VectorXd fLocal = gp.weight * (zeta * wrenchBody);
-				for (Eigen::Index i = 0; i < fLocal.size(); ++i)
-					result.force[context.active[static_cast<std::size_t>(i)]] += fLocal[i];
-
-				MatX6d dWRows = MatX6d::Zero(context.m, 6);
-				for (Eigen::Index j = 0; j < context.m; ++j) {
-					const Vec6d poseZeta = zeta.row(j).transpose();
-					const Vec3d omega = poseZeta.template segment<3>(0);
-					dWRows.row(j).template segment<3>(3) = omega.transpose() * hat3(forceBody).transpose();
-				}
-				MatXd Klocal = MatXd::Zero(context.m, context.m);
-				for (int c = 0; c < 6; ++c)
-					Klocal.noalias() += wrenchBody[c] * Z.a[static_cast<std::size_t>(c)];
-				Klocal.noalias() += zeta * dWRows.transpose();
-				Klocal *= gp.weight;
-				if (result.ownedBlocks && context.m == 2 * rodDofCount()) {
-					const Eigen::Index r = rodDofCount();
-					result.ownedBlocks->self[left].noalias() += Klocal.block(0, 0, r, r);
-					result.ownedBlocks->crossLR[gp.strip].noalias() += Klocal.block(0, r, r, r);
-					result.ownedBlocks->crossRL[gp.strip].noalias() += Klocal.block(r, 0, r, r);
-					result.ownedBlocks->self[right].noalias() += Klocal.block(r, r, r, r);
-				} else {
-					for (Eigen::Index i = 0; i < Klocal.rows(); ++i)
-						for (Eigen::Index j = 0; j < Klocal.cols(); ++j)
-							result.tangent(context.active[static_cast<std::size_t>(i)], context.active[static_cast<std::size_t>(j)]) += Klocal(i, j);
-				}
-				} else {
-					if (context.firstCompactLeft && context.firstCompactRight) {
-						const Eigen::Index r = rodDofCount();
-						const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
-						const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
-						const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-						const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
-						result.force.segment(leftBase, r).noalias() +=
-								gp.weight * ((1.0 - gp.lambda) * z0.zeta * wrenchBody);
-						result.force.segment(rightBase, r).noalias() +=
-								gp.weight * (gp.lambda * z1.zeta * wrenchBody);
-						continue;
-					}
-					const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
-					const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
-					const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
-					const Eigen::VectorXd fLocal = gp.weight * (zeta * wrenchBody);
-				for (Eigen::Index i = 0; i < fLocal.size(); ++i)
-					result.force[context.active[static_cast<std::size_t>(i)]] += fLocal[i];
-			}
-		}
-	}
-
-	template<typename SectionStrains>
-	GravityAssembly assembleGravityParallel(const SectionStrains &q,
-											const std::vector<std::vector<Transform>> &starts,
-											const std::vector<StripAssemblyContext> &stripContexts,
-											const Vec3d &gravity,
-											const bool needTangent,
-											const double massArea) const
-	{
-		const unsigned int threadCount = assemblyThreadCount();
-		const std::size_t n = gaussPoints.size();
-		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
-		std::vector<std::future<GravityAssembly>> futures;
-		futures.reserve(threadCount);
-
-		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
-			const std::size_t end = std::min(n, begin + chunkSize);
-			futures.emplace_back(std::async(std::launch::async,
-											[this, &q, &starts, &stripContexts, &gravity, needTangent, massArea, begin, end]() {
-												GravityAssembly local = makeEmptyGravityAssembly(needTangent);
-												addGravityRange(local, q, starts, stripContexts, gravity, needTangent, massArea, begin, end);
-												return local;
-											}));
-		}
-
-		GravityAssembly result = makeEmptyGravityAssembly(needTangent);
-		for (auto &future : futures) {
-			GravityAssembly local = future.get();
-			result.force.noalias() += local.force;
-			if (needTangent) {
-				if (result.ownedBlocks && local.ownedBlocks)
-					mergeGravityTangentBlocks(*result.ownedBlocks, *local.ownedBlocks);
-				else if (local.tangent.size() > 0)
-					result.tangent.noalias() += local.tangent;
-			}
-		}
-		return result;
 	}
 
 	template<typename SectionStrains>
@@ -1084,6 +1083,394 @@ public:
 		}
 	}
 
+	Mat6d baseVelocityJacobian(const Transform &base, const Transform &point) const
+	{
+		Mat6d J = Mat6d::Zero();
+		const Mat3d Rt = point.R.transpose();
+		const Vec3d lever = point.r - base.r;
+		J.template block<3, 3>(0, 3) = Rt;
+		J.template block<3, 3>(3, 0) = Rt;
+		J.template block<3, 3>(3, 3) = -Rt * hat3(lever);
+		return J;
+	}
+
+	Vec6d baseVelocityJacobianDotTimesVelocity(const Transform &base,
+											   const Transform &point,
+											   const Vec6d &pointEta,
+											   const Eigen::Ref<const Eigen::VectorXd> baseVelocity) const
+	{
+		Vec6d out = Vec6d::Zero();
+		if (baseVelocity.size() < 6)
+			return out;
+		const Vec3d omegaPoint = pointEta.template segment<3>(0);
+		const Vec3d vPointLocal = pointEta.template segment<3>(3);
+		const Vec3d baseV = baseVelocity.template segment<3>(0);
+		const Vec3d baseOmega = baseVelocity.template segment<3>(3);
+		const Vec3d lever = point.r - base.r;
+		const Mat3d Rt = point.R.transpose();
+		const Vec3d omegaBaseLocal = Rt * baseOmega;
+		const Vec3d vBaseLocal = Rt * (baseV + baseOmega.cross(lever));
+		const Vec3d leverDot = point.R * vPointLocal - baseV;
+		out.template segment<3>(0) = -omegaPoint.cross(omegaBaseLocal);
+		out.template segment<3>(3) =
+				-omegaPoint.cross(vBaseLocal) + Rt * (baseOmega.cross(leverDot));
+		return out;
+	}
+
+	CoupledMassBlocks makeEmptyCoupledMassBlocks() const
+	{
+		CoupledMassBlocks blocks;
+		blocks.q = makeEmptyMassBlocks();
+		blocks.qBase = MatXd::Zero(static_cast<Eigen::Index>(qSize()),
+								   static_cast<Eigen::Index>(baseDofCount()));
+		blocks.baseBase = MatXd::Zero(static_cast<Eigen::Index>(baseDofCount()),
+									  static_cast<Eigen::Index>(baseDofCount()));
+		return blocks;
+	}
+
+	void addBaseMassMatrixBlock(MatXd &target,
+								const unsigned int rowRod,
+								const unsigned int colRod,
+								const Eigen::Ref<const MatXd> block) const
+	{
+		const Eigen::Index row = static_cast<Eigen::Index>(6 * rowRod);
+		const Eigen::Index col = static_cast<Eigen::Index>(6 * colRod);
+		if (block.rows() != 6 || block.cols() != 6
+			|| row + 6 > target.rows() || col + 6 > target.cols())
+			return;
+		target.block(row, col, 6, 6).noalias() += block;
+	}
+
+	void addQBaseMassMatrixBlock(MatXd &target,
+								 const unsigned int qRod,
+								 const unsigned int baseRod,
+								 const Eigen::Ref<const MatXd> block) const
+	{
+		const Eigen::Index qBase = static_cast<Eigen::Index>(qRod) * rodDofCount();
+		const Eigen::Index bBase = static_cast<Eigen::Index>(6 * baseRod);
+		if (block.rows() != rodDofCount() || block.cols() != 6
+			|| qBase + rodDofCount() > target.rows()
+			|| bBase + 6 > target.cols())
+			return;
+		target.block(qBase, bBase, rodDofCount(), 6).noalias() += block;
+	}
+
+	CoupledMassBlocks assembleCoupledMassBlocks(const VecCoord &x,
+												const std::vector<Transform> &bases)
+	{
+		CoupledMassBlocks blocks = makeEmptyCoupledMassBlocks();
+		if (x.size() != stateEntryCount() || nRods < 2 || stripCount() == 0)
+			return blocks;
+
+		const Mat6d M6 = areaInertiaMatrix();
+		const Vec6d massDiag = areaInertiaDiagonal();
+		const auto q = toSectionStrains(x, nRods, nSections);
+		const auto starts = rodStartPoses(q, bases, rodXNodes);
+		const auto &stripContexts = stripContextsCached(x, q, false);
+		const Eigen::Index r = rodDofCount();
+
+		for (const auto &gp : gaussPoints) {
+			const auto [left, right] = stripPair(gp.strip);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			if (!context.firstCompactLeft || !context.firstCompactRight)
+				continue;
+			const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+			const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+			const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
+			const MatX6d zRight = gp.lambda * z1.zeta;
+			MatX6d wLeft = zLeft;
+			MatX6d wRight = zRight;
+			for (int c = 0; c < 6; ++c) {
+				const double scale = gp.weight * massDiag[c];
+				wLeft.col(c) *= scale;
+				wRight.col(c) *= scale;
+			}
+			blocks.q.self[left].noalias() += zLeft * wLeft.transpose();
+			blocks.q.self[right].noalias() += zRight * wRight.transpose();
+			blocks.q.cross[gp.strip].noalias() += zLeft * wRight.transpose();
+
+			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
+			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
+			const Mat6d jLeft = (1.0 - gp.lambda) * baseVelocityJacobian(bases[left], stLeft.g);
+			const Mat6d jRight = gp.lambda * baseVelocityJacobian(bases[right], stRight.g);
+			const Mat6d weightedJLeft = gp.weight * M6 * jLeft;
+			const Mat6d weightedJRight = gp.weight * M6 * jRight;
+
+			addQBaseMassMatrixBlock(blocks.qBase, left, left, zLeft * weightedJLeft);
+			addQBaseMassMatrixBlock(blocks.qBase, left, right, zLeft * weightedJRight);
+			addQBaseMassMatrixBlock(blocks.qBase, right, left, zRight * weightedJLeft);
+			addQBaseMassMatrixBlock(blocks.qBase, right, right, zRight * weightedJRight);
+
+			addBaseMassMatrixBlock(blocks.baseBase, left, left, jLeft.transpose() * weightedJLeft);
+			addBaseMassMatrixBlock(blocks.baseBase, left, right, jLeft.transpose() * weightedJRight);
+			addBaseMassMatrixBlock(blocks.baseBase, right, left, jRight.transpose() * weightedJLeft);
+			addBaseMassMatrixBlock(blocks.baseBase, right, right, jRight.transpose() * weightedJRight);
+		}
+		symmetrizeMassBlocks(blocks.q);
+		blocks.baseBase = (0.5 * (blocks.baseBase + blocks.baseBase.transpose())).eval();
+		SOFA_UNUSED(r);
+		return blocks;
+	}
+
+	const CoupledMassBlocks &assembleCoupledMassBlocksCached(const VecCoord &x,
+															 const std::vector<Transform> &bases)
+	{
+		if (!coupledMassCacheValid
+			|| !sameCoords(coupledMassCacheX, x)
+			|| !sameBases(coupledMassCacheBases, bases)) {
+			coupledMassCache = assembleCoupledMassBlocks(x, bases);
+			coupledMassCacheX = x;
+			coupledMassCacheBases = bases;
+			coupledMassCacheValid = true;
+		}
+		return coupledMassCache;
+	}
+
+	Eigen::VectorXd multiplyCoupledMass(const CoupledMassBlocks &blocks,
+										const Eigen::VectorXd &qVelocity,
+										const Eigen::VectorXd &baseVelocity,
+										Eigen::VectorXd *baseOut = nullptr) const
+	{
+		Eigen::VectorXd qOut = multiplyMassBlocks(blocks.q, qVelocity);
+		if (blocks.qBase.cols() == baseVelocity.size())
+			qOut.noalias() += blocks.qBase * baseVelocity;
+		if (baseOut) {
+			*baseOut = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(baseDofCount()));
+			if (blocks.qBase.rows() == qVelocity.size())
+				baseOut->noalias() += blocks.qBase.transpose() * qVelocity;
+			if (blocks.baseBase.cols() == baseVelocity.size())
+				baseOut->noalias() += blocks.baseBase * baseVelocity;
+		}
+		return qOut;
+	}
+
+	void addCoupledMassToMatrix(const CosseratMass<DataTypes> &owner,
+								const sofa::core::behavior::MultiMatrixAccessor *matrix,
+								const double mFact,
+								const CoupledMassBlocks &blocks) const
+	{
+		if (!matrix || !owner.mstate)
+			return;
+		const auto *qState = owner.mstate.get();
+		const auto qRef = matrix->getMatrix(qState);
+		if (qRef)
+			addMassBlocksToMatrix(qRef.matrix, qRef.offset, mFact, blocks.q);
+
+		if (owner.l_baseFrameStates.size() == 1) {
+			const auto *baseState = owner.l_baseFrameStates[0];
+			if (baseState == nullptr)
+				return;
+			const auto qb = matrix->getMatrix(qState, baseState);
+			const auto bq = matrix->getMatrix(baseState, qState);
+			const auto bb = matrix->getMatrix(baseState);
+			if (qb)
+				addDenseBlockToMatrix(qb.matrix, qb.offRow, qb.offCol, mFact, blocks.qBase);
+			if (bq)
+				addDenseBlockToMatrix(bq.matrix, bq.offRow, bq.offCol, mFact, blocks.qBase.transpose());
+			if (bb)
+				addDenseBlockToMatrix(bb.matrix, bb.offset, bb.offset, mFact, blocks.baseBase);
+			return;
+		}
+		for (unsigned int rod = 0; rod < nRods && rod < owner.l_baseFrameStates.size(); ++rod) {
+			const auto *baseState = owner.l_baseFrameStates[rod];
+			if (baseState == nullptr)
+				continue;
+			const Eigen::Index b = static_cast<Eigen::Index>(6 * rod);
+			const auto qb = matrix->getMatrix(qState, baseState);
+			const auto bq = matrix->getMatrix(baseState, qState);
+			if (qb)
+				addDenseBlockToMatrix(qb.matrix, qb.offRow, qb.offCol,
+									  mFact, blocks.qBase.middleCols(b, 6));
+			if (bq)
+				addDenseBlockToMatrix(bq.matrix, bq.offRow, bq.offCol,
+									  mFact, blocks.qBase.middleCols(b, 6).transpose());
+		}
+		for (unsigned int rowRod = 0; rowRod < nRods && rowRod < owner.l_baseFrameStates.size(); ++rowRod) {
+			const auto *rowState = owner.l_baseFrameStates[rowRod];
+			if (rowState == nullptr)
+				continue;
+			const Eigen::Index rowB = static_cast<Eigen::Index>(6 * rowRod);
+			for (unsigned int colRod = 0; colRod < nRods && colRod < owner.l_baseFrameStates.size(); ++colRod) {
+				const auto *colState = owner.l_baseFrameStates[colRod];
+				if (colState == nullptr)
+					continue;
+				const Eigen::Index colB = static_cast<Eigen::Index>(6 * colRod);
+				const auto bb = matrix->getMatrix(rowState, colState);
+				if (bb)
+					addDenseBlockToMatrix(bb.matrix, bb.offRow, bb.offCol,
+										  mFact, blocks.baseBase.block(rowB, colB, 6, 6));
+			}
+		}
+	}
+
+	void addGravityContribution(Eigen::VectorXd &qForce,
+								Eigen::VectorXd &baseForce,
+								const std::vector<std::vector<Vec6d>> &q,
+								const StartPoses &starts,
+								const std::vector<StripAssemblyContext> &stripContexts,
+								const std::vector<Transform> &bases,
+								const Vec3d &gravity) const
+	{
+		if (gravity.squaredNorm() == 0.0)
+			return;
+		const double translationalMass = areaInertiaDiagonal()[3];
+		for (const auto &gp : gaussPoints) {
+			const auto [left, right] = stripPair(gp.strip);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			if (!context.firstCompactLeft || !context.firstCompactRight)
+				continue;
+			const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+			const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+			const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
+			const MatX6d zRight = gp.lambda * z1.zeta;
+			const Transform pose = shellPose(q, starts, gp);
+			Vec6d localGravity = Vec6d::Zero();
+			localGravity.template segment<3>(3) = translationalMass * (pose.R.transpose() * gravity);
+			localGravity *= gp.weight;
+
+			const Eigen::Index leftQ = static_cast<Eigen::Index>(left) * rodDofCount();
+			const Eigen::Index rightQ = static_cast<Eigen::Index>(right) * rodDofCount();
+			qForce.segment(leftQ, rodDofCount()).noalias() += zLeft * localGravity;
+			qForce.segment(rightQ, rodDofCount()).noalias() += zRight * localGravity;
+
+			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
+			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
+			const Mat6d jLeft = (1.0 - gp.lambda) * baseVelocityJacobian(bases[left], stLeft.g);
+			const Mat6d jRight = gp.lambda * baseVelocityJacobian(bases[right], stRight.g);
+			baseForce.segment(static_cast<Eigen::Index>(6 * left), 6).noalias() += jLeft.transpose() * localGravity;
+			baseForce.segment(static_cast<Eigen::Index>(6 * right), 6).noalias() += jRight.transpose() * localGravity;
+		}
+	}
+
+	void addCoupledConvectiveContribution(Eigen::VectorXd &qConvective,
+										  Eigen::VectorXd &baseConvective,
+										  const std::vector<std::vector<Vec6d>> &q,
+										  const StartPoses &starts,
+										  const std::vector<StripAssemblyContext> &stripContexts,
+										  const std::vector<StripVelocityContext> &velocityContexts,
+										  const std::vector<Transform> &bases,
+										  const Eigen::VectorXd &qdot,
+										  const Eigen::VectorXd &baseVelocity) const
+	{
+		if (!includeZDot && !includeAd)
+			return;
+		const Mat6d M6 = areaInertiaMatrix();
+		for (const auto &gp : gaussPoints) {
+			const auto [left, right] = stripPair(gp.strip);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			const StripVelocityContext &velocityContext = velocityContexts[gp.strip];
+			if (!context.firstCompactLeft || !context.firstCompactRight)
+				continue;
+			const Eigen::VectorXd qdotLeft = velocityContext.qdotLeft.size() == rodDofCount()
+												? velocityContext.qdotLeft
+												: rodSegment(qdot, left);
+			const Eigen::VectorXd qdotRight = velocityContext.qdotRight.size() == rodDofCount()
+												 ? velocityContext.qdotRight
+												 : rodSegment(qdot, right);
+			const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+			const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+			const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
+			const MatX6d zRight = gp.lambda * z1.zeta;
+
+			MatX6d zLeftDot = MatX6d::Zero(rodDofCount(), 6);
+			MatX6d zRightDot = MatX6d::Zero(rodDofCount(), 6);
+			if (includeZDot
+				&& velocityContext.zetaDotLeftRodStarts.size() == nSections
+				&& velocityContext.zetaDotRightRodStarts.size() == nSections) {
+				zLeftDot = (1.0 - gp.lambda) * zetaTaylor1DirectionalRodAtGauss(
+						q, qdotLeft, left, gp,
+						context.firstCompactLeft->starts,
+						velocityContext.zetaDotLeftRodStarts).zetaDot;
+				zRightDot = gp.lambda * zetaTaylor1DirectionalRodAtGauss(
+						q, qdotRight, right, gp,
+						context.firstCompactRight->starts,
+						velocityContext.zetaDotRightRodStarts).zetaDot;
+			}
+
+			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
+			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
+			const Mat6d rawJLeft = baseVelocityJacobian(bases[left], stLeft.g);
+			const Mat6d rawJRight = baseVelocityJacobian(bases[right], stRight.g);
+			const Mat6d jLeft = (1.0 - gp.lambda) * rawJLeft;
+			const Mat6d jRight = gp.lambda * rawJRight;
+			const Eigen::VectorXd baseVelLeft =
+					baseVelocity.segment(static_cast<Eigen::Index>(6 * left), 6);
+			const Eigen::VectorXd baseVelRight =
+					baseVelocity.segment(static_cast<Eigen::Index>(6 * right), 6);
+
+			const Vec6d etaLeftPoint = z0.zeta.transpose() * qdotLeft + rawJLeft * baseVelLeft;
+			const Vec6d etaRightPoint = z1.zeta.transpose() * qdotRight + rawJRight * baseVelRight;
+			Vec6d eta = zLeft.transpose() * qdotLeft
+					  + zRight.transpose() * qdotRight
+					  + jLeft * baseVelLeft
+					  + jRight * baseVelRight;
+			Vec6d aZ = Vec6d::Zero();
+			if (includeZDot) {
+				aZ.noalias() += zLeftDot.transpose() * qdotLeft;
+				aZ.noalias() += zRightDot.transpose() * qdotRight;
+				aZ.noalias() += (1.0 - gp.lambda)
+							  * baseVelocityJacobianDotTimesVelocity(
+									  bases[left], stLeft.g, etaLeftPoint, baseVelLeft);
+				aZ.noalias() += gp.lambda
+							  * baseVelocityJacobianDotTimesVelocity(
+									  bases[right], stRight.g, etaRightPoint, baseVelRight);
+			}
+
+			Vec6d generalized = Vec6d::Zero();
+			if (includeZDot)
+				generalized.noalias() += M6 * aZ;
+			if (includeAd)
+				generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
+			generalized *= gp.weight;
+
+			const Eigen::Index leftQ = static_cast<Eigen::Index>(left) * rodDofCount();
+			const Eigen::Index rightQ = static_cast<Eigen::Index>(right) * rodDofCount();
+			qConvective.segment(leftQ, rodDofCount()).noalias() += zLeft * generalized;
+			qConvective.segment(rightQ, rodDofCount()).noalias() += zRight * generalized;
+			baseConvective.segment(static_cast<Eigen::Index>(6 * left), 6).noalias() += jLeft.transpose() * generalized;
+			baseConvective.segment(static_cast<Eigen::Index>(6 * right), 6).noalias() += jRight.transpose() * generalized;
+		}
+	}
+
+	void assembleCoupledForces(CosseratMass<DataTypes> &owner,
+							   const VecCoord &x,
+							   const VecDeriv &v,
+							   const std::vector<Transform> &bases,
+							   const Eigen::VectorXd &baseVelocity,
+							   Eigen::VectorXd &qForce,
+							   Eigen::VectorXd &baseForce)
+	{
+		qForce = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+		baseForce = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(baseDofCount()));
+		if (x.size() != stateEntryCount())
+			return;
+		const auto q = toSectionStrains(x, nRods, nSections);
+		const auto starts = rodStartPoses(q, bases, rodXNodes);
+		const auto &stripContexts = stripContextsCached(x, q, false);
+
+		if (assembleBaseFrameGravity && !owner.m_separateGravity.getValue()) {
+			const auto &g = owner.getContext()->getGravity();
+			addGravityContribution(qForce, baseForce, q, starts, stripContexts, bases,
+								   Vec3d(g[0], g[1], g[2]));
+		}
+
+		if (enableConvectiveInertia && (!velocityIsZero(v, x.size()) || baseVelocity.squaredNorm() != 0.0)) {
+			const Eigen::VectorXd qdot = toVector(v, x.size());
+			const auto velocityContexts = buildStripVelocityContexts(q, qdot, stripContexts);
+			Eigen::VectorXd qConvective = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+			Eigen::VectorXd baseConvective = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(baseDofCount()));
+			addCoupledConvectiveContribution(qConvective, baseConvective, q, starts, stripContexts,
+											 velocityContexts, bases, qdot, baseVelocity);
+			qForce.noalias() -= qConvective;
+			baseForce.noalias() -= baseConvective;
+			if (owner.d_enableDiagnostics.getValue())
+				writeVectorData(owner.d_lastConvectiveInertia, qConvective);
+		} else if (owner.d_enableDiagnostics.getValue()) {
+			writeVectorData(owner.d_lastConvectiveInertia,
+							Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize())));
+		}
+	}
+
 	MatXd assembleProjectedMass(const VecCoord &x)
 	{
 		MatXd M = makeEmptyMassMatrix();
@@ -1104,25 +1491,6 @@ public:
 	MatXd assembleMass(const VecCoord &x)
 	{
 		return assembleProjectedMass(x);
-	}
-
-	GravityAssembly assembleGravity(const VecCoord &x,
-									const Vec3d &gravity,
-									const bool needTangent)
-	{
-		GravityAssembly result = makeEmptyGravityAssembly(needTangent);
-		if (x.size() != stateEntryCount())
-			return result;
-
-		const double massArea = density * thickness * massScale;
-		const auto q = toSectionStrains(x, nRods, nSections);
-		const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, xNodes);
-		const auto &stripContexts = stripContextsCached(x, q, needTangent);
-		if (shouldUseParallelAssembly())
-			return assembleGravityParallel(q, starts, stripContexts, gravity, needTangent, massArea);
-
-		addGravityRange(result, q, starts, stripContexts, gravity, needTangent, massArea, 0, gaussPoints.size());
-		return result;
 	}
 
 	bool velocityIsZero(const VecDeriv &v, const std::size_t expectedSize) const
@@ -1200,18 +1568,21 @@ private:
 		constexpr double a = 0.57735026918962576451;
 		const std::array<double, 2> abscissae{-a, a};
 		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
+			const auto [left, right] = stripPair(strip);
 			const double h = stripWidth(strip);
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
-				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				const double Lk = 0.5 * (sectionLength(left, sec) + sectionLength(right, sec));
 				for (const double sh : abscissae) {
 					for (const double th : abscissae) {
-						const double s = 0.5 * Lk * (1.0 + sh);
+						const double alpha = 0.5 * (1.0 + sh);
+						const double s = alpha * Lk;
 						const double y = 0.5 * h * (1.0 + th);
 						GaussPoint gp;
 						gp.strip = strip;
 						gp.section = sec;
-						gp.x = xNodes[sec] + s;
+						gp.x = (static_cast<double>(sec) + alpha) / static_cast<double>(nSections);
 						gp.s = s;
+						gp.alpha = alpha;
 						gp.lambda = y / h;
 						gp.weight = Lk * h / 4.0;
 						gaussPoints.push_back(gp);
@@ -1260,8 +1631,8 @@ private:
 						const GaussPoint &gp) const
 	{
 		const auto [left, right] = stripPair(gp.strip);
-		const RodState st0 = rodStateAtX(q, starts, xNodes, left, gp.x);
-		const RodState st1 = rodStateAtX(q, starts, xNodes, right, gp.x);
+		const RodState st0 = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
+		const RodState st1 = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
 		const Mat3d A = st0.g.R.transpose() * st1.g.R;
 		const Vec3d theta = so3Log(A);
 		Transform out;
@@ -1326,7 +1697,7 @@ private:
 		ends.reserve(nSections);
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Mat6d &A = adCache[rod][sec];
 			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 			const Mat6d M = Mat6d::Identity() - Lk * A;
@@ -1350,7 +1721,7 @@ private:
 		starts.reserve(nSections);
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Mat6d &A = adCache[rod][sec];
 			const Mat6d M = Mat6d::Identity() - Lk * A;
 			const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
@@ -1384,7 +1755,7 @@ private:
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
 				trace.zetaStarts.push_back(zetaStart);
 				trace.ZStarts.push_back(ZStart);
-				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				const double Lk = sectionLength(rod, sec);
 				const Mat6d A = adSE3(q[rod][sec]);
 				const Mat6d M = Mat6d::Identity() - Lk * A;
 				const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
@@ -1434,7 +1805,7 @@ private:
 		}
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaDotStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Mat6d A = adSE3(q[rod][sec]);
 			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 			const Vec6d dq = localDirection(secLocal, qdotActive);
@@ -1466,7 +1837,7 @@ private:
 			}
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
 				starts.push_back(zetaDotStart);
-				const double Lk = xNodes[sec + 1] - xNodes[sec];
+				const double Lk = sectionLength(rod, sec);
 				const Mat6d A = adSE3(q[rod][sec]);
 				const Vec6d dq = qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
 				const Mat6d dA = adSE3(dq);
@@ -1487,7 +1858,7 @@ private:
 								  const Eigen::Index,
 								  const std::vector<MatX6d> &traceStarts) const
 	{
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromUnitX(rod, x);
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 		const Mat6d M = Mat6d::Identity() - s * A;
@@ -1504,7 +1875,7 @@ private:
 									const double x,
 									const std::vector<MatX6d> &traceStarts) const
 	{
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromUnitX(rod, x);
 		const Eigen::Index r = rodDofCount();
 		const Mat6d A = adSE3(q[rod][sec]);
 		const Mat6d M = Mat6d::Identity() - s * A;
@@ -1522,7 +1893,7 @@ private:
 									const std::vector<MatX6d> &traceStarts) const
 	{
 		const unsigned int sec = gp.section;
-		const double s = gp.s;
+		const double s = localS(gp, rod);
 		const Eigen::Index r = rodDofCount();
 		const Mat6d A = adSE3(q[rod][sec]);
 		const Mat6d M = Mat6d::Identity() - s * A;
@@ -1540,7 +1911,7 @@ private:
 										  const RodSecondTrace &trace) const
 		{
 			const auto basis = adBasis();
-			const auto [sec, s] = findSection(xNodes, x);
+			const auto [sec, s] = sectionAndSFromUnitX(rod, x);
 			const Eigen::Index r = rodDofCount();
 			const Mat6d A = adSE3(q[rod][sec]);
 			const Mat6d M = Mat6d::Identity() - s * A;
@@ -1573,7 +1944,7 @@ private:
 												   const std::vector<MatX6d> &traceStarts,
 												   const std::vector<MatX6d> &zetaDotTraceStarts) const
 	{
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromUnitX(rod, x);
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 		const Vec6d dq = localDirection(secLocal, qdotActive);
@@ -1604,7 +1975,7 @@ private:
 														 const std::vector<MatX6d> &zetaDotTraceStarts) const
 		{
 			const unsigned int sec = gp.section;
-			const double s = gp.s;
+			const double s = localS(gp, rod);
 			const Eigen::Index r = rodDofCount();
 			ZetaDirectional out;
 			if (traceStarts.size() <= sec || zetaDotTraceStarts.size() <= sec || qdotRod.size() != r) {
@@ -1637,7 +2008,7 @@ private:
 													   const std::vector<MatX6d> &zetaDotTraceStarts) const
 	{
 		const unsigned int sec = gp.section;
-		const double s = gp.s;
+		const double s = localS(gp, rod);
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 		const Vec6d dq = localDirection(secLocal, qdotActive);
@@ -1674,7 +2045,7 @@ private:
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			trace.zetaStarts.push_back(zetaStart);
 			trace.ZStarts.push_back(ZStart);
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
+			const double Lk = sectionLength(rod, sec);
 			const Mat6d A = adSE3(q[rod][sec]);
 			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 			const Mat6d M = Mat6d::Identity() - Lk * A;
@@ -1706,7 +2077,7 @@ private:
 										 const SecondTrace &trace) const
 	{
 		const auto basis = adBasis();
-		const auto [sec, s] = findSection(xNodes, x);
+		const auto [sec, s] = sectionAndSFromUnitX(rod, x);
 		const Mat6d A = adSE3(q[rod][sec]);
 		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
 		const Mat6d M = Mat6d::Identity() - s * A;
@@ -1746,6 +2117,8 @@ CosseratMass<DataTypes>::CosseratMass()
 	: d_nRods(initData(&d_nRods, 6u, "nRods", "Number of Cosserat rods around the cylindrical shell."))
 	, d_nSections(initData(&d_nSections, 3u, "nSections", "Number of PCS sections per rod."))
 	, d_length(initData(&d_length, Real(1.0), "length", "Cylinder length."))
+	, d_rodLengths(initData(&d_rodLengths, "rodLengths",
+							"Optional per-rod lengths. If omitted or size != nRods, all rods use length."))
 	, d_radius(initData(&d_radius, Real(0.05), "radius", "Cylinder radius used when geometryMode='cylinder'."))
 	, d_geometryMode(initData(&d_geometryMode, std::string("cylinder"), "geometryMode",
 							  "Base geometry: 'cylinder', 'plate', or 'custom'. Custom uses basePositions."))
@@ -1757,32 +2130,38 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_drillingAlpha(initData(&d_drillingAlpha, Real(0.05), "drillingAlpha", "Drilling inertia coefficient."))
 	, d_massScale(initData(&d_massScale, Real(80.0), "massScale", "Scalar multiplier for the zeta-projected mass."))
-	, d_enableGravity(initData(&d_enableGravity, false, "enableGravity", "Add shell distributed gravity as a force."))
-	, d_useContextGravity(initData(&d_useContextGravity, true, "useContextGravity", "Use the node context gravity instead of the gravity data."))
-	, d_gravity(initData(&d_gravity, Vec3(0.0, 0.0, -9.81), "gravity", "Gravity vector used when useContextGravity is false."))
-	, d_useGravityTangent(initData(&d_useGravityTangent, true, "useGravityTangent", "Assemble the analytic gravity tangent."))
-		, d_cacheGravityTangentOnForce(initData(&d_cacheGravityTangentOnForce, false, "cacheGravityTangentOnForce",
-												"In addForce, also assemble and cache the exact gravity tangent for reuse by implicit solvers."))
-		, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, false, "enableConvectiveInertia",
-											 "Add the Python shell c_Z + c_ad convective inertia term as a negative force."))
+	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, false, "enableConvectiveInertia",
+										 "Add the Python shell c_Z + c_ad convective inertia term as a negative force."))
 	, d_includeZDot(initData(&d_includeZDot, true, "includeZDot", "Include the c_Z term from the zeta second derivative."))
 	, d_includeAd(initData(&d_includeAd, true, "includeAd", "Include the c_ad Lie-algebra inertial term."))
 	, d_parallelAssembly(initData(&d_parallelAssembly, false, "parallelAssembly",
-								  "Parallelize exact mass/gravity/convective Gauss-point assembly with per-task local reductions."))
+								  "Parallelize exact mass/convective Gauss-point assembly with per-task local reductions."))
 	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 0u, "parallelAssemblyThreads",
 										 "Number of worker tasks for parallelAssembly. 0 uses hardware threads capped at 8."))
 	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
 												"Minimum number of Gauss points before parallelAssembly is used."))
+	, d_useBaseFrameStatesInAssembly(initData(&d_useBaseFrameStatesInAssembly, false,
+											  "useBaseFrameStatesInAssembly",
+											  "Read linked Rigid3d base states when assembling coupled shell inertia."))
+	, d_baseFrameStatesAreIndependent(initData(&d_baseFrameStatesAreIndependent, false,
+											   "baseFrameStatesAreIndependent",
+											   "True only when baseFrameStates are independent per-rod G_a DOFs. "
+											   "False for common shell base states or bases mapped from one common base; "
+											   "in that case coupled base mass/gravity blocks are disabled."))
+	, d_assembleBaseFrameMass(initData(&d_assembleBaseFrameMass, false,
+									   "assembleBaseFrameMass",
+									   "Assemble analytic q-base and base-base mass blocks from the shell continuum."))
+	, d_assembleBaseFrameGravity(initData(&d_assembleBaseFrameGravity, false,
+										  "assembleBaseFrameGravity",
+										  "Assemble analytic generalized gravity on q and linked base states."))
+	, l_baseFrameStates(initLink("baseFrameStates",
+								 "Optional per-rod Rigid3d base MechanicalState links for coupled shell inertia."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",
-									"Store the last assembled mass/gravity/convective terms for Python validation."))
+									"Store the last assembled mass/convective terms for Python validation."))
 	, d_lastDofCount(initData(&d_lastDofCount, 0u, "lastDofCount",
 							   "Number of scalar generalized coordinates in the last shell zeta diagnostic assembly."))
 	, d_lastMassMatrix(initData(&d_lastMassMatrix, "lastMassMatrix",
 								"Last zeta-projected mass matrix flattened row-major."))
-	, d_lastGravityForce(initData(&d_lastGravityForce, "lastGravityForce",
-								  "Last positive Python-sign distributed gravity generalized force."))
-	, d_lastGravityTangent(initData(&d_lastGravityTangent, "lastGravityTangent",
-									"Last distributed gravity tangent flattened row-major."))
 	, d_lastConvectiveInertia(initData(&d_lastConvectiveInertia, "lastConvectiveInertia",
 									   "Last positive Python-sign c_Z + c_ad convective inertia vector."))
 	, m_impl(std::make_unique<Impl>())
@@ -1797,6 +2176,27 @@ void CosseratMass<DataTypes>::init()
 {
 	Inherit::init();
 	m_impl->configure(*this);
+	if (d_useBaseFrameStatesInAssembly.getValue()
+		&& d_assembleBaseFrameMass.getValue()
+		&& !d_baseFrameStatesAreIndependent.getValue()) {
+		msg_warning() << "assembleBaseFrameMass is ignored because baseFrameStatesAreIndependent=false. "
+					  << "Common shell base states must use their own SOFA Rigid3d mass path.";
+	}
+	this->l_mechanicalStates.clear();
+	this->l_mechanicalStates.add(this->mstate);
+	if (m_impl->shouldAssembleBaseMass(*this)) {
+		if (l_baseFrameStates.size() == 1) {
+			auto *baseState = l_baseFrameStates[0];
+			if (baseState != nullptr)
+				this->l_mechanicalStates.add(baseState);
+		} else {
+			for (unsigned int rod = 0; rod < d_nRods.getValue() && rod < l_baseFrameStates.size(); ++rod) {
+				auto *baseState = l_baseFrameStates[rod];
+				if (baseState != nullptr)
+					this->l_mechanicalStates.add(baseState);
+			}
+		}
+	}
 	if (!d_enableDiagnostics.getValue())
 		return;
 	if (!this->mstate)
@@ -1809,18 +2209,6 @@ void CosseratMass<DataTypes>::init()
 	const MatXd &M = m_impl->assembleMassCached(x);
 	d_lastDofCount.setValue(static_cast<unsigned int>(M.rows()));
 	writeMatrixData(d_lastMassMatrix, M);
-	if (d_enableGravity.getValue()) {
-		const Vec3d gravity = d_useContextGravity.getValue()
-								  ? sofaVec3ToEigen(this->getContext()->getGravity())
-								  : sofaVec3ToEigen(d_gravity.getValue());
-		const GravityAssembly &gravityAssembly = m_impl->assembleGravityCached(x, gravity, true);
-		writeVectorData(d_lastGravityForce, gravityAssembly.force);
-		writeMatrixData(d_lastGravityTangent, m_impl->denseGravityTangent(gravityAssembly));
-	}
-	else {
-		writeVectorData(d_lastGravityForce, Eigen::VectorXd::Zero(M.rows()));
-		writeMatrixData(d_lastGravityTangent, MatXd::Zero(M.rows(), M.cols()));
-	}
 	if (d_enableConvectiveInertia.getValue())
 		writeVectorData(d_lastConvectiveInertia, m_impl->assembleConvectiveInertia(x, v));
 	else
@@ -1831,6 +2219,27 @@ template<typename DataTypes>
 void CosseratMass<DataTypes>::reinit()
 {
 	m_impl->configure(*this);
+	if (d_useBaseFrameStatesInAssembly.getValue()
+		&& d_assembleBaseFrameMass.getValue()
+		&& !d_baseFrameStatesAreIndependent.getValue()) {
+		msg_warning() << "assembleBaseFrameMass is ignored because baseFrameStatesAreIndependent=false. "
+					  << "Common shell base states must use their own SOFA Rigid3d mass path.";
+	}
+	this->l_mechanicalStates.clear();
+	this->l_mechanicalStates.add(this->mstate);
+	if (m_impl->shouldAssembleBaseMass(*this)) {
+		if (l_baseFrameStates.size() == 1) {
+			auto *baseState = l_baseFrameStates[0];
+			if (baseState != nullptr)
+				this->l_mechanicalStates.add(baseState);
+		} else {
+			for (unsigned int rod = 0; rod < d_nRods.getValue() && rod < l_baseFrameStates.size(); ++rod) {
+				auto *baseState = l_baseFrameStates[rod];
+				if (baseState != nullptr)
+					this->l_mechanicalStates.add(baseState);
+			}
+		}
+	}
 	if (!d_enableDiagnostics.getValue())
 		return;
 	if (!this->mstate)
@@ -1845,22 +2254,77 @@ void CosseratMass<DataTypes>::reinit()
 		d_lastDofCount.setValue(static_cast<unsigned int>(M.rows()));
 		writeMatrixData(d_lastMassMatrix, M);
 	}
-	if (d_enableGravity.getValue()) {
-		const Vec3d gravity = d_useContextGravity.getValue()
-								  ? sofaVec3ToEigen(this->getContext()->getGravity())
-								  : sofaVec3ToEigen(d_gravity.getValue());
-		const GravityAssembly &gravityAssembly = m_impl->assembleGravityCached(x, gravity, true);
-		writeVectorData(d_lastGravityForce, gravityAssembly.force);
-		writeMatrixData(d_lastGravityTangent, m_impl->denseGravityTangent(gravityAssembly));
-	}
-	else {
-		writeVectorData(d_lastGravityForce, Eigen::VectorXd::Zero(M.rows()));
-		writeMatrixData(d_lastGravityTangent, MatXd::Zero(M.rows(), M.cols()));
-	}
 	if (d_enableConvectiveInertia.getValue())
 		writeVectorData(d_lastConvectiveInertia, m_impl->assembleConvectiveInertia(x, v));
 	else
 		writeVectorData(d_lastConvectiveInertia, Eigen::VectorXd::Zero(M.rows()));
+}
+
+template<typename DataTypes>
+void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mparams,
+										sofa::core::MultiVecDerivId fId)
+{
+	if (!mparams || !m_impl->shouldAssembleBaseMass(*this)) {
+		Inherit::addForce(mparams, fId);
+		return;
+	}
+	auto *state = this->mstate.get();
+	if (!state)
+		return;
+	const VecCoord &x = mparams->readX(state)->getValue();
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
+	if (x.size() != expected)
+		return;
+	const VecDeriv &v = mparams->readV(state)->getValue();
+	const std::vector<Transform> bases = m_impl->currentRodBases(*this, true);
+	const Eigen::VectorXd baseVelocity = m_impl->readBaseDeriv(*this, mparams, false);
+	Eigen::VectorXd qForce;
+	Eigen::VectorXd baseForce;
+	m_impl->assembleCoupledForces(*this, x, v, bases, baseVelocity, qForce, baseForce);
+
+	auto &qData = *fId[state].write();
+	VecDeriv &qOut = *qData.beginEdit();
+	qOut.resize(x.size());
+	for (std::size_t i = 0; i < x.size(); ++i)
+		vec6ToDerivAdd(qOut[i], qForce.template segment<6>(static_cast<Eigen::Index>(6 * i)), 1.0);
+	qData.endEdit();
+	m_impl->addBaseVectorToMultiVec(*this, fId, baseForce, 1.0);
+}
+
+template<typename DataTypes>
+void CosseratMass<DataTypes>::addMDx(const sofa::core::MechanicalParams *mparams,
+									 sofa::core::MultiVecDerivId fId,
+									 const SReal factor)
+{
+	if (!mparams || !m_impl->shouldAssembleBaseMass(*this)) {
+		Inherit::addMDx(mparams, fId, factor);
+		return;
+	}
+	auto *state = this->mstate.get();
+	if (!state)
+		return;
+	const VecCoord &x = mparams->readX(state)->getValue();
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
+	if (x.size() != expected)
+		return;
+	const std::vector<Transform> bases = m_impl->currentRodBases(*this, true);
+	const auto &blocks = m_impl->assembleCoupledMassBlocksCached(x, bases);
+	const VecDeriv &sofaDx = mparams->readDx(state)->getValue();
+	Eigen::VectorXd dxQ = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
+	for (std::size_t i = 0; i < sofaDx.size() && i < x.size(); ++i)
+		dxQ.template segment<6>(static_cast<Eigen::Index>(6 * i)) = derivToVec6(sofaDx[i]);
+	const Eigen::VectorXd dxBase = m_impl->readBaseDeriv(*this, mparams, true);
+	Eigen::VectorXd baseResult;
+	const Eigen::VectorXd qResult = m_impl->multiplyCoupledMass(blocks, dxQ, dxBase, &baseResult);
+
+	auto &qData = *fId[state].write();
+	VecDeriv &qOut = *qData.beginEdit();
+	qOut.resize(x.size());
+	for (std::size_t i = 0; i < x.size(); ++i)
+		vec6ToDerivAdd(qOut[i], qResult.template segment<6>(static_cast<Eigen::Index>(6 * i)),
+						static_cast<double>(factor));
+	qData.endEdit();
+	m_impl->addBaseVectorToMultiVec(*this, fId, baseResult, static_cast<double>(factor));
 }
 
 template<typename DataTypes>
@@ -1904,6 +2368,51 @@ void CosseratMass<DataTypes>::addMDx(const sofa::core::MechanicalParams *mparams
 
 template<typename DataTypes>
 void CosseratMass<DataTypes>::accFromF(const sofa::core::MechanicalParams *mparams,
+									   sofa::core::MultiVecDerivId aId)
+{
+	if (!mparams || !m_impl->shouldAssembleBaseMass(*this)) {
+		Inherit::accFromF(mparams, aId);
+		return;
+	}
+	auto *state = this->mstate.get();
+	if (!state)
+		return;
+	const VecCoord &x = mparams->readX(state)->getValue();
+	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
+	if (x.size() != expected)
+		return;
+	const std::vector<Transform> bases = m_impl->currentRodBases(*this, true);
+	const auto &blocks = m_impl->assembleCoupledMassBlocksCached(x, bases);
+	Eigen::VectorXd rhs = Eigen::VectorXd::Zero(
+			static_cast<Eigen::Index>(6 * x.size() + m_impl->baseDofCount()));
+	const VecDeriv &qForce = mparams->readF(state)->getValue();
+	for (std::size_t i = 0; i < qForce.size() && i < x.size(); ++i)
+		rhs.template segment<6>(static_cast<Eigen::Index>(6 * i)) = derivToVec6(qForce[i]);
+	const Eigen::VectorXd baseForce = m_impl->readBaseForce(*this, mparams);
+	rhs.tail(static_cast<Eigen::Index>(m_impl->baseDofCount())) = baseForce;
+
+	const Eigen::Index qDofs = static_cast<Eigen::Index>(6 * x.size());
+	const Eigen::Index bDofs = static_cast<Eigen::Index>(m_impl->baseDofCount());
+	MatXd M = MatXd::Zero(qDofs + bDofs, qDofs + bDofs);
+	M.topLeftCorner(qDofs, qDofs) = m_impl->denseMassFromBlocks(blocks.q);
+	M.topRightCorner(qDofs, bDofs) = blocks.qBase;
+	M.bottomLeftCorner(bDofs, qDofs) = blocks.qBase.transpose();
+	M.bottomRightCorner(bDofs, bDofs) = blocks.baseBase;
+	const Eigen::VectorXd accel = M.ldlt().solve(rhs);
+
+	auto &qData = *aId[state].write();
+	VecDeriv &qOut = *qData.beginEdit();
+	qOut.resize(x.size());
+	for (std::size_t i = 0; i < x.size(); ++i) {
+		qOut[i].clear();
+		vec6ToDerivAdd(qOut[i], accel.template segment<6>(static_cast<Eigen::Index>(6 * i)), 1.0);
+	}
+	qData.endEdit();
+	m_impl->addBaseVectorToMultiVec(*this, aId, accel.tail(bDofs), 1.0);
+}
+
+template<typename DataTypes>
+void CosseratMass<DataTypes>::accFromF(const sofa::core::MechanicalParams *mparams,
 										 DataVecDeriv &d_a,
 										 const DataVecDeriv &d_f)
 {
@@ -1942,7 +2451,7 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 										 const DataVecDeriv &d_v)
 {
 	SOFA_UNUSED(mparams);
-	if (!d_enableGravity.getValue() && !d_enableConvectiveInertia.getValue())
+	if (!d_enableConvectiveInertia.getValue())
 		return;
 	const VecCoord &x = d_x.getValue();
 	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
@@ -1954,20 +2463,6 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 		writeMatrixData(d_lastMassMatrix, M);
 	}
 	Eigen::VectorXd force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
-	if (d_enableGravity.getValue() && !this->m_separateGravity.getValue()) {
-		const Vec3d gravity = d_useContextGravity.getValue()
-								  ? sofaVec3ToEigen(this->getContext()->getGravity())
-								  : sofaVec3ToEigen(d_gravity.getValue());
-		const bool precomputeTangent = d_cacheGravityTangentOnForce.getValue()
-									&& d_useGravityTangent.getValue();
-		const GravityAssembly &gravityAssembly = m_impl->assembleGravityCached(
-				x, gravity, d_enableDiagnostics.getValue() || precomputeTangent);
-		force += gravityAssembly.force;
-		if (d_enableDiagnostics.getValue()) {
-			writeVectorData(d_lastGravityForce, gravityAssembly.force);
-			writeMatrixData(d_lastGravityTangent, m_impl->denseGravityTangent(gravityAssembly));
-		}
-	}
 	if (d_enableConvectiveInertia.getValue()) {
 		const Eigen::VectorXd convective = m_impl->assembleConvectiveInertia(x, d_v.getValue());
 		force -= convective;
@@ -1990,35 +2485,35 @@ void CosseratMass<DataTypes>::addDForce(const sofa::core::MechanicalParams *mpar
 										  DataVecDeriv &d_df,
 										  const DataVecDeriv &d_dx)
 {
-	if (!d_enableGravity.getValue() || !d_useGravityTangent.getValue())
+	SOFA_UNUSED(mparams);
+	SOFA_UNUSED(d_df);
+	SOFA_UNUSED(d_dx);
+}
+
+template<typename DataTypes>
+void CosseratMass<DataTypes>::addMToMatrix(
+		const sofa::core::MechanicalParams *mparams,
+		const sofa::core::behavior::MultiMatrixAccessor *matrix)
+{
+	if (!mparams || !matrix || !m_impl->shouldAssembleBaseMass(*this)) {
+		Inherit::addMToMatrix(mparams, matrix);
 		return;
+	}
 	if (!this->mstate)
 		return;
 	const auto &x = this->mstate->read(sofa::core::vec_id::read_access::position)->getValue();
 	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
 	if (x.size() != expected)
 		return;
-	const Vec3d gravity = d_useContextGravity.getValue()
-							  ? sofaVec3ToEigen(this->getContext()->getGravity())
-							  : sofaVec3ToEigen(d_gravity.getValue());
-	const GravityAssembly &assembled = m_impl->assembleGravityCached(x, gravity, true);
+	const std::vector<Transform> bases = m_impl->currentRodBases(*this, true);
+	const auto &blocks = m_impl->assembleCoupledMassBlocksCached(x, bases);
 	if (d_enableDiagnostics.getValue()) {
-		writeVectorData(d_lastGravityForce, assembled.force);
-		writeMatrixData(d_lastGravityTangent, m_impl->denseGravityTangent(assembled));
+		const MatXd M = m_impl->denseMassFromBlocks(blocks.q);
+		d_lastDofCount.setValue(static_cast<unsigned int>(M.rows()));
+		writeMatrixData(d_lastMassMatrix, M);
 	}
-
-	Eigen::VectorXd dx = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
-	const VecDeriv &sofaDx = d_dx.getValue();
-	for (std::size_t i = 0; i < sofaDx.size() && i < x.size(); ++i)
-		dx.template segment<6>(static_cast<Eigen::Index>(6 * i)) = derivToVec6(sofaDx[i]);
-	const double kFactor = mparams ? mparams->kFactorIncludingRayleighDamping(this->rayleighStiffness.getValue()) : 1.0;
-	const Eigen::VectorXd dfLocal = m_impl->multiplyGravityTangent(assembled, dx);
-
-	VecDeriv &df = *d_df.beginEdit();
-	df.resize(x.size());
-	for (std::size_t i = 0; i < x.size(); ++i)
-		vec6ToDerivAdd(df[i], dfLocal.template segment<6>(static_cast<Eigen::Index>(6 * i)), kFactor);
-	d_df.endEdit();
+	const double mFact = mparams->mFactorIncludingRayleighDamping(this->rayleighMass.getValue());
+	m_impl->addCoupledMassToMatrix(*this, matrix, mFact, blocks);
 }
 
 template<typename DataTypes>
@@ -2053,6 +2548,19 @@ void CosseratMass<DataTypes>::addMToMatrix(sofa::linearalgebra::BaseMatrix *matr
 				matrix->add(offset + static_cast<unsigned int>(i),
 							offset + static_cast<unsigned int>(j),
 							static_cast<SReal>(mFact * M(i, j)));
+}
+
+template<typename DataTypes>
+void CosseratMass<DataTypes>::addMBKdx(const sofa::core::MechanicalParams *mparams,
+									   sofa::core::MultiVecDerivId dfId)
+{
+	sofa::core::behavior::ForceField<DataTypes>::addMBKdx(mparams, dfId);
+	if (mparams
+		&& mparams->mFactorIncludingRayleighDamping(this->rayleighMass.getValue()) != 0.0
+		&& this->mstate) {
+		addMDx(mparams, dfId,
+			   mparams->mFactorIncludingRayleighDamping(this->rayleighMass.getValue()));
+	}
 }
 
 template<typename DataTypes>
@@ -2101,7 +2609,7 @@ void registerCosseratMass(sofa::core::ObjectFactory *factory)
 {
 	factory->registerObjects(
 			sofa::core::ObjectRegistrationData(
-					"Cosserat shell zeta-projected mass and distributed gravity.")
+					"Cosserat shell zeta-projected mass and convective inertia.")
 					.addAlias("RouteCZetaMass")
 					.add<sofa::component::mass::CosseratMass<sofa::defaulttype::Vec6Types>>(true));
 }

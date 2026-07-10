@@ -6,6 +6,8 @@
 #include <Cosserat/config.h>
 
 #include <sofa/core/Mapping.h>
+#include <sofa/core/State.h>
+#include <sofa/defaulttype/RigidTypes.h>
 #include <sofa/defaulttype/VecTypes.h>
 #include <sofa/type/RGBAColor.h>
 #include <sofa/type/vector.h>
@@ -41,10 +43,14 @@ public:
 	using OutCoord = typename TOut::Coord;
 	using OutDeriv = typename TOut::Deriv;
 	using OutMatrixDeriv = typename TOut::MatrixDeriv;
+	using BaseFrameState = sofa::core::State<sofa::defaulttype::Rigid3Types>;
+	using LinkBaseFrameStates = sofa::MultiLink<ShellGaussPointMapping<TIn, TOut>, BaseFrameState,
+												sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>;
 
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
 	sofa::Data<SReal> d_length;
+	sofa::Data<sofa::type::vector<SReal>> d_rodLengths;
 	sofa::Data<SReal> d_radius;
 	sofa::Data<std::string> d_geometryMode;
 	sofa::Data<SReal> d_width;
@@ -55,6 +61,7 @@ public:
 	sofa::Data<bool> d_drawPoints;
 	sofa::Data<SReal> d_drawPointSize;
 	sofa::Data<sofa::type::RGBAColor> d_color;
+	LinkBaseFrameStates l_baseFrameStates;
 
 	void init() override;
 	void reinit() override;

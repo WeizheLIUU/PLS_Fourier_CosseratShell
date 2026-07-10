@@ -86,31 +86,50 @@ def createScene(root_node):
     beam_collision_node = frame_node.addChild("collision")
     beam_collision_node.addObject("EdgeSetTopologyContainer", position=beam_geometry.frames, edges=beam_geometry.get_edge_list())
     beam_collision_node.addObject("MechanicalObject", name="collisionMO", template="Vec3d", position=beam_geometry.frames)
-    beam_collision_node.addObject("LineCollisionModel", name="beamCollisionModel", contactStiffness=10)
-    beam_collision_node.addObject("PointCollisionModel", contactStiffness=10)
+    beam_collision_node.addObject("LineCollisionModel", name="beamCollisionModel", contactStiffness=1000)
+    beam_collision_node.addObject("PointCollisionModel", contactStiffness=1000)
 
     beam_collision_node.addObject("IdentityMapping")
 
+    # Add a collision model to the beam
 
-    # --- Floor ---
-    floor_node = root_node.addChild("floor")
-    floor_node.addObject("MeshOBJLoader", name="loader", filename="mesh/floor.obj", scale=0.55, translation=[0, -10, 0.], rotation=[0, 0., 0.])
-    floor_node.addObject("MechanicalObject", name="floorMO", template="Rigid3d", position=[0, 0, 0, 0, 0, 0, 1], velocity=[0,0,0,0,0,0])
-    floor_visual_node = floor_node.addChild("VisualModel")
-    floor_visual_node.addObject("OglModel", name="Visual", src="@../loader", color=[0.0, 1.0, 0.0])
-    floor_visual_node.addObject("IdentityMapping", input="@../floorMO", output="@Visual")
+    sphere = root_node.addChild('sphere')
+    sphere.addObject('EulerImplicitSolver', firstOrder=False)
+    sphere.addObject('CGLinearSolver', template='CompressedRowSparseMatrixd', iterations=100, tolerance=1e-5, threshold=1e-5)
 
+    sphereMO = sphere.addObject(
+        'MechanicalObject',
+        name='sphereMO',
+        template='Rigid3d',
+        position=[10, -10,0],
+        showObject=False,
+        showObjectScale=1,
+        showColor="50 1 255 255",
+    )
+    sphere.addObject('UniformMass', template='Rigid3d', totalMass=0.05)
+    sphere.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
 
-    
-    floor_collision_node = floor_node.addChild("collision")
-    floor_collision_node.addObject("MeshTopology", src="@../loader")
-    floor_collision_node.addObject("MechanicalObject", name="floorCollisionMO", src="@../loader")
-    floor_collision_node.addObject("TriangleCollisionModel", name="floorCollisionModel", contactStiffness=200)
-    floor_collision_node.addObject("LineCollisionModel", name="floorLineCollisionModel", contactStiffness=200)
-    floor_collision_node.addObject("PointCollisionModel", name="floorPointCollisionModel", contactStiffness=200)
-    floor_collision_node.addObject("RigidMapping")
+    sphere_collision = sphere.addChild("collision")
+    sphere_collision_mo = sphere_collision.addObject(
+        "MechanicalObject",
+        template="Vec3d",
+        name="sphere_collision_points",
+        position=[[10, -10,0]],
+        showObject=False,
+    )
+    sphere_collision.addObject(
+        'SphereCollisionModel',
+        radius=5,
+        group=1,
+    )
+    sphere_collision.addObject(
+        "RigidMapping",
+        name="sphere_collision_mapping",
+        input=sphereMO.getLinkPath(),
+        output=sphere_collision_mo.getLinkPath(),
+    )
 
-    print("✨ Created a beam that will fall and collide with the floor.")
+    sphere.addObject('GenericConstraintCorrection')
 
     return root_node
 

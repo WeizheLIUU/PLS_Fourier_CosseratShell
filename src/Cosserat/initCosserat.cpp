@@ -55,10 +55,13 @@ namespace Cosserat {
 	extern void registerFrames2StrainCosseratMapping(sofa::core::ObjectFactory *factory);
 	extern void registerStrainAssemblyMapping(sofa::core::ObjectFactory *factory);
 	extern void registerRodCenterlineMapping(sofa::core::ObjectFactory *factory);
+	extern void registerVineEversionFrameMapping(sofa::core::ObjectFactory *factory);
 	extern void registerShellGaussPointMapping(sofa::core::ObjectFactory *factory);
 	extern void registerCylinderShellFrameMapping(sofa::core::ObjectFactory *factory);
 	extern void registerShellHookeLawForceField(sofa::core::ObjectFactory *factory);
 	extern void registerShellPointWrenchForceField(sofa::core::ObjectFactory *factory);
+	extern void registerVineEversionCapPressureForceField(sofa::core::ObjectFactory *factory);
+	extern void registerVineEversionPressureForceField(sofa::core::ObjectFactory *factory);
 	extern void registerCosseratMass(sofa::core::ObjectFactory *factory);
 
 	// extern void registerDiscretDynamicCosseratMapping(sofa::core::ObjectFactory *factory);
@@ -115,10 +118,13 @@ namespace Cosserat {
 		registerFrames2StrainCosseratMapping(factory);
 		registerStrainAssemblyMapping(factory);
 		registerRodCenterlineMapping(factory);
+		registerVineEversionFrameMapping(factory);
 		registerShellGaussPointMapping(factory);
 		registerCylinderShellFrameMapping(factory);
 		registerShellHookeLawForceField(factory);
 		registerShellPointWrenchForceField(factory);
+		registerVineEversionCapPressureForceField(factory);
+		registerVineEversionPressureForceField(factory);
 		registerCosseratMass(factory);
 		// registerDiscretDynamicCosseratMapping(factory);
 		registerLegendrePolynomialsMapping(factory);

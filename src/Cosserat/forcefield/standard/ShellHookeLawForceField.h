@@ -11,7 +11,10 @@
 #include <Cosserat/config.h>
 
 #include <sofa/core/behavior/MultiMatrixAccessor.h>
+#include <sofa/core/behavior/MechanicalState.h>
 #include <sofa/core/behavior/ForceField.h>
+#include <sofa/core/objectmodel/Link.h>
+#include <sofa/defaulttype/RigidTypes.h>
 #include <sofa/defaulttype/VecTypes.h>
 #include <sofa/type/vector.h>
 
@@ -40,8 +43,10 @@ public:
 	using VecDeriv = typename DataTypes::VecDeriv;
 	using Coord = typename DataTypes::Coord;
 	using Deriv = typename DataTypes::Deriv;
-	using DataVecCoord = sofa::Data<VecCoord>;
-	using DataVecDeriv = sofa::Data<VecDeriv>;
+		using DataVecCoord = sofa::Data<VecCoord>;
+		using DataVecDeriv = sofa::Data<VecDeriv>;
+		using DrawFrameState = sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types>;
+		using BaseFrameState = sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types>;
 
 	ShellHookeLawForceField();
 	~ShellHookeLawForceField() override;
@@ -50,9 +55,15 @@ public:
 	void reinit() override;
 
 	void addForce(const sofa::core::MechanicalParams *mparams,
+				  sofa::core::MultiVecDerivId fId) override;
+
+	void addForce(const sofa::core::MechanicalParams *mparams,
 				  DataVecDeriv &f,
 				  const DataVecCoord &x,
 				  const DataVecDeriv &v) override;
+
+	void addDForce(const sofa::core::MechanicalParams *mparams,
+				   sofa::core::MultiVecDerivId dfId) override;
 
 	void addDForce(const sofa::core::MechanicalParams *mparams,
 				   DataVecDeriv &df,
@@ -70,6 +81,7 @@ protected:
 	sofa::Data<unsigned int> d_nRods;
 	sofa::Data<unsigned int> d_nSections;
 	sofa::Data<Real> d_length;
+	sofa::Data<sofa::type::vector<Real>> d_rodLengths;
 	sofa::Data<Real> d_radius;
 	sofa::Data<std::string> d_geometryMode;
 	sofa::Data<Real> d_width;
@@ -94,7 +106,17 @@ protected:
 	sofa::Data<Real> d_drawOverlayAlpha;
 	sofa::Data<unsigned int> d_drawSamplesPerSection;
 	sofa::Data<unsigned int> d_drawSamplesPerStrip;
-	sofa::Data<bool> d_enableDiagnostics;
+	sofa::Data<bool> d_useBaseFrameStatesInAssembly;
+	sofa::Data<bool> d_baseFrameStatesAreIndependent;
+	sofa::Data<bool> d_assembleBaseFrameForces;
+	sofa::Data<bool> d_assembleBaseFrameTangent;
+		sofa::SingleLink<ShellHookeLawForceField<DataTypes>, DrawFrameState,
+						 sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
+				l_drawFrameState;
+		sofa::MultiLink<ShellHookeLawForceField<DataTypes>, BaseFrameState,
+						sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
+				l_baseFrameStates;
+		sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<Real> d_lastEnergy;
 	sofa::Data<sofa::type::vector<Real>> d_visualStrainEnergyDensity;

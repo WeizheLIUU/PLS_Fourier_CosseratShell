@@ -48,7 +48,6 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = False
-GRAVITY_TARGET = "sofa_frame"  # options: "cosserat", "sofa_frame", "both"
 GRAVITY = [0.0, 0.0, -40]
 
 MASS_DENSITY = 1.0
@@ -72,10 +71,8 @@ SHELL_GEOMETRIC_STIFFNESS = True
 CONVECTIVE_INERTIA = True
 CONVECTIVE_ZDOT = True
 CONVECTIVE_AD = True
-GRAVITY_TANGENT = True
 LOAD_TANGENT = True
 CACHE_TANGENT_ON_FORCE = True
-CACHE_GRAVITY_TANGENT_ON_FORCE = True
 PARALLEL_SHELL_ASSEMBLY = True
 PARALLEL_MASS_ASSEMBLY = True
 PARALLEL_ASSEMBLY_THREADS = 8
@@ -125,12 +122,10 @@ def _use_shell_point_wrench():
     return _has_point_wrench() and not _use_native_frame_load()
 
 
-def _use_cosserat_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("cosserat", "zeta", "shell", "both")
 
 
 def _use_sofa_frame_gravity():
-    return GRAVITY_ENABLED and GRAVITY_TARGET.lower() in ("sofa", "sofa_frame", "frame", "frames", "root", "both")
+    return GRAVITY_ENABLED
 
 
 def _geometry_mode():
@@ -625,11 +620,6 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
-        enableGravity=_use_cosserat_gravity(),
-        useContextGravity=False,
-        gravity=GRAVITY,
-        useGravityTangent=GRAVITY_TANGENT,
-        cacheGravityTangentOnForce=CACHE_GRAVITY_TANGENT_ON_FORCE,
         enableConvectiveInertia=CONVECTIVE_INERTIA,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,
