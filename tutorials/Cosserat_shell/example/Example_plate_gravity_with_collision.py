@@ -67,7 +67,7 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = True
-GRAVITY = [0.0, 0.0, -98]
+GRAVITY = [0.0, 0.0, -19.8]
 
 MASS_DENSITY = 1.0
 MASS_THICKNESS = 0.01
@@ -76,6 +76,7 @@ MASS_SCALE = 80.0
 PLATE_MASS_SCALE = 1.0
 FRAME_INTERACTION_MASS = False
 FRAME_INTERACTION_MASS_SCALE = 1.0
+SHELL_CONSISTENT_GRAVITY = True
 
 SHELL_YOUNG_MODULUS = 2.0e5
 PLATE_YOUNG_MODULUS = 2.0e4
@@ -235,7 +236,9 @@ def _base_interaction_mass_per_rod():
 
 
 def _needs_frame_mass():
-    return FRAME_INTERACTION_MASS or _use_sofa_frame_gravity()
+    # UniformMass is only an optional interaction approximation. Shell gravity
+    # is assembled by CosseratMass at the shell Gauss points.
+    return FRAME_INTERACTION_MASS
 
 
 def _vec_add(a, b):
@@ -882,6 +885,7 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
+        assembleGravity=SHELL_CONSISTENT_GRAVITY,
         enableConvectiveInertia=CONVECTIVE_INERTIA,
         includeZDot=CONVECTIVE_ZDOT,
         includeAd=CONVECTIVE_AD,

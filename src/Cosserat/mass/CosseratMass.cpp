@@ -180,6 +180,7 @@ public:
 	bool useBaseFrameStatesInAssembly = false;
 	bool baseFrameStatesAreIndependent = false;
 	bool assembleBaseFrameMass = false;
+	bool assembleGravity = false;
 	bool assembleBaseFrameGravity = false;
 	std::vector<double> xNodes;
 	std::vector<double> rodLengths;
@@ -234,6 +235,7 @@ public:
 		useBaseFrameStatesInAssembly = owner.d_useBaseFrameStatesInAssembly.getValue();
 		baseFrameStatesAreIndependent = owner.d_baseFrameStatesAreIndependent.getValue();
 		assembleBaseFrameMass = owner.d_assembleBaseFrameMass.getValue();
+		assembleGravity = owner.d_assembleGravity.getValue();
 		assembleBaseFrameGravity = owner.d_assembleBaseFrameGravity.getValue();
 
 		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
@@ -1304,7 +1306,7 @@ public:
 	}
 
 	void addGravityContribution(Eigen::VectorXd &qForce,
-								Eigen::VectorXd &baseForce,
+								Eigen::VectorXd *baseForce,
 								const std::vector<std::vector<Vec6d>> &q,
 								const StartPoses &starts,
 								const std::vector<StripAssemblyContext> &stripContexts,
@@ -1337,8 +1339,10 @@ public:
 			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
 			const Mat6d jLeft = (1.0 - gp.lambda) * baseVelocityJacobian(bases[left], stLeft.g);
 			const Mat6d jRight = gp.lambda * baseVelocityJacobian(bases[right], stRight.g);
-			baseForce.segment(static_cast<Eigen::Index>(6 * left), 6).noalias() += jLeft.transpose() * localGravity;
-			baseForce.segment(static_cast<Eigen::Index>(6 * right), 6).noalias() += jRight.transpose() * localGravity;
+			if (baseForce && baseForce->size() == static_cast<Eigen::Index>(baseDofCount())) {
+				baseForce->segment(static_cast<Eigen::Index>(6 * left), 6).noalias() += jLeft.transpose() * localGravity;
+				baseForce->segment(static_cast<Eigen::Index>(6 * right), 6).noalias() += jRight.transpose() * localGravity;
+			}
 		}
 	}
 
@@ -1448,10 +1452,11 @@ public:
 		const auto starts = rodStartPoses(q, bases, rodXNodes);
 		const auto &stripContexts = stripContextsCached(x, q, false);
 
-		if (assembleBaseFrameGravity && !owner.m_separateGravity.getValue()) {
+		if ((assembleGravity || assembleBaseFrameGravity) && !owner.m_separateGravity.getValue()) {
 			const auto &g = owner.getContext()->getGravity();
-			addGravityContribution(qForce, baseForce, q, starts, stripContexts, bases,
-								   Vec3d(g[0], g[1], g[2]));
+			addGravityContribution(qForce, assembleBaseFrameGravity ? &baseForce : nullptr,
+							   q, starts, stripContexts, bases,
+							   Vec3d(g[0], g[1], g[2]));
 		}
 
 		if (enableConvectiveInertia && (!velocityIsZero(v, x.size()) || baseVelocity.squaredNorm() != 0.0)) {
@@ -2151,6 +2156,10 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_assembleBaseFrameMass(initData(&d_assembleBaseFrameMass, false,
 									   "assembleBaseFrameMass",
 									   "Assemble analytic q-base and base-base mass blocks from the shell continuum."))
+	, d_assembleGravity(initData(&d_assembleGravity, false,
+									 "assembleGravity",
+									 "Assemble shell Gauss-point gravity on the strain state. "
+									 "For a free shell base, also enable assembleBaseFrameGravity."))
 	, d_assembleBaseFrameGravity(initData(&d_assembleBaseFrameGravity, false,
 										  "assembleBaseFrameGravity",
 										  "Assemble analytic generalized gravity on q and linked base states."))
@@ -2451,7 +2460,8 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 										 const DataVecDeriv &d_v)
 {
 	SOFA_UNUSED(mparams);
-	if (!d_enableConvectiveInertia.getValue())
+	const bool assembleGravity = m_impl->assembleGravity || m_impl->assembleBaseFrameGravity;
+	if (!assembleGravity && !d_enableConvectiveInertia.getValue())
 		return;
 	const VecCoord &x = d_x.getValue();
 	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
@@ -2463,6 +2473,15 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 		writeMatrixData(d_lastMassMatrix, M);
 	}
 	Eigen::VectorXd force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
+	if (assembleGravity && !this->m_separateGravity.getValue()) {
+		const auto q = toSectionStrains(x, m_impl->nRods, m_impl->nSections);
+		const std::vector<Transform> bases = m_impl->currentRodBases(*this, false);
+		const auto starts = rodStartPoses(q, bases, m_impl->rodXNodes);
+		const auto &stripContexts = m_impl->stripContextsCached(x, q, false);
+		const auto &g = this->getContext()->getGravity();
+		m_impl->addGravityContribution(force, nullptr, q, starts, stripContexts, bases,
+								   Vec3d(g[0], g[1], g[2]));
+	}
 	if (d_enableConvectiveInertia.getValue()) {
 		const Eigen::VectorXd convective = m_impl->assembleConvectiveInertia(x, d_v.getValue());
 		force -= convective;

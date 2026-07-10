@@ -121,6 +121,7 @@ protected:
 	sofa::Data<bool> d_useBaseFrameStatesInAssembly;
 	sofa::Data<bool> d_baseFrameStatesAreIndependent;
 	sofa::Data<bool> d_assembleBaseFrameMass;
+	sofa::Data<bool> d_assembleGravity;
 	sofa::Data<bool> d_assembleBaseFrameGravity;
 	sofa::MultiLink<CosseratMass<DataTypes>, BaseFrameState,
 					sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
