@@ -395,9 +395,9 @@ public:
 	double drawOverlayAlpha = 0.65;
 	unsigned int drawSamplesPerSection = 6;
 	unsigned int drawSamplesPerStrip = 4;
-	bool useEnergyGradientResidual = false;
-	bool parallelAssembly = false;
-	unsigned int parallelAssemblyThreads = 0;
+	bool useEnergyGradientResidual = true;
+	bool parallelAssembly = true;
+	unsigned int parallelAssemblyThreads = 8;
 	unsigned int parallelAssemblyMinGaussPoints = 64;
 	bool assemblyCacheValid = false;
 	bool assemblyCacheHasTangent = false;
@@ -870,9 +870,10 @@ public:
 				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
 
 		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
+		const auto generatedRotations = Cosserat::shell::makeRodBaseRotations(generatedBases, geometryMode, closed);
 		rodBases.resize(nRods);
 		for (unsigned int a = 0; a < nRods; ++a) {
-			rodBases[a].R = Mat3d::Identity();
+			rodBases[a].R = generatedRotations[a];
 			rodBases[a].r = generatedBases[a];
 		}
 
@@ -3198,22 +3199,22 @@ template<typename DataTypes>
 	, d_shearCorrection(initData(&d_shearCorrection, Real(5.0 / 6.0), "shearCorrection", "Transverse shear correction alpha_s."))
 	, d_drillingCorrection(initData(&d_drillingCorrection, Real(0.70), "drillingCorrection", "Drilling correction alpha_t."))
 	, d_useGeometricStiffness(initData(&d_useGeometricStiffness, true, "useGeometricStiffness",
-									   "Assemble the Python Kgeo terms in addDForce."))
-	, d_useEnergyGradientResidual(initData(&d_useEnergyGradientResidual, false, "useEnergyGradientResidual",
-										   "Diagnostic mode: assemble internal residual as Bpcs^T H (Xi-Xi0) and use the matching material tangent."))
-	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, false, "cacheTangentOnForce",
+									   "Add the zeta-residual geometric tangent Kgeo. The energy-gradient residual uses its matching material tangent."))
+	, d_useEnergyGradientResidual(initData(&d_useEnergyGradientResidual, true, "useEnergyGradientResidual",
+									   "Assemble the energy-gradient residual B^T H (Xi-Xi0) with its matching material tangent."))
+	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, true, "cacheTangentOnForce",
 									 "In addForce, also assemble and cache the exact tangent for reuse by implicit solvers."))
-	, d_parallelAssembly(initData(&d_parallelAssembly, false, "parallelAssembly",
+	, d_parallelAssembly(initData(&d_parallelAssembly, true, "parallelAssembly",
 								  "Parallelize exact nonlinear Gauss-point assembly with per-task local reductions."))
-	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 0u, "parallelAssemblyThreads",
-										 "Number of worker tasks for parallelAssembly. 0 uses hardware threads capped at 8."))
+	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 8u, "parallelAssemblyThreads",
+										 "Number of worker tasks for parallelAssembly; 0 uses all available hardware threads."))
 	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
 												"Minimum number of Gauss points before parallelAssembly is used."))
 	, d_drawStrainEnergy(initData(&d_drawStrainEnergy, true, "drawStrainEnergy",
 								  "Draw shell strain energy density overlay when showForceFields is enabled."))
-	, d_drawColorQuantity(initData(&d_drawColorQuantity, std::string("energyDensity"), "drawColorQuantity",
+	, d_drawColorQuantity(initData(&d_drawColorQuantity, std::string("strainNorm"), "drawColorQuantity",
 								   "Forcefield overlay scalar: 'energyDensity' or 'strainNorm'."))
-	, d_drawAutoRange(initData(&d_drawAutoRange, false, "drawAutoRange",
+	, d_drawAutoRange(initData(&d_drawAutoRange, true, "drawAutoRange",
 							   "Use the current sampled scalar maximum as the forcefield overlay color range."))
 	, d_drawEnergyMin(initData(&d_drawEnergyMin, Real(0.0), "drawEnergyMin",
 							   "Minimum strain energy density for forcefield color overlay."))

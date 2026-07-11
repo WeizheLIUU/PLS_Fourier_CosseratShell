@@ -88,6 +88,7 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/forcefield/standard/HookeSeratPCSForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/HookeSeratPCSForceField.inl
   ${SRC_ROOT_DIR}/forcefield/standard/ShellHookeLawForceField.h
+	${SRC_ROOT_DIR}/forcefield/standard/ShellFrameGravityForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/ShellPointWrenchForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/VineEversionCapPressureForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/VineEversionPressureForceField.h
@@ -125,6 +126,7 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/forcefield/rigid/BeamHookeLawForceFieldRigid.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/HookeSeratPCSForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/ShellHookeLawForceField.cpp
+	${SRC_ROOT_DIR}/forcefield/standard/ShellFrameGravityForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/ShellPointWrenchForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/VineEversionCapPressureForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/VineEversionPressureForceField.cpp

@@ -186,8 +186,10 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 		return rodLengths[rod] / static_cast<double>(nSections);
 	};
 	const double radius = static_cast<double>(d_radius.getValue());
+	const bool closed = d_closed.getValue() && !Cosserat::shell::isPlateGeometry(d_geometryMode.getValue());
 	const auto basePositions = Cosserat::shell::makeRodBasePositions(
 		nRods, radius, static_cast<double>(d_width.getValue()), d_basePositions.getValue(), d_geometryMode.getValue());
+	const auto baseRotations = Cosserat::shell::makeRodBaseRotations(basePositions, d_geometryMode.getValue(), closed);
 	bool useSharedDynamicBase = false;
 	bool useCommonDynamicBase = false;
 	if (l_baseFrameStates.size() == 1 && nRods > 1) {
@@ -219,11 +221,11 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 		nRods, std::vector<Cosserat::shell::Transform>(nSections));
 	for (unsigned int rod = 0; rod < nRods; ++rod) {
 		Cosserat::shell::Transform g;
-		g.R = Cosserat::shell::Mat3d::Identity();
+		g.R = baseRotations[rod];
 		g.r = basePositions[rod];
 		if (useCommonDynamicBase) {
 			g.r = commonBase.r + commonBase.R * basePositions[rod];
-			g.R = commonBase.R;
+			g.R = commonBase.R * baseRotations[rod];
 		}
 		if (useSharedDynamicBase) {
 			const auto *baseState = l_baseFrameStates[0];

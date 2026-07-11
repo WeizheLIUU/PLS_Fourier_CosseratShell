@@ -171,17 +171,15 @@ public:
 	double thickness = 0.01;
 	double drillingAlpha = 0.05;
 	double massScale = 80.0;
-	bool enableConvectiveInertia = false;
+	bool enableConvectiveInertia = true;
 	bool includeZDot = true;
 	bool includeAd = true;
-	bool parallelAssembly = false;
-	unsigned int parallelAssemblyThreads = 0;
+	bool parallelAssembly = true;
+	unsigned int parallelAssemblyThreads = 8;
 	unsigned int parallelAssemblyMinGaussPoints = 64;
 	bool useBaseFrameStatesInAssembly = false;
 	bool baseFrameStatesAreIndependent = false;
 	bool assembleBaseFrameMass = false;
-	bool assembleGravity = false;
-	bool assembleBaseFrameGravity = false;
 	std::vector<double> xNodes;
 	std::vector<double> rodLengths;
 	std::vector<std::vector<double>> rodXNodes;
@@ -235,8 +233,6 @@ public:
 		useBaseFrameStatesInAssembly = owner.d_useBaseFrameStatesInAssembly.getValue();
 		baseFrameStatesAreIndependent = owner.d_baseFrameStatesAreIndependent.getValue();
 		assembleBaseFrameMass = owner.d_assembleBaseFrameMass.getValue();
-		assembleGravity = owner.d_assembleGravity.getValue();
-		assembleBaseFrameGravity = owner.d_assembleBaseFrameGravity.getValue();
 
 		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
 		for (unsigned int i = 0; i <= nSections; ++i)
@@ -256,9 +252,10 @@ public:
 				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
 
 		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
+		const auto generatedRotations = Cosserat::shell::makeRodBaseRotations(generatedBases, geometryMode, closed);
 		rodBases.resize(nRods);
 		for (unsigned int a = 0; a < nRods; ++a) {
-			rodBases[a].R = Mat3d::Identity();
+			rodBases[a].R = generatedRotations[a];
 			rodBases[a].r = generatedBases[a];
 		}
 		buildGaussPoints();
@@ -1305,47 +1302,6 @@ public:
 		}
 	}
 
-	void addGravityContribution(Eigen::VectorXd &qForce,
-								Eigen::VectorXd *baseForce,
-								const std::vector<std::vector<Vec6d>> &q,
-								const StartPoses &starts,
-								const std::vector<StripAssemblyContext> &stripContexts,
-								const std::vector<Transform> &bases,
-								const Vec3d &gravity) const
-	{
-		if (gravity.squaredNorm() == 0.0)
-			return;
-		const double translationalMass = areaInertiaDiagonal()[3];
-		for (const auto &gp : gaussPoints) {
-			const auto [left, right] = stripPair(gp.strip);
-			const StripAssemblyContext &context = stripContexts[gp.strip];
-			if (!context.firstCompactLeft || !context.firstCompactRight)
-				continue;
-			const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-			const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
-			const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
-			const MatX6d zRight = gp.lambda * z1.zeta;
-			const Transform pose = shellPose(q, starts, gp);
-			Vec6d localGravity = Vec6d::Zero();
-			localGravity.template segment<3>(3) = translationalMass * (pose.R.transpose() * gravity);
-			localGravity *= gp.weight;
-
-			const Eigen::Index leftQ = static_cast<Eigen::Index>(left) * rodDofCount();
-			const Eigen::Index rightQ = static_cast<Eigen::Index>(right) * rodDofCount();
-			qForce.segment(leftQ, rodDofCount()).noalias() += zLeft * localGravity;
-			qForce.segment(rightQ, rodDofCount()).noalias() += zRight * localGravity;
-
-			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
-			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
-			const Mat6d jLeft = (1.0 - gp.lambda) * baseVelocityJacobian(bases[left], stLeft.g);
-			const Mat6d jRight = gp.lambda * baseVelocityJacobian(bases[right], stRight.g);
-			if (baseForce && baseForce->size() == static_cast<Eigen::Index>(baseDofCount())) {
-				baseForce->segment(static_cast<Eigen::Index>(6 * left), 6).noalias() += jLeft.transpose() * localGravity;
-				baseForce->segment(static_cast<Eigen::Index>(6 * right), 6).noalias() += jRight.transpose() * localGravity;
-			}
-		}
-	}
-
 	void addCoupledConvectiveContribution(Eigen::VectorXd &qConvective,
 										  Eigen::VectorXd &baseConvective,
 										  const std::vector<std::vector<Vec6d>> &q,
@@ -1451,13 +1407,6 @@ public:
 		const auto q = toSectionStrains(x, nRods, nSections);
 		const auto starts = rodStartPoses(q, bases, rodXNodes);
 		const auto &stripContexts = stripContextsCached(x, q, false);
-
-		if ((assembleGravity || assembleBaseFrameGravity) && !owner.m_separateGravity.getValue()) {
-			const auto &g = owner.getContext()->getGravity();
-			addGravityContribution(qForce, assembleBaseFrameGravity ? &baseForce : nullptr,
-							   q, starts, stripContexts, bases,
-							   Vec3d(g[0], g[1], g[2]));
-		}
 
 		if (enableConvectiveInertia && (!velocityIsZero(v, x.size()) || baseVelocity.squaredNorm() != 0.0)) {
 			const Eigen::VectorXd qdot = toVector(v, x.size());
@@ -2135,14 +2084,14 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_drillingAlpha(initData(&d_drillingAlpha, Real(0.05), "drillingAlpha", "Drilling inertia coefficient."))
 	, d_massScale(initData(&d_massScale, Real(80.0), "massScale", "Scalar multiplier for the zeta-projected mass."))
-	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, false, "enableConvectiveInertia",
-										 "Add the Python shell c_Z + c_ad convective inertia term as a negative force."))
+	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, true, "enableConvectiveInertia",
+										 "Add the shell c_Z + c_ad convective inertia term as a negative generalized force."))
 	, d_includeZDot(initData(&d_includeZDot, true, "includeZDot", "Include the c_Z term from the zeta second derivative."))
 	, d_includeAd(initData(&d_includeAd, true, "includeAd", "Include the c_ad Lie-algebra inertial term."))
-	, d_parallelAssembly(initData(&d_parallelAssembly, false, "parallelAssembly",
+	, d_parallelAssembly(initData(&d_parallelAssembly, true, "parallelAssembly",
 								  "Parallelize exact mass/convective Gauss-point assembly with per-task local reductions."))
-	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 0u, "parallelAssemblyThreads",
-										 "Number of worker tasks for parallelAssembly. 0 uses hardware threads capped at 8."))
+	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 8u, "parallelAssemblyThreads",
+									 "Number of worker tasks for parallelAssembly; 0 uses all available hardware threads."))
 	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
 												"Minimum number of Gauss points before parallelAssembly is used."))
 	, d_useBaseFrameStatesInAssembly(initData(&d_useBaseFrameStatesInAssembly, false,
@@ -2156,13 +2105,6 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_assembleBaseFrameMass(initData(&d_assembleBaseFrameMass, false,
 									   "assembleBaseFrameMass",
 									   "Assemble analytic q-base and base-base mass blocks from the shell continuum."))
-	, d_assembleGravity(initData(&d_assembleGravity, false,
-									 "assembleGravity",
-									 "Assemble shell Gauss-point gravity on the strain state. "
-									 "For a free shell base, also enable assembleBaseFrameGravity."))
-	, d_assembleBaseFrameGravity(initData(&d_assembleBaseFrameGravity, false,
-										  "assembleBaseFrameGravity",
-										  "Assemble analytic generalized gravity on q and linked base states."))
 	, l_baseFrameStates(initLink("baseFrameStates",
 								 "Optional per-rod Rigid3d base MechanicalState links for coupled shell inertia."))
 	, d_enableDiagnostics(initData(&d_enableDiagnostics, false, "enableDiagnostics",
@@ -2460,8 +2402,7 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 										 const DataVecDeriv &d_v)
 {
 	SOFA_UNUSED(mparams);
-	const bool assembleGravity = m_impl->assembleGravity || m_impl->assembleBaseFrameGravity;
-	if (!assembleGravity && !d_enableConvectiveInertia.getValue())
+	if (!d_enableConvectiveInertia.getValue())
 		return;
 	const VecCoord &x = d_x.getValue();
 	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
@@ -2473,24 +2414,10 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 		writeMatrixData(d_lastMassMatrix, M);
 	}
 	Eigen::VectorXd force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
-	if (assembleGravity && !this->m_separateGravity.getValue()) {
-		const auto q = toSectionStrains(x, m_impl->nRods, m_impl->nSections);
-		const std::vector<Transform> bases = m_impl->currentRodBases(*this, false);
-		const auto starts = rodStartPoses(q, bases, m_impl->rodXNodes);
-		const auto &stripContexts = m_impl->stripContextsCached(x, q, false);
-		const auto &g = this->getContext()->getGravity();
-		m_impl->addGravityContribution(force, nullptr, q, starts, stripContexts, bases,
-								   Vec3d(g[0], g[1], g[2]));
-	}
-	if (d_enableConvectiveInertia.getValue()) {
-		const Eigen::VectorXd convective = m_impl->assembleConvectiveInertia(x, d_v.getValue());
-		force -= convective;
-		if (d_enableDiagnostics.getValue())
-			writeVectorData(d_lastConvectiveInertia, convective);
-	}
-	else if (d_enableDiagnostics.getValue()) {
-		writeVectorData(d_lastConvectiveInertia, Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size())));
-	}
+	const Eigen::VectorXd convective = m_impl->assembleConvectiveInertia(x, d_v.getValue());
+	force -= convective;
+	if (d_enableDiagnostics.getValue())
+		writeVectorData(d_lastConvectiveInertia, convective);
 
 	VecDeriv &f = *d_f.beginEdit();
 	f.resize(x.size());

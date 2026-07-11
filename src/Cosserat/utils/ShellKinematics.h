@@ -77,6 +77,40 @@ std::vector<Vec3d> makeRodBasePositions(const unsigned int nRods,
 	return out;
 }
 
+// The shell constitutive law uses local x/y/z components.  Local x is the
+// axial direction and local y follows the transverse strip chord.  Keeping
+// arbitrary curved strips in one global y axis incorrectly projects their
+// membrane and bending strains.
+inline std::vector<Mat3d> makeRodBaseRotations(const std::vector<Vec3d> &positions,
+											const std::string &geometryMode,
+											const bool closed)
+{
+	std::vector<Mat3d> rotations(positions.size(), Mat3d::Identity());
+	if (isPlateGeometry(geometryMode) || positions.size() < 2)
+		return rotations;
+
+	const Vec3d axial = Vec3d::UnitX();
+	for (std::size_t rod = 0; rod < positions.size(); ++rod) {
+		Vec3d transverse;
+		if (rod + 1 < positions.size())
+			transverse = positions[rod + 1] - positions[rod];
+		else if (closed)
+			transverse = positions.front() - positions[rod];
+		else
+			transverse = positions[rod] - positions[rod - 1];
+		transverse -= axial * axial.dot(transverse);
+		const double norm = transverse.norm();
+		if (norm <= 1.0e-12)
+			continue;
+		transverse /= norm;
+		const Vec3d normal = axial.cross(transverse);
+		rotations[rod].col(0) = axial;
+		rotations[rod].col(1) = transverse;
+		rotations[rod].col(2) = normal;
+	}
+	return rotations;
+}
+
 inline Mat3d hat3(const Vec3d &v)
 {
 	return sofa::component::cosserat::liegroups::SO3<double>::computeHat(v);

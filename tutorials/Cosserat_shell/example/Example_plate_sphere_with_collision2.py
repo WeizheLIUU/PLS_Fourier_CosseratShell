@@ -5,6 +5,14 @@ import os
 
 import Sofa
 
+from shell_scene.loads import LoadRampController
+
+from shell_scene.builders import add_required_plugins
+from shell_scene.solver import add_linear_solver as add_shared_linear_solver
+
+from shell_scene.options import FRAME_INTERACTION_MASS_ENABLED, FRAME_INTERACTION_MASS_SCALE
+from shell_scene.loads import add_shell_frame_gravity
+
 
 def _env_bool(name, default):
     value = os.environ.get(name)
@@ -52,24 +60,17 @@ SHELL_LINE_COLLISION = _env_bool("COS_SHELL_LINE_COLLISION", False)
 SHELL_POINT_COLLISION = _env_bool("COS_SHELL_POINT_COLLISION", False)
 SHELL_DOUBLE_SIDED_TRIANGLES = _env_bool("COS_SHELL_DOUBLE_SIDED_TRIANGLES", False)
 SHELL_COLLISION_GROUP = ROD_COLLISION_GROUP
-SHELL_FORCEFIELD_COLOR_ENABLED = True
-SHELL_FORCEFIELD_COLOR_QUANTITY = "energyDensity"  # options: "strainNorm", "energyDensity"
-SHELL_FORCEFIELD_COLOR_AUTO_RANGE = True
-SHELL_FORCEFIELD_COLOR_RANGE = [0.0, 0.5]
-SHELL_FORCEFIELD_COLOR_ALPHA = 0.65
-SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION = 6
-SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP = 6
 COLLISION_ALARM_DISTANCE = _env_float("COS_SHELL_ALARM_DISTANCE", 0.02)
 COLLISION_CONTACT_DISTANCE = _env_float("COS_SHELL_CONTACT_DISTANCE", 0.003)
-COLLISION_FRICTION_COEFFICIENT = _env_float("COS_SHELL_COLLISION_MU", 0.)
+COLLISION_FRICTION_COEFFICIENT = _env_float("COS_SHELL_COLLISION_MU", 0.1)
 FLOOR_ENABLED = False
 FLOOR_COLLISION_ENABLED = True
 FLOOR_LINE_COLLISION = False
 FLOOR_POINT_COLLISION = False
-FLOOR_Z = -0.1 
+FLOOR_Z = -0.1
 FLOOR_SIZE = 0.8
 FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
-SPHERE_POSITION = [0.5, 0.0, -0.12]
+SPHERE_POSITION = [0.75, 0.0, -0.12]
 SPHERE_RADIUS = 0.1
 SPHERE_VISUAL_RINGS = 12
 SPHERE_VISUAL_SEGMENTS = 24
@@ -77,7 +78,7 @@ SPHERE_VISUAL_COLOR = [0.95, 0.38, 0.18, 1.0]
 SPHERE_FIXED = True
 SAMPLES_PER_STRIP = 2
 SAMPLES_PER_SECTION = 2
-CLAMP_BASE = _env_bool("COS_SHELL_CLAMP_BASE", False)
+CLAMP_BASE = _env_bool("COS_SHELL_CLAMP_BASE", True)
 CLAMP_TIP = _env_bool("COS_SHELL_CLAMP_TIP", False)
 # Default to the physical free-base topology: each rod gets a separate base_mo.
 # A common shell base is a rigid boundary and suppresses relative base motion.
@@ -119,8 +120,6 @@ MASS_THICKNESS = 0.01
 MASS_DRILLING_ALPHA = 1
 MASS_SCALE = 1.0
 PLATE_MASS_SCALE = 1.0
-FRAME_INTERACTION_MASS = False
-FRAME_INTERACTION_MASS_SCALE = 1.0
 FRAME_INTERACTION_RIGID_INERTIA = _env_bool("COS_FRAME_INTERACTION_RIGID_INERTIA", False)
 
 SHELL_YOUNG_MODULUS = 2.0e5
@@ -129,9 +128,7 @@ SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.01
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
 SHELL_DRILLING_CORRECTION = 1
-SHELL_ENERGY_GRADIENT_RESIDUAL = True
 
-SHELL_GEOMETRIC_STIFFNESS = True
 SHELL_DYNAMIC_BASE_STATES = _env_bool("COS_SHELL_DYNAMIC_BASE_STATES", True)
 SHELL_USE_BASE_STATES_IN_ASSEMBLY = _env_bool(
     "COS_SHELL_USE_BASE_STATES_IN_ASSEMBLY",
@@ -149,24 +146,7 @@ SHELL_ASSEMBLE_BASE_FRAME_MASS = _env_bool(
     "COS_SHELL_ASSEMBLE_BASE_MASS",
     False,
 )
-# Keep gravity on SOFA Rigid3d frame masses by default. The analytic Cosserat
-# base gravity path is still available for comparison with
-# COS_SHELL_ASSEMBLE_BASE_GRAVITY=1, but it is not the stable/default scene
-# path for the free-base shell topology.
-SHELL_ASSEMBLE_BASE_FRAME_GRAVITY = _env_bool(
-    "COS_SHELL_ASSEMBLE_BASE_GRAVITY",
-    False,
-)
-
-CONVECTIVE_INERTIA = True
-CONVECTIVE_ZDOT = True
-CONVECTIVE_AD = True
 LOAD_TANGENT = True
-CACHE_TANGENT_ON_FORCE = True
-PARALLEL_SHELL_ASSEMBLY = True
-PARALLEL_MASS_ASSEMBLY = True
-PARALLEL_ASSEMBLY_THREADS = 8
-PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64
 MODEL_DIAGNOSTICS_ENABLED = _env_bool("COS_SHELL_MODEL_DIAGNOSTICS", False)
 MODEL_DIAGNOSTICS_EVERY = int(os.environ.get("COS_SHELL_MODEL_DIAGNOSTICS_EVERY", "50"))
 MODEL_DIAGNOSTICS_GAUSS_SURFACE = _env_bool("COS_SHELL_MODEL_DIAGNOSTICS_GAUSS_SURFACE", True)
@@ -185,16 +165,6 @@ def _has_point_wrench():
 
 def _use_load_ramp():
     return _has_point_wrench() and LOAD_RAMP_STEPS > 1
-
-
-def _ramp_profile_alpha(raw_alpha):
-    alpha = max(0.0, min(1.0, raw_alpha))
-    mode = LOAD_RAMP_PROFILE.lower()
-    if mode in ("smooth", "smoothstep"):
-        return alpha * alpha * (3.0 - 2.0 * alpha)
-    if mode in ("sine", "sin"):
-        return 0.5 - 0.5 * math.cos(math.pi * alpha)
-    return alpha
 
 
 def _use_native_frame_load():
@@ -362,7 +332,7 @@ def _frame_interaction_vertex_mass():
 
 
 def _needs_frame_mass():
-    return FRAME_INTERACTION_MASS or (_use_sofa_frame_gravity() and not SHELL_ASSEMBLE_BASE_FRAME_GRAVITY)
+    return FRAME_INTERACTION_MASS_ENABLED
 
 
 def _vec_add(a, b):
@@ -449,343 +419,6 @@ def _frame_load_wrench(rod_index):
     residual_scale = 1.0 / n_rods if n_rods > 0 else 1.0
     residual = _vec_scale(residual_scale, residual_moment)
     return [force[0], force[1], force[2], residual[0], residual[1], residual[2]]
-
-
-class LoadRampController(Sofa.Core.Controller):
-    def __init__(self, *args, **kwargs):
-        Sofa.Core.Controller.__init__(self, *args, **kwargs)
-        self.frame_loads = kwargs.get("frameLoads", [])
-        self.shell_point_wrench = kwargs.get("shellPointWrench", None)
-        self.target_scale = float(kwargs["targetScale"])
-        self.steps = max(1, int(kwargs["steps"]))
-        self.step = 0
-
-    def onAnimateBeginEvent(self, event):
-        if self.step < self.steps:
-            self.step += 1
-        alpha = _ramp_profile_alpha(self.step / self.steps)
-        for force_field, target_force in self.frame_loads:
-            force_field.forces.value = [[alpha * v for v in target_force]]
-        if self.shell_point_wrench is not None:
-            self.shell_point_wrench.scale.value = alpha * self.target_scale
-
-
-def _point_distance(a, b):
-    return math.sqrt(sum((float(a[i]) - float(b[i])) ** 2 for i in range(3)))
-
-
-class ShellModelDiagnosticsController(Sofa.Core.Controller):
-    def __init__(self, *args, **kwargs):
-        Sofa.Core.Controller.__init__(self, *args, **kwargs)
-        self.base_frame_pairs = kwargs.get("baseFramePairs", [])
-        self.shell_mo = kwargs.get("shellMO", None)
-        self.shell_collision_mo = kwargs.get("shellCollisionMO", None)
-        self.shell_gauss_mo = kwargs.get("shellGaussMO", None)
-        self.frame_mos = kwargs.get("frameMOs", [])
-        self.sphere_mo = kwargs.get("sphereMO", None)
-        self.shell_force = kwargs.get("shellForce", None)
-        self.every = max(1, int(kwargs.get("every", MODEL_DIAGNOSTICS_EVERY)))
-        self.step = 0
-
-    def _base_frame_gap(self):
-        if not self.base_frame_pairs:
-            return None
-        gap = 0.0
-        expected = 0.0 if USE_EXPLICIT_BASE_FRAME else LENGTH / max(1, N_SECTIONS)
-        for pair in self.base_frame_pairs:
-            if len(pair) == 2:
-                base_mo, frames_mo = pair
-                base_index = 0
-            else:
-                base_mo, frames_mo, base_index = pair
-            if len(base_mo.position.value) <= base_index or not len(frames_mo.position.value):
-                continue
-            distance = _point_distance(base_mo.position.value[base_index], frames_mo.position.value[0])
-            gap = max(gap, abs(distance - expected))
-        return gap
-
-    def _base_rod_gap_metrics(self):
-        if len(self.base_frame_pairs) < 2:
-            return None
-        base_positions = []
-        for pair in self.base_frame_pairs:
-            if len(pair) == 2:
-                base_mo, _frames_mo = pair
-                base_index = 0
-            else:
-                base_mo, _frames_mo, base_index = pair
-            if len(base_mo.position.value) <= base_index:
-                continue
-            base_positions.append(base_mo.position.value[base_index])
-        if len(base_positions) < 2:
-            return None
-        rest = SHELL_WIDTH / max(1, _n_rods() - 1)
-        min_gap = None
-        max_gap = 0.0
-        max_ratio = 0.0
-        for i in range(len(base_positions) - 1):
-            gap = _point_distance(base_positions[i], base_positions[i + 1])
-            min_gap = gap if min_gap is None else min(min_gap, gap)
-            max_gap = max(max_gap, gap)
-            if rest > 1.0e-12:
-                max_ratio = max(max_ratio, gap / rest)
-        return min_gap if min_gap is not None else 0.0, max_gap, max_ratio
-
-    def _surface_gap(self, other_mo):
-        if self.shell_mo is None or other_mo is None:
-            return None
-        shell_pos = self.shell_mo.position.value
-        other_pos = other_mo.position.value
-        count = min(len(shell_pos), len(other_pos))
-        if count == 0:
-            return None
-        return max(_point_distance(shell_pos[i], other_pos[i]) for i in range(count))
-
-    def _collision_gap(self):
-        gap = self._surface_gap(self.shell_collision_mo)
-        return 0.0 if gap is None else gap
-
-    def _gauss_surface_gap(self):
-        return self._surface_gap(self.shell_gauss_mo)
-
-    def _sphere_gap(self):
-        if self.shell_mo is None or self.sphere_mo is None or not len(self.sphere_mo.position.value):
-            return 0.0
-        center = self.sphere_mo.position.value[0]
-        shell_pos = self.shell_mo.position.value
-        if not len(shell_pos):
-            return 0.0
-        return min(_point_distance(p, center) - SPHERE_RADIUS for p in shell_pos)
-
-    def _energy(self):
-        if self.shell_force is None:
-            return 0.0
-        try:
-            return float(self.shell_force.lastEnergy.value)
-        except Exception:
-            return 0.0
-
-    def _shell_shape_metrics(self):
-        if self.shell_mo is None:
-            return None
-        shell_pos = self.shell_mo.position.value
-        count = len(shell_pos)
-        if count == 0:
-            return None
-
-        mins = [min(float(p[i]) for p in shell_pos) for i in range(3)]
-        maxs = [max(float(p[i]) for p in shell_pos) for i in range(3)]
-        center = [sum(float(p[i]) for p in shell_pos) / count for i in range(3)]
-
-        base_edge = [0.0, 0.0, 0.0]
-        tip_edge = [0.0, 0.0, 0.0]
-        edge_count = 0
-        cross_count = SAMPLES_PER_STRIP + 1
-        axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
-        strip_block = axial_count * cross_count
-        for strip in range(_strip_count()):
-            strip_base = strip * strip_block
-            if strip_base + strip_block > count:
-                break
-            for j in range(cross_count):
-                base_p = shell_pos[strip_base + j]
-                tip_p = shell_pos[strip_base + (axial_count - 1) * cross_count + j]
-                for c in range(3):
-                    base_edge[c] += float(base_p[c])
-                    tip_edge[c] += float(tip_p[c])
-                edge_count += 1
-        if edge_count > 0:
-            base_edge = [v / edge_count for v in base_edge]
-            tip_edge = [v / edge_count for v in tip_edge]
-
-        max_speed = 0.0
-        try:
-            velocities = self.shell_mo.velocity.value
-            for vel in velocities:
-                max_speed = max(max_speed, math.sqrt(sum(float(vel[i]) ** 2 for i in range(3))))
-        except Exception:
-            max_speed = 0.0
-
-        return {
-            "center": center,
-            "mins": mins,
-            "maxs": maxs,
-            "base": base_edge,
-            "tip": tip_edge,
-            "max_speed": max_speed,
-        }
-
-    def _mid_cross_section_z(self):
-        if self.shell_mo is None:
-            return None
-        shell_pos = self.shell_mo.position.value
-        count = len(shell_pos)
-        if count == 0:
-            return None
-        cross_count = SAMPLES_PER_STRIP + 1
-        axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
-        strip_count = _strip_count()
-        if strip_count <= 0:
-            return None
-        strip_block = axial_count * cross_count
-        if count < strip_count * strip_block:
-            return None
-        mid_axial = axial_count // 2
-        z_by_transverse = [[] for _ in range(strip_count * SAMPLES_PER_STRIP + 1)]
-        for strip in range(strip_count):
-            strip_base = strip * strip_block
-            for j in range(cross_count):
-                global_j = strip * SAMPLES_PER_STRIP + j
-                p = shell_pos[strip_base + mid_axial * cross_count + j]
-                z_by_transverse[global_j].append(float(p[2]))
-        z_values = []
-        for values in z_by_transverse:
-            if values:
-                z_values.append(sum(values) / len(values))
-        if not z_values:
-            return None
-        left = z_values[0]
-        right = z_values[-1]
-        center = z_values[len(z_values) // 2]
-        min_index = min(range(len(z_values)), key=lambda i: z_values[i])
-        return left, center, right, z_values[min_index], min_index, len(z_values)
-
-    def _frame_segment_metrics(self):
-        if not self.frame_mos:
-            return None
-        rest = LENGTH / max(1, N_SECTIONS)
-        transverse_rest = SHELL_WIDTH / max(1, _n_rods() - 1)
-        min_len = None
-        max_len = 0.0
-        max_ratio = 0.0
-        min_gap = None
-        max_gap = 0.0
-        max_gap_ratio = 0.0
-        first_frame = 0 if (USE_FRAME0_AS_BASE or not USE_EXPLICIT_BASE_FRAME) else 1
-        for frames_mo in self.frame_mos:
-            positions = frames_mo.position.value
-            for i in range(first_frame, max(first_frame, len(positions) - 1)):
-                length = _point_distance(positions[i], positions[i + 1])
-                min_len = length if min_len is None else min(min_len, length)
-                max_len = max(max_len, length)
-                if rest > 1.0e-12:
-                    max_ratio = max(max_ratio, length / rest)
-        for rod in range(max(0, len(self.frame_mos) - 1)):
-            left = self.frame_mos[rod].position.value
-            right = self.frame_mos[rod + 1].position.value
-            count = min(len(left), len(right))
-            for i in range(first_frame, count):
-                gap = _point_distance(left[i], right[i])
-                min_gap = gap if min_gap is None else min(min_gap, gap)
-                max_gap = max(max_gap, gap)
-                if transverse_rest > 1.0e-12:
-                    max_gap_ratio = max(max_gap_ratio, gap / transverse_rest)
-        if min_len is None:
-            return None
-        if min_gap is None:
-            min_gap = 0.0
-        return min_len, max_len, max_ratio, min_gap, max_gap, max_gap_ratio
-
-    def _frame_shape_metrics(self):
-        if not self.frame_mos:
-            return None
-        first_frame = 0 if (USE_FRAME0_AS_BASE or not USE_EXPLICIT_BASE_FRAME) else 1
-        points = []
-        for frames_mo in self.frame_mos:
-            positions = frames_mo.position.value
-            for i in range(first_frame, len(positions)):
-                points.append(positions[i])
-        if not points:
-            return None
-        mins = [min(float(p[i]) for p in points) for i in range(3)]
-        maxs = [max(float(p[i]) for p in points) for i in range(3)]
-        center = [sum(float(p[i]) for p in points) / len(points) for i in range(3)]
-        return center, mins, maxs
-
-    def onAnimateEndEvent(self, event):
-        self.step += 1
-        base_gap = self._base_frame_gap()
-        collision_gap = self._collision_gap()
-        gauss_gap = self._gauss_surface_gap()
-        sphere_gap = self._sphere_gap()
-        energy = self._energy()
-        shape = self._shell_shape_metrics()
-        frame_segments = self._frame_segment_metrics()
-        frame_shape = self._frame_shape_metrics()
-        base_rod_gaps = self._base_rod_gap_metrics()
-
-        flags = []
-        if base_gap is not None and base_gap > MODEL_DIAGNOSTICS_MAX_BASE_FRAME_GAP:
-            flags.append("base-frame-mismatch")
-        if collision_gap > MODEL_DIAGNOSTICS_MAX_COLLISION_GAP:
-            flags.append("surface-collision-mismatch")
-        if SHELL_COLLISION_ENABLED and sphere_gap < -MODEL_DIAGNOSTICS_MAX_SPHERE_PENETRATION:
-            flags.append("large-sphere-penetration")
-
-        if self.step % self.every == 0:
-            shape_text = ""
-            if shape is not None:
-                c = shape["center"]
-                mn = shape["mins"]
-                mx = shape["maxs"]
-                b = shape["base"]
-                t = shape["tip"]
-                shape_text = (
-                    f"center=({c[0]:.4f},{c[1]:.4f},{c[2]:.4f}) "
-                    f"bboxX=({mn[0]:.4f},{mx[0]:.4f}) "
-                    f"bboxY=({mn[1]:.4f},{mx[1]:.4f}) "
-                    f"bboxZ=({mn[2]:.4f},{mx[2]:.4f}) "
-                    f"baseZ={b[2]:.4f} tipZ={t[2]:.4f} "
-                    f"maxSpeed={shape['max_speed']:.4e} "
-                )
-            frame_text = ""
-            if frame_segments is not None:
-                frame_text = (
-                    f"segLen=({frame_segments[0]:.4e},{frame_segments[1]:.4e}) "
-                    f"maxStretch={frame_segments[2]:.4e} "
-                    f"rodGap=({frame_segments[3]:.4e},{frame_segments[4]:.4e}) "
-                    f"maxGapRatio={frame_segments[5]:.4e} "
-                )
-            frame_shape_text = ""
-            if frame_shape is not None:
-                fc, fmn, fmx = frame_shape
-                frame_shape_text = (
-                    f"frameCenter=({fc[0]:.4f},{fc[1]:.4f},{fc[2]:.4f}) "
-                    f"frameBboxZ=({fmn[2]:.4f},{fmx[2]:.4f}) "
-                )
-            cross_section_text = ""
-            mid_cross = self._mid_cross_section_z()
-            if mid_cross is not None:
-                cross_section_text = (
-                    f"midCrossZ=({mid_cross[0]:.4f},{mid_cross[1]:.4f},{mid_cross[2]:.4f}) "
-                    f"midCrossMinZ={mid_cross[3]:.4f} "
-                    f"midCrossMinIndex={int(mid_cross[4])} "
-                    f"midCrossCount={int(mid_cross[5])} "
-                )
-            flag_text = " flags=" + ",".join(flags) if flags else ""
-            base_gap_text = "" if base_gap is None else f"baseFrameGap={base_gap:.3e} "
-            base_rod_gap_text = ""
-            if base_rod_gaps is not None:
-                base_rod_gap_text = (
-                    f"baseRodGap=({base_rod_gaps[0]:.4e},{base_rod_gaps[1]:.4e}) "
-                    f"baseRodGapRatio={base_rod_gaps[2]:.4e} "
-                )
-            gauss_gap_text = "" if gauss_gap is None else f"gaussGap={gauss_gap:.3e} "
-            print(
-                "[ShellDiagnostics] "
-                f"step={self.step} "
-                f"{base_gap_text}"
-                f"{base_rod_gap_text}"
-                f"collisionGap={collision_gap:.3e} "
-                f"{gauss_gap_text}"
-                f"sphereGap={sphere_gap:.3e} "
-                f"{shape_text}"
-                f"{frame_text}"
-                f"{frame_shape_text}"
-                f"{cross_section_text}"
-                f"energy={energy:.6e}"
-                f"{flag_text}"
-            )
 
 
 def _shell_q_rest_positions():
@@ -1076,7 +709,7 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
     return collision_node
 
 
-def _add_required_plugins(root):
+def add_required_plugins(root):
     for plugin in [
         "Sofa.Component.AnimationLoop",
         "Sofa.Component.Collision.Detection.Algorithm",
@@ -1109,9 +742,6 @@ def _add_required_plugins(root):
     ]:
         root.addObject("RequiredPlugin", name=f"plugin_{plugin.replace('.', '_')}", pluginName=plugin)
 
-
-def _add_linear_solver(parent):
-    parent.addObject("EigenSparseLU", name="linear_solver", template="CompressedRowSparseMatrixd")
 
 
 def _add_shell_base(solver_node, shared=False):
@@ -1236,7 +866,7 @@ def _add_floor(root):
 
 
 def createScene(root):
-    _add_required_plugins(root)
+    add_required_plugins(root)
     root.gravity = GRAVITY if _use_sofa_frame_gravity() else [0.0, 0.0, 0.0]
     root.dt = TIME_STEP
     # root.addObject("ViewerSetting", objectPickingMethod="Ray casting")
@@ -1278,7 +908,7 @@ def createScene(root):
         rayleighMass=RAYLEIGH_MASS,
         rayleighStiffness=RAYLEIGH_STIFFNESS,
     )
-    _add_linear_solver(solver)
+    add_shared_linear_solver(solver)
     solver.addObject("GenericConstraintCorrection")
 
     rod_state_paths = []
@@ -1353,6 +983,8 @@ def createScene(root):
             else:
                 mass_kwargs["totalMass"] = _frame_interaction_mass_per_rod()
             frame_node.addObject("UniformMass", **mass_kwargs)
+        if GRAVITY_ENABLED:
+            add_shell_frame_gravity(frame_node, _frame_interaction_mass_per_rod(), N_SECTIONS + 1)
         _add_rod_collision(frame_node, frames_mo, rod)
 
         strain_node = frame_node.addChild("strain")
@@ -1428,20 +1060,6 @@ def createScene(root):
         shellThickness=SHELL_THICKNESS,
         shearCorrection=SHELL_SHEAR_CORRECTION,
         drillingCorrection=SHELL_DRILLING_CORRECTION,
-        useEnergyGradientResidual=SHELL_ENERGY_GRADIENT_RESIDUAL,
-        useGeometricStiffness=SHELL_GEOMETRIC_STIFFNESS,
-        cacheTangentOnForce=CACHE_TANGENT_ON_FORCE,
-        parallelAssembly=PARALLEL_SHELL_ASSEMBLY,
-        parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
-        parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
-        drawStrainEnergy=SHELL_FORCEFIELD_COLOR_ENABLED,
-        drawColorQuantity=SHELL_FORCEFIELD_COLOR_QUANTITY,
-        drawAutoRange=SHELL_FORCEFIELD_COLOR_AUTO_RANGE,
-        drawEnergyMin=SHELL_FORCEFIELD_COLOR_RANGE[0],
-        drawEnergyMax=SHELL_FORCEFIELD_COLOR_RANGE[1],
-        drawOverlayAlpha=SHELL_FORCEFIELD_COLOR_ALPHA,
-        drawSamplesPerSection=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION,
-        drawSamplesPerStrip=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP,
         useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
         assembleBaseFrameForces=SHELL_ASSEMBLE_BASE_FRAME_FORCES,
@@ -1453,6 +1071,7 @@ def createScene(root):
             shell_force_kwargs["baseFrameStates"] = common_base_mo.getLinkPath()
         else:
             shell_force_kwargs["baseFrameStates"] = " ".join(dynamic_base_state_paths)
+
     shell_force = shell_q.addObject("ShellHookeLawForceField", **shell_force_kwargs)
 
     shell_mass_kwargs = dict(
@@ -1470,16 +1089,9 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
-        enableConvectiveInertia=CONVECTIVE_INERTIA,
-        includeZDot=CONVECTIVE_ZDOT,
-        includeAd=CONVECTIVE_AD,
-        parallelAssembly=PARALLEL_MASS_ASSEMBLY,
-        parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
-        parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
         useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
         assembleBaseFrameMass=SHELL_ASSEMBLE_BASE_FRAME_MASS,
-        assembleBaseFrameGravity=SHELL_ASSEMBLE_BASE_FRAME_GRAVITY,
     )
     if SHELL_DYNAMIC_BASE_STATES:
         if common_base_mo is not None and not USE_FRAME0_AS_BASE and not USE_MAPPED_COMMON_BASES:
@@ -1513,7 +1125,7 @@ def createScene(root):
             scale=0.0 if _use_load_ramp() else LOAD_SCALE,
             wrenchIsTotal=True,
             useFollowerTangent=LOAD_TANGENT,
-            cacheTangentOnForce=CACHE_TANGENT_ON_FORCE and LOAD_TANGENT,
+            cacheTangentOnForce=LOAD_TANGENT,
         )
 
     if _use_load_ramp():
@@ -1524,6 +1136,7 @@ def createScene(root):
                 shellPointWrench=shell_point_wrench,
                 targetScale=LOAD_SCALE,
                 steps=LOAD_RAMP_STEPS,
+                profile=LOAD_RAMP_PROFILE,
             )
         )
     shell_mo = None
@@ -1620,7 +1233,7 @@ def createScene(root):
 
     # _add_floor(root)
 
- 
+
     # sphere = root.addChild("SphereObject")
 
 

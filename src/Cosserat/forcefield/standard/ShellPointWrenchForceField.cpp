@@ -194,9 +194,10 @@ public:
 				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
 
 		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
+		const auto generatedRotations = Cosserat::shell::makeRodBaseRotations(generatedBases, geometryMode, closed);
 		rodBases.resize(nRods);
 		for (unsigned int a = 0; a < nRods; ++a) {
-			rodBases[a].R = Mat3d::Identity();
+			rodBases[a].R = generatedRotations[a];
 			rodBases[a].r = generatedBases[a];
 		}
 

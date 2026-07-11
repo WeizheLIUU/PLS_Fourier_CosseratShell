@@ -1,674 +1,69 @@
-"""Shared Route-C Cosserat shell scene using the 0-order PCS rod model."""
-
-import math
+from dataclasses import dataclass
 
 import Sofa
 
-
-N_RODS = 8
-N_SECTIONS = 10
-TRANSVERSE_REFINEMENT = 1
-
-RADIUS = 0.4
-RADIUS_rod=0.005
-SHELL_GEOMETRY = "plate"
-SHELL_CLOSED = False
-SHELL_WIDTH = 2.0 * RADIUS
-CUSTOM_BASE_POSITIONS = []
-LENGTH = 1
-
-TIME_STEP = 0.01
-FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
-RAYLEIGH_MASS = 0.05
-RAYLEIGH_STIFFNESS = 0.05
-SHOW_RIGID_FRAMES = True
-SHOW_ROD_CENTERLINES = True
-RIGID_FRAME_SCALE = 0.01
-ROD_VISUAL_LINE_WIDTH = 0.01
-ROD_COLLISION_ENABLED = False
-ROD_LINE_COLLISION = False
-ROD_SPHERE_COLLISION = False
-ROD_COLLISION_RADIUS = RADIUS_rod
-ROD_COLLISION_GROUP = 2
-SHELL_COLLISION_ENABLED = True
-SHELL_TRIANGLE_COLLISION = True
-SHELL_LINE_COLLISION = True
-SHELL_POINT_COLLISION = True
-SHELL_COLLISION_GROUP = ROD_COLLISION_GROUP
-SHELL_FORCEFIELD_COLOR_ENABLED = True
-SHELL_FORCEFIELD_COLOR_QUANTITY = "energyDensity"  # options: "strainNorm", "energyDensity"
-SHELL_FORCEFIELD_COLOR_AUTO_RANGE = True
-SHELL_FORCEFIELD_COLOR_RANGE = [0.0, 0.5]
-SHELL_FORCEFIELD_COLOR_ALPHA = 0.65
-SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION = 6
-SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP = 6
-COLLISION_ALARM_DISTANCE = 0.01
-COLLISION_CONTACT_DISTANCE = 0.0001
-FLOOR_ENABLED = True
-FLOOR_COLLISION_ENABLED = True
-FLOOR_LINE_COLLISION = False
-FLOOR_POINT_COLLISION = False
-FLOOR_Z = -0.1
-FLOOR_SIZE = 0.8
-FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
-SPHERE_POSITION = [0.4, 0.0, 0.5]
-SPHERE_RADIUS = 0.05
-SPHERE_VISUAL_RINGS = 12
-SPHERE_VISUAL_SEGMENTS = 24
-SPHERE_VISUAL_COLOR = [0.95, 0.38, 0.18, 1.0]
-SPHERE_FIXED = False
-SAMPLES_PER_STRIP = 1
-SAMPLES_PER_SECTION = 1
-CLAMP_BASE = True
-CLAMP_TIP = True
-CLAMP_STIFFNESS = 1.0e10
-MOUSE_ATTACH_ENABLED = True
-MOUSE_ATTACH_BUTTON = "Left"
-MOUSE_ATTACH_STIFFNESS = 300.0
-MOUSE_ATTACH_ARROW_SIZE = 0.01
-
-LOAD_FORCE = [-0, 0.0, -0.0]
-LOAD_MOMENT = [0, 0.0, 0.0]
-LOAD_TARGET = "shell"
-FRAME_LOAD_BACKEND = "mapping"
-LOAD_MOMENT_APPLICATION = "frame_moment"
-LOAD_FRAME = "base"
-LOAD_MODE = "constant"
-LOAD_SCALE = 1.0
-LOAD_WRENCH_IS_TOTAL = True
-LOAD_SHOW_ARROW_SIZE = 0.02
-LOAD_RAMP_STEPS = 200
-LOAD_RAMP_PROFILE = "linear"
-
-GRAVITY_ENABLED = True
-GRAVITY = [0.0, 0.0, -29.8]
-
-MASS_DENSITY = 1.0
-MASS_THICKNESS = 0.01
-MASS_DRILLING_ALPHA = 1
-MASS_SCALE = 80.0
-PLATE_MASS_SCALE = 1.0
-FRAME_INTERACTION_MASS = False
-FRAME_INTERACTION_MASS_SCALE = 1.0
-
-SHELL_YOUNG_MODULUS = 2.0e5
-PLATE_YOUNG_MODULUS = 2.0e3
-SHELL_POISSON_RATIO = 0.3
-SHELL_THICKNESS = 0.01
-SHELL_SHEAR_CORRECTION = 5.0 / 6.0
-SHELL_DRILLING_CORRECTION = 1
-SHELL_ENERGY_GRADIENT_RESIDUAL = True
-
-SHELL_GEOMETRIC_STIFFNESS = True
-
-CONVECTIVE_INERTIA = True
-CONVECTIVE_ZDOT = True
-CONVECTIVE_AD = True
-LOAD_TANGENT = True
-CACHE_TANGENT_ON_FORCE = True
-PARALLEL_SHELL_ASSEMBLY = True
-PARALLEL_MASS_ASSEMBLY = True
-PARALLEL_ASSEMBLY_THREADS = 8
-PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS = 64
-
-
-def _n_rods():
-    return max(1, int(N_RODS) * max(1, int(TRANSVERSE_REFINEMENT)))
-
-
-def _has_point_wrench():
-    return LOAD_SCALE != 0.0 and any(abs(v) > 0.0 for v in LOAD_FORCE + LOAD_MOMENT)
-
-
-def _use_load_ramp():
-    return _has_point_wrench() and LOAD_RAMP_STEPS > 1
-
-
-def _ramp_profile_alpha(raw_alpha):
-    alpha = max(0.0, min(1.0, raw_alpha))
-    mode = LOAD_RAMP_PROFILE.lower()
-    if mode in ("smooth", "smoothstep"):
-        return alpha * alpha * (3.0 - 2.0 * alpha)
-    if mode in ("sine", "sin"):
-        return 0.5 - 0.5 * math.cos(math.pi * alpha)
-    return alpha
-
-
-def _use_native_frame_load():
-    return (
-        _has_point_wrench()
-        and LOAD_TARGET.lower() in ("frame", "frames", "rigid", "sofa")
-        and FRAME_LOAD_BACKEND.lower() in ("mapping", "discrete", "discrete_mapping", "sofa_mapping")
-    )
-
-
-def _use_shell_point_wrench():
-    return _has_point_wrench() and not _use_native_frame_load()
-
-
-
-
-def _use_sofa_frame_gravity():
-    return GRAVITY_ENABLED
-
-
-def _geometry_mode():
-    mode = SHELL_GEOMETRY.lower()
-    return "plate" if mode in ("plate", "flat", "plane") else mode
-
-
-def _effective_shell_closed():
-    return SHELL_CLOSED and _geometry_mode() != "plate"
-
-
-def _shell_young_modulus():
-    return PLATE_YOUNG_MODULUS if _geometry_mode() == "plate" else SHELL_YOUNG_MODULUS
-
-
-def _mass_scale():
-    return PLATE_MASS_SCALE if _geometry_mode() == "plate" else MASS_SCALE
-
-
-def _curv_abs():
-    return [LENGTH * i / N_SECTIONS for i in range(N_SECTIONS + 1)]
-
-
-def _strip_count():
-    n_rods = _n_rods()
-    return n_rods if _effective_shell_closed() else max(0, n_rods - 1)
-
-
-def _rod_base_position(rod_index):
-    n_rods = _n_rods()
-    if len(CUSTOM_BASE_POSITIONS) >= 3 * n_rods:
-        i = 3 * rod_index
-        return [
-            CUSTOM_BASE_POSITIONS[i + 0],
-            CUSTOM_BASE_POSITIONS[i + 1],
-            CUSTOM_BASE_POSITIONS[i + 2],
-        ]
-    if _geometry_mode() == "plate":
-        t = 0.5 if n_rods <= 1 else rod_index / (n_rods - 1)
-        return [0.0, (t - 0.5) * SHELL_WIDTH, 0.0]
-    phi = 2.0 * math.pi * rod_index / n_rods
-    return [0.0, RADIUS * math.cos(phi), RADIUS * math.sin(phi)]
-
-
-def _rod_frame_positions(rod_index, n_sections=None):
-    if n_sections is None:
-        n_sections = N_SECTIONS
-    x0, y, z = _rod_base_position(rod_index)
-    return [[x0 + LENGTH * i / n_sections, y, z, 0.0, 0.0, 0.0, 1.0] for i in range(n_sections + 1)]
-
-
-def _all_rod_frame_positions():
-    frames = []
-    for rod in range(_n_rods()):
-        frames.extend(_rod_frame_positions(rod))
-    return frames
-
-
-def _cross_section_measure():
-    if _geometry_mode() == "cylinder":
-        return 2.0 * math.pi * RADIUS
-    if _geometry_mode() == "plate":
-        return SHELL_WIDTH
-
-    n_rods = _n_rods()
-    if n_rods < 2:
-        return 0.0
-    bases = [_rod_base_position(i) for i in range(n_rods)]
-    count = n_rods if _effective_shell_closed() else n_rods - 1
-    measure = 0.0
-    for i in range(count):
-        a = bases[i]
-        b = bases[(i + 1) % n_rods]
-        measure += math.sqrt(sum((a[j] - b[j]) ** 2 for j in range(3)))
-    return measure
-
-
-def _frame_interaction_mass_per_rod():
-    n_rods = _n_rods()
-    if n_rods <= 0:
-        return 0.0
-    shell_area = LENGTH * _cross_section_measure()
-    total_mass = MASS_DENSITY * MASS_THICKNESS * _mass_scale() * shell_area
-    return FRAME_INTERACTION_MASS_SCALE * total_mass / n_rods
-
-
-def _base_interaction_mass_per_rod():
-    return _frame_interaction_mass_per_rod() / max(1, N_SECTIONS + 1)
-
-
-def _needs_frame_mass():
-    return FRAME_INTERACTION_MASS or _use_sofa_frame_gravity()
-
-
-def _vec_add(a, b):
-    return [a[i] + b[i] for i in range(3)]
-
-
-def _vec_sub(a, b):
-    return [a[i] - b[i] for i in range(3)]
-
-
-def _vec_scale(s, a):
-    return [s * a[i] for i in range(3)]
-
-
-def _vec_cross(a, b):
-    return [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-
-
-def _mat3_vec_mul(A, x):
-    return [sum(A[i][j] * x[j] for j in range(3)) for i in range(3)]
-
-
-def _mat3_inverse(A):
-    a, b, c = A[0]
-    d, e, f = A[1]
-    g, h, i = A[2]
-    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
-    if abs(det) < 1.0e-14:
-        return None
-    inv_det = 1.0 / det
-    return [
-        [(e * i - f * h) * inv_det, (c * h - b * i) * inv_det, (b * f - c * e) * inv_det],
-        [(f * g - d * i) * inv_det, (a * i - c * g) * inv_det, (c * d - a * f) * inv_det],
-        [(d * h - e * g) * inv_det, (b * g - a * h) * inv_det, (a * e - b * d) * inv_det],
-    ]
-
-
-def _frame_load_wrench(rod_index):
-    scale = LOAD_SCALE
-    n_rods = _n_rods()
-    if LOAD_WRENCH_IS_TOTAL and n_rods > 0:
-        scale /= n_rods
-    if LOAD_MOMENT_APPLICATION.lower() in ("frame_moment", "direct", "torque"):
-        return [
-            scale * LOAD_FORCE[0],
-            scale * LOAD_FORCE[1],
-            scale * LOAD_FORCE[2],
-            scale * LOAD_MOMENT[0],
-            scale * LOAD_MOMENT[1],
-            scale * LOAD_MOMENT[2],
-        ]
-
-    bases = [_rod_base_position(i) for i in range(n_rods)]
-    center = [
-        sum(p[0] for p in bases) / max(1, n_rods),
-        sum(p[1] for p in bases) / max(1, n_rods),
-        sum(p[2] for p in bases) / max(1, n_rods),
-    ]
-    rel = [_vec_sub(p, center) for p in bases]
-    B = [[0.0 for _ in range(3)] for _ in range(3)]
-    for r in rel:
-        rr = sum(v * v for v in r)
-        for row in range(3):
-            B[row][row] += rr
-            for col in range(3):
-                B[row][col] -= r[row] * r[col]
-
-    moment_total = _vec_scale(LOAD_SCALE, LOAD_MOMENT)
-    force = _vec_scale(scale, LOAD_FORCE)
-    residual_moment = moment_total
-    Binv = _mat3_inverse(B)
-    if Binv is not None:
-        lambda_m = _mat3_vec_mul(Binv, moment_total)
-        force = _vec_add(force, _vec_cross(lambda_m, rel[rod_index]))
-        applied_moment = [0.0, 0.0, 0.0]
-        for r in rel:
-            applied_moment = _vec_add(applied_moment, _vec_cross(r, _vec_cross(lambda_m, r)))
-        residual_moment = _vec_sub(moment_total, applied_moment)
-
-    residual_scale = 1.0 / n_rods if n_rods > 0 else 1.0
-    residual = _vec_scale(residual_scale, residual_moment)
-    return [force[0], force[1], force[2], residual[0], residual[1], residual[2]]
-
-
-class LoadRampController(Sofa.Core.Controller):
-    def __init__(self, *args, **kwargs):
-        Sofa.Core.Controller.__init__(self, *args, **kwargs)
-        self.frame_loads = kwargs.get("frameLoads", [])
-        self.shell_point_wrench = kwargs.get("shellPointWrench", None)
-        self.target_scale = float(kwargs["targetScale"])
-        self.steps = max(1, int(kwargs["steps"]))
-        self.step = 0
-
-    def onAnimateBeginEvent(self, event):
-        if self.step < self.steps:
-            self.step += 1
-        alpha = _ramp_profile_alpha(self.step / self.steps)
-        for force_field, target_force in self.frame_loads:
-            force_field.forces.value = [[alpha * v for v in target_force]]
-        if self.shell_point_wrench is not None:
-            self.shell_point_wrench.scale.value = alpha * self.target_scale
-
-
-def _shell_q_rest_positions():
-    return [[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(_n_rods() * N_SECTIONS)]
-
-
-def _rod_visual_positions(rod_index):
-    frames = _rod_frame_positions(rod_index)
-    points = []
-    axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
-    for axial_sample in range(axial_count):
-        section = min(axial_sample // SAMPLES_PER_SECTION, N_SECTIONS - 1)
-        alpha = 1.0 if axial_sample == axial_count - 1 else (axial_sample % SAMPLES_PER_SECTION) / SAMPLES_PER_SECTION
-        p0 = frames[section]
-        p1 = frames[section + 1]
-        points.append([(1.0 - alpha) * p0[c] + alpha * p1[c] for c in range(3)])
-    return points
-
-
-def _rod_visual_edges():
-    axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
-    return [[i, i + 1] for i in range(axial_count - 1)]
-
-
-def _rod_collision_positions(rod_index):
-    return [frame[:3] for frame in _rod_frame_positions(rod_index)]
-
-
-def _rod_collision_edges():
-    return [[i, i + 1] for i in range(N_SECTIONS)]
-
-
-def _floor_positions():
-    half = 0.5 * FLOOR_SIZE
-    return [
-        [-0.10, -half, FLOOR_Z],
-        [LENGTH + 0.10, -half, FLOOR_Z],
-        [LENGTH + 0.10, half, FLOOR_Z],
-        [-0.10, half, FLOOR_Z],
-    ]
-
-
-def _floor_triangles():
-    return [[0, 1, 2], [0, 2, 3]]
-
-
-def _sphere_visual_offsets(radius=SPHERE_RADIUS, rings=SPHERE_VISUAL_RINGS, segments=SPHERE_VISUAL_SEGMENTS):
-    offsets = []
-    rings = max(3, int(rings))
-    segments = max(6, int(segments))
-    for ring in range(rings + 1):
-        theta = math.pi * ring / rings
-        z = radius * math.cos(theta)
-        r = radius * math.sin(theta)
-        for segment in range(segments):
-            phi = 2.0 * math.pi * segment / segments
-            offsets.append([r * math.cos(phi), r * math.sin(phi), z])
-    return offsets
-
-
-def _sphere_rigid_position():
-    return [[SPHERE_POSITION[0], SPHERE_POSITION[1], SPHERE_POSITION[2], 0.0, 0.0, 0.0, 1.0]]
-
-
-def _sphere_visual_triangles(rings=SPHERE_VISUAL_RINGS, segments=SPHERE_VISUAL_SEGMENTS):
-    triangles = []
-    rings = max(3, int(rings))
-    segments = max(6, int(segments))
-    for ring in range(rings):
-        row = ring * segments
-        next_row = (ring + 1) * segments
-        for segment in range(segments):
-            a = row + segment
-            b = row + (segment + 1) % segments
-            c = next_row + (segment + 1) % segments
-            d = next_row + segment
-            triangles.append([a, b, c])
-            triangles.append([a, c, d])
-    return triangles
-
-
-def _add_rod_collision(frame_node, frames_mo, rod_index):
-    if not ROD_COLLISION_ENABLED:
-        return None
-    if not ROD_LINE_COLLISION and not ROD_SPHERE_COLLISION:
-        return None
-
-    collision_node = frame_node.addChild("rod_collision")
-    collision_node.addObject(
-        "EdgeSetTopologyContainer",
-        name="rod_collision_topology",
-        position=_rod_collision_positions(rod_index),
-        edges=_rod_collision_edges(),
-    )
-    collision_mo = collision_node.addObject(
-        "MechanicalObject",
-        template="Vec3d",
-        name="rod_collision_mo",
-        position=_rod_collision_positions(rod_index),
-        showObject=False,
-        showIndices=False,
-    )
-    if ROD_LINE_COLLISION:
-        collision_node.addObject(
-            "LineCollisionModel",
-            name="rod_line_collision",
-            group=ROD_COLLISION_GROUP,
-        )
-    if ROD_SPHERE_COLLISION:
-        collision_node.addObject(
-            "SphereCollisionModel",
-            name="rod_sphere_collision",
-            group=ROD_COLLISION_GROUP,
-            radius=ROD_COLLISION_RADIUS,
-        )
-    collision_node.addObject(
-        "RigidMapping",
-        name="rod_collision_mapping",
-        input=frames_mo.getLinkPath(),
-        output=collision_mo.getLinkPath(),
-        rigidIndexPerPoint=list(range(N_SECTIONS + 1)),
-        globalToLocalCoords=True,
-    )
-    return collision_node
-
-
-def _shell_positions():
-    points = []
-    axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
-    for strip in range(_strip_count()):
-        left = _rod_frame_positions(strip)
-        right = _rod_frame_positions((strip + 1) % _n_rods() if _effective_shell_closed() else strip + 1)
-        for axial_sample in range(axial_count):
-            section = min(axial_sample // SAMPLES_PER_SECTION, N_SECTIONS - 1)
-            alpha = 1.0 if axial_sample == axial_count - 1 else (axial_sample % SAMPLES_PER_SECTION) / SAMPLES_PER_SECTION
-            for j in range(SAMPLES_PER_STRIP + 1):
-                lam = j / SAMPLES_PER_STRIP
-                p0a = left[section]
-                p0b = left[section + 1]
-                p1a = right[section]
-                p1b = right[section + 1]
-                p0 = [(1.0 - alpha) * p0a[c] + alpha * p0b[c] for c in range(3)]
-                p1 = [(1.0 - alpha) * p1a[c] + alpha * p1b[c] for c in range(3)]
-                points.append([
-                    (1.0 - lam) * p0[0] + lam * p1[0],
-                    (1.0 - lam) * p0[1] + lam * p1[1],
-                    (1.0 - lam) * p0[2] + lam * p1[2],
-                ])
-    return points
-
-
-def _shell_quads():
-    quads = []
-    cross_count = SAMPLES_PER_STRIP + 1
-    axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
-    strip_block = axial_count * cross_count
-    for strip in range(_strip_count()):
-        base = strip * strip_block
-        for axial in range(axial_count - 1):
-            for j in range(SAMPLES_PER_STRIP):
-                a = base + axial * cross_count + j
-                quads.append([a, a + 1, base + (axial + 1) * cross_count + j + 1, base + (axial + 1) * cross_count + j])
-    return quads
-
-
-def _shell_triangles():
-    triangles = []
-    for a, b, c, d in _shell_quads():
-        # 正面
-        triangles.append([a, b, c])
-        triangles.append([a, c, d])
-
-        # 反面：反转 winding
-        triangles.append([c, b, a])
-        triangles.append([d, c, a])
-
-    return triangles
-
-
-def _add_shell_collision(shell_node, shell_mo):
-    if not SHELL_COLLISION_ENABLED:
-        return None
-    if not SHELL_TRIANGLE_COLLISION and not SHELL_LINE_COLLISION and not SHELL_POINT_COLLISION:
-        return None
-
-    collision_node = shell_node.addChild("collision")
-    collision_node.addObject("MeshTopology", name="shell_collision_topology", src="@../shell_topology")
-    collision_mo = collision_node.addObject(
-        "MechanicalObject",
-        template="Vec3d",
-        name="shell_collision_points",
-        position=_shell_positions(),
-        showObject=False,
-        showIndices=False,
-    )
-    if SHELL_TRIANGLE_COLLISION:
-        collision_node.addObject(
-            "TriangleCollisionModel",
-            name="shell_triangle_collision",
-            group=SHELL_COLLISION_GROUP,
-            selfCollision=False,
-        )
-    if SHELL_LINE_COLLISION:
-        collision_node.addObject(
-            "LineCollisionModel",
-            name="shell_line_collision",
-            group=SHELL_COLLISION_GROUP,
-            selfCollision=False,
-        )
-    if SHELL_POINT_COLLISION:
-        collision_node.addObject(
-            "PointCollisionModel",
-            name="shell_point_collision",
-            group=SHELL_COLLISION_GROUP,
-            selfCollision=False,
-        )
-    collision_node.addObject(
-        "IdentityMapping",
-        name="shell_collision_mapping",
-        input=shell_mo.getLinkPath(),
-        output=collision_mo.getLinkPath(),
-    )
-    return collision_node
-
-
-def _add_shell_frame_collision(parent_node, frame_state_paths):
-    if not SHELL_COLLISION_ENABLED:
-        return None
-    if not frame_state_paths:
-        return None
-    if not SHELL_TRIANGLE_COLLISION and not SHELL_LINE_COLLISION and not SHELL_POINT_COLLISION:
-        return None
-
-    collision_node = parent_node.addChild("shell_frame_collision")
-    collision_node.addObject(
-        "MeshTopology",
-        name="shell_frame_collision_topology",
-        position=_shell_positions(),
-        quads=_shell_quads(),
-        triangles=_shell_triangles(),
-    )
-    collision_mo = collision_node.addObject(
-        "MechanicalObject",
-        template="Vec3d",
-        name="shell_frame_collision_points",
-        position=_shell_positions(),
-        showObject=False,
-        showIndices=False,
-    )
-    if SHELL_TRIANGLE_COLLISION:
-        collision_node.addObject(
-            "TriangleCollisionModel",
-            name="shell_frame_triangle_collision",
-            group=SHELL_COLLISION_GROUP,
-            selfCollision=False,
-        )
-    if SHELL_LINE_COLLISION:
-        collision_node.addObject(
-            "LineCollisionModel",
-            name="shell_frame_line_collision",
-            group=SHELL_COLLISION_GROUP,
-            selfCollision=False,
-        )
-    if SHELL_POINT_COLLISION:
-        collision_node.addObject(
-            "PointCollisionModel",
-            name="shell_frame_point_collision",
-            group=SHELL_COLLISION_GROUP,
-            selfCollision=False,
-        )
-    collision_node.addObject(
-        "CylinderShellFrameMapping",
-        template="Rigid3d,Vec3d",
-        name="shell_frame_collision_mapping",
-        input=" ".join(frame_state_paths),
-        output=collision_mo.getLinkPath(),
-        samplesPerStrip=SAMPLES_PER_STRIP,
-        samplesPerSection=SAMPLES_PER_SECTION,
-        closed=_effective_shell_closed(),
-        drawShell=False,
-        drawPointSize=0.1,
-        color=[0.0, 0.9, 0.2, 0.8],
-    )
-    return collision_node
-
-
-def _add_required_plugins(root):
-    for plugin in [
-        "Sofa.Component.AnimationLoop",
-        "Sofa.Component.Collision.Detection.Algorithm",
-        "Sofa.Component.Collision.Detection.Intersection",
-        "Sofa.Component.Collision.Geometry",
-        "Sofa.Component.Collision.Response.Contact",
-        "Sofa.Component.Constraint.Lagrangian.Correction",
-        "Sofa.Component.Constraint.Lagrangian.Model",
-        "Sofa.Component.Constraint.Lagrangian.Solver",
-        "Sofa.Component.Constraint.Projective",
-        "Sofa.Component.IO.Mesh",
-        "Sofa.Component.Mapping.Linear",
-        "Sofa.Component.Mapping.NonLinear",
-        "Sofa.Component.LinearSolver.Direct",
-        "Sofa.Component.Mass",
-        "Sofa.Component.MechanicalLoad",
-        "Sofa.Component.ODESolver.Backward",
-        "Sofa.Component.SolidMechanics.Spring",
-        "Sofa.Component.StateContainer",
-        "Sofa.Component.Setting",
-        "Sofa.Component.Topology.Container.Constant",
-        "Sofa.Component.Topology.Container.Dynamic",
-        "Sofa.Component.Visual",
-        "Sofa.GL.Component.Rendering2D",
-        "Sofa.GL.Component.Rendering3D",
-        "Sofa.GUI.Component",
-        "Cosserat",
-        "MultiThreading",
-    ]:
-        root.addObject("RequiredPlugin", name=f"plugin_{plugin.replace('.', '_')}", pluginName=plugin)
-
-
-def _add_linear_solver(parent):
-    parent.addObject("EigenSparseLU", name="linear_solver", template="CompressedRowSparseMatrixd")
-
+from shell_scene.builders import add_linear_solver, add_required_plugins
+from shell_scene.collision import add_shell_collision
+from shell_scene.geometry import ShellGeometry
+from shell_scene.loads import add_shell_frame_gravity
+from shell_scene.mechanics import material_value, shell_frame_mass_per_rod
+from shell_scene.parameters import (
+    AssemblyParameters,
+    BoundaryParameters,
+    DynamicsParameters,
+    GeometryParameters,
+    MassParameters,
+    MaterialParameters,
+    VisualParameters,
+)
+from shell_scene.sphere import rigid_position, sphere_offsets, sphere_triangles
+
+
+@dataclass(frozen=True)
+class CollisionParameters:
+    group: int = 2
+    triangle: bool = True
+    line: bool = True
+    point: bool = True
+    alarm_distance: float = 0.01
+    contact_distance: float = 0.001
+
+
+@dataclass(frozen=True)
+class SphereParameters:
+    position: tuple[float, float, float] = (0.5, 0.0, 0.5)
+    radius: float = 0.05
+    mass: float = 0.05
+    fixed: bool = False
+    visual_rings: int = 12
+    visual_segments: int = 24
+    visual_color: tuple[float, float, float, float] = (0.95, 0.38, 0.18, 1.0)
+
+
+GEOMETRY = ShellGeometry(GeometryParameters(
+    rods=9, sections=10, transverse_refinement=1, radius=0.4, rod_radius=0.005,
+    mode="plate", closed=False, width=0.8, length=1.0,
+    samples_per_strip=1, samples_per_section=1,
+))
+DYNAMICS = DynamicsParameters(
+    time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.5,
+    rayleigh_stiffness=0.2, gravity=(0.0, 0.0, -29.8),
+)
+MASS = MassParameters(density=4, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=1.0)
+MATERIAL = MaterialParameters(
+    cylinder_young_modulus=2.0e5, plate_young_modulus=2.0e3, poisson_ratio=0.3,
+    thickness=0.01, shear_correction=5.0 / 6.0, drilling_correction=1.0,
+)
+BOUNDARY = BoundaryParameters(
+    clamp_base=True, clamp_stiffness=1.0e10, clamp_tip=True,
+    mouse_button="Left", mouse_stiffness=300.0, mouse_arrow_size=0.01,
+)
+COLLISION = CollisionParameters()
+SPHERE = SphereParameters()
+VISUAL = VisualParameters(
+    show_rigid_frames=True, show_rod_centerlines=True, rigid_frame_scale=0.01, rod_line_width=0.01,
+)
+ASSEMBLY = AssemblyParameters(parallel_threads=8)
 
 def _add_rod_base(rod_node, rod_index):
     base_node = rod_node.addChild("base")
@@ -676,90 +71,93 @@ def _add_rod_base(rod_node, rod_index):
         "MechanicalObject",
         template="Rigid3d",
         name="base_mo",
-        position=[_rod_frame_positions(rod_index)[0]],
+        position=[GEOMETRY.rod_frame_positions(rod_index)[0]],
         showObject=False,
         showIndices=False,
-        showObjectScale=RIGID_FRAME_SCALE,
+        showObjectScale=VISUAL.rigid_frame_scale,
         tags="NoPicking",
     )
-    if CLAMP_BASE:
+    if BOUNDARY.clamp_base:
         base_node.addObject(
             "RestShapeSpringsForceField",
             name="base_spring",
-            stiffness=CLAMP_STIFFNESS,
-            angularStiffness=CLAMP_STIFFNESS,
+            stiffness=BOUNDARY.clamp_stiffness,
+            angularStiffness=BOUNDARY.clamp_stiffness,
             external_points=[0],
             mstate="@base_mo",
             points=[0],
             template="Rigid3d",
         )
-    elif _needs_frame_mass():
-        base_node.addObject(
-            "UniformMass",
-            template="Rigid3d",
-            name="base_interaction_mass",
-            totalMass=_base_interaction_mass_per_rod(),
-            showAxisSizeFactor=0.0,
-        )
     return base_mo
 
 
-def _add_floor(root):
-    if not FLOOR_ENABLED:
-        return None
+def _add_sphere(root):
+    sphere = root.addChild("sphere")
+    sphere.addObject("VisualStyle", displayFlags="showVisualModels hideBehaviorModels showCollisionModels hideMechanicalMappings")
+    sphere.addObject("EulerImplicitSolver", firstOrder=False)
+    sphere.addObject("CGLinearSolver", template="CompressedRowSparseMatrixd", iterations=100, tolerance=1e-5, threshold=1e-5)
 
-    floor_node = root.addChild("floor")
-    floor_node.addObject(
-        "MeshTopology",
-        name="floor_topology",
-        position=_floor_positions(),
-        triangles=_floor_triangles(),
+    sphere_mo = sphere.addObject(
+        "MechanicalObject",
+        name="sphereMO",
+        template="Rigid3d",
+        position=rigid_position(SPHERE.position),
+        showObject=False,
+        showObjectScale=0.05,
+        showColor="50 1 255 255",
     )
-    floor_mo = floor_node.addObject(
+    sphere.addObject("UniformMass", template="Rigid3d", totalMass=SPHERE.mass)
+    if SPHERE.fixed:
+        sphere.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
+
+    collision = sphere.addChild("collision")
+    collision_mo = collision.addObject(
         "MechanicalObject",
         template="Vec3d",
-        name="floor_mo",
-        position=_floor_positions(),
+        name="sphere_collision_points",
+        position=[[0.0, 0.0, 0.0]],
         showObject=False,
-        tags="NoPicking",
     )
+    collision.addObject("SphereCollisionModel", radius=SPHERE.radius, group=1, contactStiffness=10)
+    collision.addObject("RigidMapping", name="sphere_collision_mapping", input=sphere_mo.getLinkPath(), output=collision_mo.getLinkPath())
 
-    if FLOOR_COLLISION_ENABLED:
-        floor_collision_node = floor_node.addChild("collision")
-        floor_collision_node.addObject("MeshTopology", src="@../floor_topology")
-        floor_collision_node.addObject("MechanicalObject", template="Vec3d", name="floor_collision_mo", src="@../floor_mo")
-        floor_collision_node.addObject("TriangleCollisionModel", name="floor_triangle_collision", moving=False, simulated=False)
-        if FLOOR_LINE_COLLISION:
-            floor_collision_node.addObject("LineCollisionModel", name="floor_line_collision", moving=False, simulated=False)
-        if FLOOR_POINT_COLLISION:
-            floor_collision_node.addObject("PointCollisionModel", name="floor_point_collision", moving=False, simulated=False)
-        floor_collision_node.addObject("IdentityMapping", input="@../floor_mo", output="@floor_collision_mo")
-
-    floor_visual_node = floor_node.addChild("visual")
-    floor_visual_node.addObject(
+    visual = sphere.addChild("visual")
+    visual.addObject(
+        "MeshTopology",
+        name="sphere_visual_topology",
+        position=sphere_offsets(SPHERE.radius, SPHERE.visual_rings, SPHERE.visual_segments),
+        triangles=sphere_triangles(SPHERE.visual_rings, SPHERE.visual_segments),
+    )
+    visual_model = visual.addObject(
         "OglModel",
         template="Vec3d",
         name="Visual",
-        triangles="@../floor_topology.triangles",
-        color=FLOOR_COLOR,
+        position=sphere_offsets(SPHERE.radius, SPHERE.visual_rings, SPHERE.visual_segments),
+        triangles="@sphere_visual_topology.triangles",
+        color=SPHERE.visual_color,
+        material=(
+            "Default Diffuse 1 0.95 0.38 0.18 1 "
+            "Ambient 1 0.18 0.06 0.03 1 "
+            "Specular 1 0.9 0.55 0.35 1 "
+            "Emissive 0 0 0 0 1 Shininess 0 45"
+        ),
     )
-    floor_visual_node.addObject("IdentityMapping", input="@../floor_mo", output="@Visual")
-    return floor_node
+    visual.addObject("RigidMapping", name="sphere_visual_mapping", input=sphere_mo.getLinkPath(), output=visual_model.getLinkPath())
+    sphere.addObject("GenericConstraintCorrection")
+    return sphere
 
 
 def createScene(root):
-    _add_required_plugins(root)
-    root.gravity = GRAVITY if _use_sofa_frame_gravity() else [0.0, 0.0, 0.0]
-    root.dt = TIME_STEP
-    # root.addObject("ViewerSetting", objectPickingMethod="Ray casting")
+    add_required_plugins(root)
+    root.gravity = DYNAMICS.gravity
+    root.dt = DYNAMICS.time_step
     root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
-    if MOUSE_ATTACH_ENABLED:
-        root.addObject(
-            "AttachBodyButtonSetting",
-            button=MOUSE_ATTACH_BUTTON,
-            stiffness=MOUSE_ATTACH_STIFFNESS,
-            arrowSize=MOUSE_ATTACH_ARROW_SIZE,
-        )
+    root.addObject(
+        "AttachBodyButtonSetting",
+        button=BOUNDARY.mouse_button,
+        stiffness=BOUNDARY.mouse_stiffness,
+        arrowSize=BOUNDARY.mouse_arrow_size,
+    )
     root.addObject("FreeMotionAnimationLoop")
     root.addObject("NNCGConstraintSolver", tolerance=1e-9, maxIterations=500)
 
@@ -768,8 +166,8 @@ def createScene(root):
     root.addObject("ParallelBVHNarrowPhase")
     root.addObject(
         "NewProximityIntersection",
-        alarmDistance=COLLISION_ALARM_DISTANCE,
-        contactDistance=COLLISION_CONTACT_DISTANCE,
+        alarmDistance=COLLISION.alarm_distance,
+        contactDistance=COLLISION.contact_distance,
     )
     root.addObject(
         "RuleBasedContactManager",
@@ -777,26 +175,22 @@ def createScene(root):
         response="FrictionContactConstraint",
         rules="default",
     )
-    root.addObject(
-        "VisualStyle",
-        displayFlags="showVisualModels hideMechanicalMappings",
-    )
+    root.addObject("VisualStyle", displayFlags="showVisualModels hideMechanicalMappings")
 
     solver = root.addChild("solver")
     solver.addObject(
         "EulerImplicitSolver",
         name="time_integrator",
-        firstOrder=FIRST_ORDER_RELAXATION,
-        rayleighMass=RAYLEIGH_MASS,
-        rayleighStiffness=RAYLEIGH_STIFFNESS,
+        firstOrder=DYNAMICS.first_order_relaxation,
+        rayleighMass=DYNAMICS.rayleigh_mass,
+        rayleighStiffness=DYNAMICS.rayleigh_stiffness,
     )
-    _add_linear_solver(solver)
+    add_linear_solver(solver)
     solver.addObject("GenericConstraintCorrection")
 
     rod_state_paths = []
     frame_state_paths = []
-    frame_loads = []
-    for rod in range(_n_rods()):
+    for rod in range(GEOMETRY.n_rods):
         rod_node = solver.addChild(f"rod_{rod}_strain")
         base_mo = _add_rod_base(rod_node, rod)
 
@@ -805,193 +199,141 @@ def createScene(root):
             "MechanicalObject",
             template="Rigid3d",
             name="FramesMO",
-            position=_rod_frame_positions(rod),
-            showObject="1" if SHOW_RIGID_FRAMES else "0",
+            position=GEOMETRY.rod_frame_positions(rod),
+            showObject="1" if VISUAL.show_rigid_frames else "0",
             showIndices=False,
-            showObjectScale=RIGID_FRAME_SCALE,
+            showObjectScale=VISUAL.rigid_frame_scale,
         )
         frame_state_paths.append(frames_mo.getLinkPath())
-        if CLAMP_BASE:
+        if BOUNDARY.clamp_base:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_base_spring",
-                stiffness=CLAMP_STIFFNESS,
-                angularStiffness=CLAMP_STIFFNESS,
+                stiffness=BOUNDARY.clamp_stiffness,
+                angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
                 mstate="@FramesMO",
                 points=[0],
                 template="Rigid3d",
             )
-        if CLAMP_TIP:
+
+        # Compliant numerical clamp of the distal frame.
+        # This adds translational and rotational tangent stiffness to the
+        # implicit Euler matrix while allowing only a negligible displacement.
+        if BOUNDARY.clamp_tip:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_tip_spring",
-                stiffness=CLAMP_STIFFNESS,
-                angularStiffness=CLAMP_STIFFNESS,
-                external_points=[N_SECTIONS],
+                stiffness=BOUNDARY.clamp_stiffness,
+                angularStiffness=BOUNDARY.clamp_stiffness,
+                external_points=[GEOMETRY.sections],
                 mstate="@FramesMO",
-                points=[N_SECTIONS],
+                points=[GEOMETRY.sections],
                 template="Rigid3d",
             )
-        if _needs_frame_mass():
-            frame_node.addObject(
-                "UniformMass",
-                template="Rigid3d",
-                name="frame_interaction_mass",
-                totalMass=_frame_interaction_mass_per_rod(),
-                showAxisSizeFactor=0.0,
-            )
-        _add_rod_collision(frame_node, frames_mo, rod)
+
+        add_shell_frame_gravity(
+            frame_node,
+            shell_frame_mass_per_rod(GEOMETRY, MASS),
+            GEOMETRY.sections + 1,
+        )
 
         strain_node = frame_node.addChild("strain")
         rod_mo = strain_node.addObject(
             "MechanicalObject",
             template="Vec6d",
             name="cosserat_state",
-            position=[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(N_SECTIONS)],
+            position=[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(GEOMETRY.sections)],
             tags="NoPicking",
         )
         rod_state_paths.append(rod_mo.getLinkPath())
         strain_node.addObject(
             "Frames2StrainCosseratMapping",
-            curv_abs_input=_curv_abs(),
-            curv_abs_output=_curv_abs(),
+            curv_abs_input=GEOMETRY.curv_abs(),
+            curv_abs_output=GEOMETRY.curv_abs(),
             name="frames_to_strain_mapping",
             input1=frames_mo.getLinkPath(),
             input2=base_mo.getLinkPath(),
             output=rod_mo.getLinkPath(),
             debug=0,
-            radius=RADIUS_rod,
+            radius=GEOMETRY.rod_radius,
             color=[0.0, 0.8, 0.25, 0.8],
         )
-        if _use_native_frame_load():
-            target = _frame_load_wrench(rod)
-            tip_frame_load = frame_node.addObject(
-                "ConstantForceField",
-                template="Rigid3d",
-                name="tip_frame_load",
-                indices=[N_SECTIONS],
-                forces=[[0.0] * 6] if _use_load_ramp() else [target],
-                showArrowSize=LOAD_SHOW_ARROW_SIZE,
-            )
-            frame_loads.append((tip_frame_load, target))
 
     shell_q = solver.addChild("shell_q")
     shell_q_mo = shell_q.addObject(
         "MechanicalObject",
         template="Vec6d",
         name="q",
-        position=_shell_q_rest_positions(),
+        position=GEOMETRY.shell_q_rest_positions(),
         tags="NoPicking",
     )
-    shell_q.addObject(
-        "StrainAssemblyMapping",
-        input=" ".join(rod_state_paths),
-        output=shell_q_mo.getLinkPath(),
-    )
+    shell_q.addObject("StrainAssemblyMapping", input=" ".join(rod_state_paths), output=shell_q_mo.getLinkPath())
 
-    shell_force = shell_q.addObject(
+    shell_q.addObject(
         "ShellHookeLawForceField",
         template="Vec6d",
         name="shell_force",
-        nRods=_n_rods(),
-        nSections=N_SECTIONS,
-        length=LENGTH,
-        radius=RADIUS,
-        geometryMode=SHELL_GEOMETRY,
-        width=SHELL_WIDTH,
-        basePositions=CUSTOM_BASE_POSITIONS,
-        closed=_effective_shell_closed(),
-        youngModulus=_shell_young_modulus(),
-        poissonRatio=SHELL_POISSON_RATIO,
-        shellThickness=SHELL_THICKNESS,
-        shearCorrection=SHELL_SHEAR_CORRECTION,
-        drillingCorrection=SHELL_DRILLING_CORRECTION,
-        useEnergyGradientResidual=SHELL_ENERGY_GRADIENT_RESIDUAL,
-        useGeometricStiffness=SHELL_GEOMETRIC_STIFFNESS,
-        cacheTangentOnForce=CACHE_TANGENT_ON_FORCE,
-        parallelAssembly=PARALLEL_SHELL_ASSEMBLY,
-        parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
-        parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
-        drawStrainEnergy=SHELL_FORCEFIELD_COLOR_ENABLED,
-        drawColorQuantity=SHELL_FORCEFIELD_COLOR_QUANTITY,
-        drawAutoRange=SHELL_FORCEFIELD_COLOR_AUTO_RANGE,
-        drawEnergyMin=SHELL_FORCEFIELD_COLOR_RANGE[0],
-        drawEnergyMax=SHELL_FORCEFIELD_COLOR_RANGE[1],
-        drawOverlayAlpha=SHELL_FORCEFIELD_COLOR_ALPHA,
-        drawSamplesPerSection=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_SECTION,
-        drawSamplesPerStrip=SHELL_FORCEFIELD_COLOR_SAMPLES_PER_STRIP,
+        nRods=GEOMETRY.n_rods,
+        nSections=GEOMETRY.sections,
+        length=GEOMETRY.length,
+        radius=GEOMETRY.radius,
+        geometryMode=GEOMETRY.mode,
+        width=GEOMETRY.width,
+        basePositions=GEOMETRY.base_positions,
+        closed=GEOMETRY.is_closed,
+        youngModulus=material_value(GEOMETRY, cylinder=MATERIAL.cylinder_young_modulus, plate=MATERIAL.plate_young_modulus),
+        poissonRatio=MATERIAL.poisson_ratio,
+        shellThickness=MATERIAL.thickness,
+        shearCorrection=MATERIAL.shear_correction,
+        drillingCorrection=MATERIAL.drilling_correction,
+        useEnergyGradientResidual=True,
+        useGeometricStiffness=True,
+        cacheTangentOnForce=True,
+        parallelAssembly=ASSEMBLY.parallel,
+        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
+        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
+        drawStrainEnergy=VISUAL.draw_forcefield_colors,
+        drawColorQuantity=VISUAL.color_quantity,
+        drawAutoRange=True,
+        drawEnergyMin=VISUAL.color_range[0],
+        drawEnergyMax=VISUAL.color_range[1],
+        drawOverlayAlpha=VISUAL.color_alpha,
+        drawSamplesPerSection=VISUAL.color_samples_per_section,
+        drawSamplesPerStrip=VISUAL.color_samples_per_strip,
     )
 
     shell_q.addObject(
         "CosseratMass",
         template="Vec6d",
         name="cosserat_mass",
-        nRods=_n_rods(),
-        nSections=N_SECTIONS,
-        length=LENGTH,
-        radius=RADIUS,
-        geometryMode=SHELL_GEOMETRY,
-        width=SHELL_WIDTH,
-        basePositions=CUSTOM_BASE_POSITIONS,
-        closed=_effective_shell_closed(),
-        density=MASS_DENSITY,
-        shellThickness=MASS_THICKNESS,
-        drillingAlpha=MASS_DRILLING_ALPHA,
-        massScale=_mass_scale(),
-        enableConvectiveInertia=CONVECTIVE_INERTIA,
-        includeZDot=CONVECTIVE_ZDOT,
-        includeAd=CONVECTIVE_AD,
-        parallelAssembly=PARALLEL_MASS_ASSEMBLY,
-        parallelAssemblyThreads=PARALLEL_ASSEMBLY_THREADS,
-        parallelAssemblyMinGaussPoints=PARALLEL_ASSEMBLY_MIN_GAUSS_POINTS,
+        nRods=GEOMETRY.n_rods,
+        nSections=GEOMETRY.sections,
+        length=GEOMETRY.length,
+        radius=GEOMETRY.radius,
+        geometryMode=GEOMETRY.mode,
+        width=GEOMETRY.width,
+        basePositions=GEOMETRY.base_positions,
+        closed=GEOMETRY.is_closed,
+        density=MASS.density,
+        shellThickness=MASS.thickness,
+        drillingAlpha=MASS.drilling_alpha,
+        massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
+        enableConvectiveInertia=True,
+        includeZDot=True,
+        includeAd=True,
+        parallelAssembly=ASSEMBLY.parallel,
+        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
+        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
     )
 
-    shell_point_wrench = None
-    if _use_shell_point_wrench():
-        shell_point_wrench = shell_q.addObject(
-            "ShellPointWrenchForceField",
-            template="Vec6d",
-            name="shell_point_wrench",
-            nRods=_n_rods(),
-            nSections=N_SECTIONS,
-            length=LENGTH,
-            radius=RADIUS,
-            geometryMode=SHELL_GEOMETRY,
-            width=SHELL_WIDTH,
-            basePositions=CUSTOM_BASE_POSITIONS,
-            closed=_effective_shell_closed(),
-            rods=list(range(_n_rods())),
-            section=N_SECTIONS - 1,
-            xi=1.0,
-            force=LOAD_FORCE,
-            moment=LOAD_MOMENT,
-            momentApplication=LOAD_MOMENT_APPLICATION,
-            frame=LOAD_FRAME,
-            mode=LOAD_MODE,
-            scale=0.0 if _use_load_ramp() else LOAD_SCALE,
-            wrenchIsTotal=True,
-            useFollowerTangent=LOAD_TANGENT,
-            cacheTangentOnForce=CACHE_TANGENT_ON_FORCE and LOAD_TANGENT,
-        )
-
-    if _use_load_ramp():
-        solver.addObject(
-            LoadRampController(
-                name="load_ramp_controller",
-                frameLoads=frame_loads,
-                shellPointWrench=shell_point_wrench,
-                targetScale=LOAD_SCALE,
-                steps=LOAD_RAMP_STEPS,
-            )
-        )
     shell = solver.addChild("shell_surface")
-    shell.addObject("MeshTopology", name="shell_topology", quads=_shell_quads(), triangles=_shell_triangles())
+    shell.addObject("MeshTopology", name="shell_topology", quads=GEOMETRY.surface_quads(), triangles=GEOMETRY.surface_triangles(two_sided=True))
     shell_mo = shell.addObject(
         "MechanicalObject",
         template="Vec3d",
         name="shell_points",
-        position=_shell_positions(),
+        position=GEOMETRY.surface_positions(),
         showObject=False,
         showObjectScale=0.1,
         tags="NoPicking",
@@ -1002,14 +344,22 @@ def createScene(root):
         name="shell_surface_frame_mapping",
         input=" ".join(frame_state_paths),
         output=shell_mo.getLinkPath(),
-        samplesPerStrip=SAMPLES_PER_STRIP,
-        samplesPerSection=SAMPLES_PER_SECTION,
-        closed=_effective_shell_closed(),
+        samplesPerStrip=GEOMETRY.samples_per_strip,
+        samplesPerSection=GEOMETRY.samples_per_section,
+        closed=GEOMETRY.is_closed,
         drawShell=False,
         drawPointSize=0.1,
         color=[0.2, 0.6, 1.0, 0.8],
     )
-    _add_shell_collision(shell, shell_mo)
+    add_shell_collision(
+        shell,
+        shell_mo,
+        points=GEOMETRY.surface_positions(),
+        group=COLLISION.group,
+        triangle=COLLISION.triangle,
+        line=COLLISION.line,
+        point=COLLISION.point,
+    )
 
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(
@@ -1025,84 +375,7 @@ def createScene(root):
             "Emissive 0 0 0 0 1 Shininess 0 35"
         ),
     )
-    shell_visual.addObject("IdentityMapping", input="@..", output="@.")
+    shell_visual.addObject("IdentityMapping", input="@../shell_points", output="@Visual")
 
-    # _add_floor(root)
-
- 
-    # sphere = root.addChild("SphereObject")
-
-
-    sphere = root.addChild('sphere')
-    sphere.addObject(
-        "VisualStyle",
-        displayFlags="showVisualModels hideBehaviorModels showCollisionModels hideMechanicalMappings",
-    )
-    sphere.addObject('EulerImplicitSolver', firstOrder=False)
-    sphere.addObject('CGLinearSolver', template='CompressedRowSparseMatrixd', iterations=100, tolerance=1e-5, threshold=1e-5)
-
-    sphereMO = sphere.addObject(
-        'MechanicalObject',
-        name='sphereMO',
-        template='Rigid3d',
-        position=_sphere_rigid_position(),
-        showObject=False,
-        showObjectScale=0.05,
-        showColor="50 1 255 255",
-    )
-    sphere.addObject('UniformMass', template='Rigid3d', totalMass=0.05)
-    if SPHERE_FIXED:
-        sphere.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
-
-    sphere_collision = sphere.addChild("collision")
-    sphere_collision_mo = sphere_collision.addObject(
-        "MechanicalObject",
-        template="Vec3d",
-        name="sphere_collision_points",
-        position=[[0.0, 0.0, 0.0]],
-        showObject=False,
-    )
-    sphere_collision.addObject(
-        'SphereCollisionModel',
-        radius=SPHERE_RADIUS,
-        group=1,
-        contactStiffness=10,
-    )
-    sphere_collision.addObject(
-        "RigidMapping",
-        name="sphere_collision_mapping",
-        input=sphereMO.getLinkPath(),
-        output=sphere_collision_mo.getLinkPath(),
-    )
-
-    sphere.addObject('GenericConstraintCorrection')
-
-    # sphere_visual = sphere.addChild("visual")
-    # sphere_visual.addObject(
-    #     "MeshTopology",
-    #     name="sphere_visual_topology",
-    #     position=_sphere_visual_offsets(),
-    #     triangles=_sphere_visual_triangles(),
-    # )
-    # sphere_visual.addObject(
-    #     "OglModel",
-    #     template="Vec3d",
-    #     name="Visual",
-    #     position=_sphere_visual_offsets(),
-    #     triangles="@sphere_visual_topology.triangles",
-    #     color=SPHERE_VISUAL_COLOR,
-    #     material=(
-    #         "Default Diffuse 1 0.95 0.38 0.18 1 "
-    #         "Ambient 1 0.18 0.06 0.03 1 "
-    #         "Specular 1 0.9 0.55 0.35 1 "
-    #         "Emissive 0 0 0 0 1 Shininess 0 45"
-    #     ),
-    # )
-    # sphere_visual.addObject(
-    #     "RigidMapping",
-    #     name="sphere_visual_mapping",
-    #     input=sphereMO.getLinkPath(),
-    #     output="@Visual",
-    # )
-
+    _add_sphere(root)
     return root
