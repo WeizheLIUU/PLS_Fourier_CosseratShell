@@ -175,6 +175,14 @@ inline Transform multiply(const Transform &a, const Transform &b)
 	return out;
 }
 
+inline Transform inverseTransform(const Transform &g)
+{
+	Transform out;
+	out.R = g.R.transpose();
+	out.r = -(out.R * g.r);
+	return out;
+}
+
 inline Transform se3Exp(const Vec6d &xi, const double x)
 {
 	const Vec3d w = xi.template segment<3>(0);

@@ -6,6 +6,9 @@
 #include <Cosserat/utils/ShellKinematics.h>
 
 #include <sofa/defaulttype/VecTypes.h>
+#include <sofa/defaulttype/RigidTypes.h>
+#include <sofa/core/MechanicalParams.h>
+#include <sofa/linearalgebra/BaseMatrix.h>
 #include <sofa/type/vector.h>
 
 #include <Eigen/Dense>
@@ -22,6 +25,8 @@ using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
 using SectionStrains = std::vector<std::vector<Vec6d>>;
 using StartPoses = std::vector<std::vector<Transform>>;
+using AdCache = std::vector<std::vector<Mat6d>>;
+using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
 
 struct RodState {
 	unsigned int rod = 0;
@@ -46,6 +51,11 @@ struct Tensor6 {
 	{
 		return Tensor6(n);
 	}
+};
+
+struct PcsSecondTrace {
+	std::vector<MatX6d> zetaStarts;
+	std::vector<Tensor6> ZStarts;
 };
 
 inline std::size_t shellStateEntryCount(const unsigned int nRods,
@@ -290,6 +300,199 @@ inline Vec6d localDirection(const std::array<int, 6> &local, const Eigen::Vector
 	return out;
 }
 
+inline AdCache buildAdCache(const SectionStrains &q)
+{
+	const unsigned int nRods = static_cast<unsigned int>(q.size());
+	const unsigned int nSections = nRods == 0 ? 0u : static_cast<unsigned int>(q.front().size());
+	AdCache cache(nRods, std::vector<Mat6d>(nSections));
+	for (unsigned int rod = 0; rod < nRods; ++rod)
+		for (unsigned int section = 0; section < nSections; ++section)
+			cache[rod][section] = adSE3(q[rod][section]);
+	return cache;
+}
+
+template<class SectionLength, class SectionIndices>
+inline FirstTrace buildTaylor1LocalTrace(const SectionStrains &q,
+											 const unsigned int rod,
+											 const Eigen::Index rowCount,
+											 const AdCache &adCache,
+											 SectionLength sectionLength,
+											 SectionIndices sectionIndices)
+{
+	SOFA_UNUSED(q);
+	MatX6d zetaStart = MatX6d::Zero(rowCount, 6);
+	std::vector<MatX6d> starts;
+	std::vector<MatX6d> ends;
+	const unsigned int nSections = static_cast<unsigned int>(adCache[rod].size());
+	starts.reserve(nSections);
+	ends.reserve(nSections);
+	for (unsigned int section = 0; section < nSections; ++section) {
+		starts.push_back(zetaStart);
+		const double length = sectionLength(rod, section);
+		const Mat6d &A = adCache[rod][section];
+		const Mat6d M = Mat6d::Identity() - length * A;
+		const Mat6d N = length * Mat6d::Identity() - 0.5 * length * length * A;
+		MatX6d zetaEnd = zetaStart * M.transpose();
+		addLocalDxiNT(zetaEnd, sectionIndices(section), N);
+		ends.push_back(zetaEnd);
+		zetaStart = std::move(zetaEnd);
+	}
+	return {std::move(starts), std::move(ends)};
+}
+
+template<class SectionLength>
+inline std::vector<MatX6d> buildTaylor1RodTrace(const SectionStrains &q,
+												 const unsigned int rod,
+												 const Eigen::Index rodDofCount,
+												 const AdCache &adCache,
+												 SectionLength sectionLength)
+{
+	SOFA_UNUSED(q);
+	MatX6d zetaStart = MatX6d::Zero(rodDofCount, 6);
+	std::vector<MatX6d> starts;
+	const unsigned int nSections = static_cast<unsigned int>(adCache[rod].size());
+	starts.reserve(nSections);
+	for (unsigned int section = 0; section < nSections; ++section) {
+		starts.push_back(zetaStart);
+		const double length = sectionLength(rod, section);
+		const Mat6d &A = adCache[rod][section];
+		const Mat6d M = Mat6d::Identity() - length * A;
+		const Mat6d N = length * Mat6d::Identity() - 0.5 * length * length * A;
+		MatX6d zetaEnd = zetaStart * M.transpose();
+		addSectionDxiNT(zetaEnd, section, N, rodDofCount);
+		zetaStart = std::move(zetaEnd);
+	}
+	return starts;
+}
+
+inline MatX6d evaluateTaylor1Local(const MatX6d &zetaStart,
+										const Mat6d &A,
+										const double s,
+										const std::array<int, 6> &sectionIndices)
+{
+	const Mat6d M = Mat6d::Identity() - s * A;
+	const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
+	MatX6d zeta = zetaStart * M.transpose();
+	addLocalDxiNT(zeta, sectionIndices, N);
+	return zeta;
+}
+
+inline MatX6d evaluateTaylor1Rod(const MatX6d &zetaStart,
+									  const Mat6d &A,
+									  const double s,
+									  const unsigned int section,
+									  const Eigen::Index rodDofCount)
+{
+	const Mat6d M = Mat6d::Identity() - s * A;
+	const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
+	MatX6d zeta = zetaStart * M.transpose();
+	addSectionDxiNT(zeta, section, N, rodDofCount);
+	return zeta;
+}
+
+template<class SectionLength, class SectionIndices, class AdBasis>
+inline PcsSecondTrace buildTaylor1SecondLocalTrace(const unsigned int rod,
+														 const Eigen::Index rowCount,
+														 const AdCache &adCache,
+														 SectionLength sectionLength,
+														 SectionIndices sectionIndices,
+														 AdBasis adBasis)
+{
+	MatX6d zetaStart = MatX6d::Zero(rowCount, 6);
+	Tensor6 ZStart = Tensor6::zero(rowCount);
+	PcsSecondTrace trace;
+	const unsigned int nSections = static_cast<unsigned int>(adCache[rod].size());
+	trace.zetaStarts.reserve(nSections);
+	trace.ZStarts.reserve(nSections);
+	for (unsigned int section = 0; section < nSections; ++section) {
+		trace.zetaStarts.push_back(zetaStart);
+		trace.ZStarts.push_back(ZStart);
+		const double length = sectionLength(rod, section);
+		const Mat6d &A = adCache[rod][section];
+		const auto local = sectionIndices(section);
+		const Mat6d M = Mat6d::Identity() - length * A;
+		const Mat6d N = length * Mat6d::Identity() - 0.5 * length * length * A;
+		MatX6d zetaEnd = zetaStart * M.transpose();
+		addLocalDxiNT(zetaEnd, local, N);
+		Tensor6 ZEnd = matmulLast6(ZStart, M.transpose());
+		for (int c = 0; c < 6; ++c) {
+			const int localRow = local[static_cast<std::size_t>(c)];
+			if (localRow < 0)
+				continue;
+			const Mat6d dM = -length * adBasis(c);
+			const Mat6d dN = -0.5 * length * length * adBasis(c);
+			MatX6d add = zetaStart * dM.transpose();
+			addLocalDxiNT(add, local, dN);
+			addMatrixToTensorColumn(ZEnd, localRow, add);
+		}
+		zetaStart = std::move(zetaEnd);
+		ZStart = std::move(ZEnd);
+	}
+	return trace;
+}
+
+template<class SectionLength, class AdBasis>
+inline PcsSecondTrace buildTaylor1SecondRodTrace(const unsigned int rod,
+													const Eigen::Index rodDofCount,
+													const AdCache &adCache,
+													SectionLength sectionLength,
+													AdBasis adBasis,
+													const bool prefixOnly)
+{
+	MatX6d zetaStart = MatX6d::Zero(rodDofCount, 6);
+	Tensor6 ZStart = Tensor6::zero(rodDofCount);
+	PcsSecondTrace trace;
+	const unsigned int nSections = static_cast<unsigned int>(adCache[rod].size());
+	trace.zetaStarts.reserve(nSections);
+	trace.ZStarts.reserve(nSections);
+	for (unsigned int section = 0; section < nSections; ++section) {
+		const Eigen::Index rows = prefixOnly ? static_cast<Eigen::Index>(6 * (section + 1)) : rodDofCount;
+		trace.zetaStarts.push_back(zetaStart.topRows(rows));
+		Tensor6 ZRows(rows);
+		for (int i = 0; i < 6; ++i)
+			ZRows.a[i] = ZStart.a[i].topLeftCorner(rows, rows);
+		trace.ZStarts.push_back(std::move(ZRows));
+
+		const double length = sectionLength(rod, section);
+		const Mat6d &A = adCache[rod][section];
+		const Mat6d M = Mat6d::Identity() - length * A;
+		const Mat6d N = length * Mat6d::Identity() - 0.5 * length * length * A;
+		MatX6d zetaEnd = zetaStart * M.transpose();
+		addSectionDxiNT(zetaEnd, section, N, rodDofCount);
+		Tensor6 ZEnd = matmulLast6(ZStart, M.transpose());
+		for (int c = 0; c < 6; ++c) {
+			const Eigen::Index row = static_cast<Eigen::Index>(section * 6 + c);
+			if (row < 0 || row >= rodDofCount)
+				continue;
+			const Mat6d dM = -length * adBasis(c);
+			const Mat6d dN = -0.5 * length * length * adBasis(c);
+			MatX6d add = zetaStart * dM.transpose();
+			addSectionDxiNT(add, section, dN, rodDofCount);
+			addMatrixToTensorColumn(ZEnd, row, add);
+		}
+		zetaStart = std::move(zetaEnd);
+		ZStart = std::move(ZEnd);
+	}
+	return trace;
+}
+
+template<class Derived>
+inline void addDenseBlock(sofa::linearalgebra::BaseMatrix *matrix,
+						  const unsigned int rowOffset,
+						  const unsigned int columnOffset,
+						  const double factor,
+						  const Eigen::MatrixBase<Derived> &block)
+{
+	if (matrix == nullptr)
+		return;
+	for (Eigen::Index row = 0; row < block.rows(); ++row)
+		for (Eigen::Index column = 0; column < block.cols(); ++column)
+			if (block(row, column) != 0.0)
+				matrix->add(rowOffset + static_cast<unsigned int>(row),
+							columnOffset + static_cast<unsigned int>(column),
+							static_cast<SReal>(factor * block(row, column)));
+}
+
 inline Vec6d derivToVec6(const sofa::defaulttype::Vec6Types::Deriv &d)
 {
 	Vec6d out;
@@ -312,6 +515,159 @@ inline void vec6ToDerivSubtract(sofa::defaulttype::Vec6Types::Deriv &dst,
 {
 	for (int i = 0; i < 6; ++i)
 		dst[i] -= static_cast<SReal>(scale * src[i]);
+}
+
+inline void addRigidBaseDeriv(sofa::defaulttype::Rigid3Types::Deriv &dst,
+							  const Eigen::Ref<const Eigen::VectorXd> values,
+							  const double factor)
+{
+	if (values.size() < 6)
+		return;
+	auto &linear = sofa::defaulttype::getVCenter(dst);
+	auto &angular = sofa::defaulttype::getVOrientation(dst);
+	for (int c = 0; c < 3; ++c) {
+		linear[c] += static_cast<SReal>(factor * values[c]);
+		angular[c] += static_cast<SReal>(factor * values[3 + c]);
+	}
+}
+
+template<class BaseStates>
+inline std::vector<Transform> readLinkedRodBases(const BaseStates &baseStates,
+										  const std::vector<Transform> &referenceBases,
+										  const unsigned int nRods,
+										  const bool enabled)
+{
+	std::vector<Transform> bases = referenceBases;
+	if (!enabled || baseStates.empty())
+		return bases;
+
+	const auto readPose = [](const auto &pose, Transform &base) {
+		const auto &center = pose.getCenter();
+		const auto &orientation = pose.getOrientation();
+		base.r = Vec3d(center[0], center[1], center[2]);
+		base.R = Eigen::Quaternion<double>(orientation[3], orientation[0], orientation[1], orientation[2])
+					 .normalized().toRotationMatrix();
+	};
+
+	if (baseStates.size() == 1 && nRods > 1) {
+		const auto *state = baseStates[0];
+		if (state == nullptr)
+			return bases;
+		const auto &positions = state->read(sofa::core::vec_id::read_access::position)->getValue();
+		if (positions.empty())
+			return bases;
+		if (positions.size() >= nRods) {
+			for (unsigned int rod = 0; rod < nRods; ++rod)
+				readPose(positions[rod], bases[rod]);
+			return bases;
+		}
+		Transform common;
+		readPose(positions[0], common);
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
+			bases[rod].r = common.r + common.R * referenceBases[rod].r;
+			bases[rod].R = common.R * referenceBases[rod].R;
+		}
+		return bases;
+	}
+
+	for (unsigned int rod = 0; rod < nRods && rod < baseStates.size(); ++rod) {
+		const auto *state = baseStates[rod];
+		if (state == nullptr)
+			continue;
+		const auto &positions = state->read(sofa::core::vec_id::read_access::position)->getValue();
+		if (!positions.empty())
+			readPose(positions[0], bases[rod]);
+	}
+	return bases;
+}
+
+template<class BaseStates>
+inline bool hasIndependentRodBaseStates(const BaseStates &baseStates, const unsigned int nRods)
+{
+	if (nRods == 0 || baseStates.empty())
+		return false;
+	if (baseStates.size() == 1) {
+		const auto *state = baseStates[0];
+		return state != nullptr
+			&& state->read(sofa::core::vec_id::read_access::position)->getValue().size() >= nRods;
+	}
+	if (baseStates.size() < nRods)
+		return false;
+	for (unsigned int rod = 0; rod < nRods; ++rod) {
+		const auto *state = baseStates[rod];
+		if (state == nullptr || state->read(sofa::core::vec_id::read_access::position)->getValue().empty())
+			return false;
+	}
+	return true;
+}
+
+template<class BaseStates, class DataGetter>
+inline Eigen::VectorXd readLinkedBaseValues(const BaseStates &baseStates,
+											const unsigned int nRods,
+											DataGetter getData)
+{
+	Eigen::VectorXd values = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * nRods));
+	const auto readOne = [&](const sofa::defaulttype::Rigid3Types::Deriv &value, const unsigned int rod) {
+		const Eigen::Index offset = static_cast<Eigen::Index>(6 * rod);
+		const auto &linear = sofa::defaulttype::getVCenter(value);
+		const auto &angular = sofa::defaulttype::getVOrientation(value);
+		for (int c = 0; c < 3; ++c) {
+			values[offset + c] = static_cast<double>(linear[c]);
+			values[offset + 3 + c] = static_cast<double>(angular[c]);
+		}
+	};
+	if (baseStates.size() == 1) {
+		const auto *state = baseStates[0];
+		const auto *data = state == nullptr ? nullptr : getData(state);
+		if (data == nullptr)
+			return values;
+		const auto &source = data->getValue();
+		for (unsigned int rod = 0; rod < nRods && rod < source.size(); ++rod)
+			readOne(source[rod], rod);
+		return values;
+	}
+	for (unsigned int rod = 0; rod < nRods && rod < baseStates.size(); ++rod) {
+		const auto *state = baseStates[rod];
+		const auto *data = state == nullptr ? nullptr : getData(state);
+		if (data != nullptr && !data->getValue().empty())
+			readOne(data->getValue()[0], rod);
+	}
+	return values;
+}
+
+template<class BaseStates>
+inline void addLinkedBaseValues(const BaseStates &baseStates,
+									 const unsigned int nRods,
+									 sofa::core::MultiVecDerivId id,
+									 const Eigen::VectorXd &values,
+									 const double factor)
+{
+	if (values.size() != static_cast<Eigen::Index>(6 * nRods))
+		return;
+	if (baseStates.size() == 1) {
+		auto *state = baseStates[0];
+		if (state == nullptr)
+			return;
+		auto &data = *id[state].write();
+		auto &out = *data.beginEdit();
+		if (out.size() < nRods)
+			out.resize(nRods);
+		for (unsigned int rod = 0; rod < nRods; ++rod)
+			addRigidBaseDeriv(out[rod], values.segment(static_cast<Eigen::Index>(6 * rod), 6), factor);
+		data.endEdit();
+		return;
+	}
+	for (unsigned int rod = 0; rod < nRods && rod < baseStates.size(); ++rod) {
+		auto *state = baseStates[rod];
+		if (state == nullptr)
+			continue;
+		auto &data = *id[state].write();
+		auto &out = *data.beginEdit();
+		if (out.empty())
+			out.resize(1);
+		addRigidBaseDeriv(out[0], values.segment(static_cast<Eigen::Index>(6 * rod), 6), factor);
+		data.endEdit();
+	}
 }
 
 template<typename SofaVec3>
