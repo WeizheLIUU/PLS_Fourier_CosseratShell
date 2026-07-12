@@ -112,6 +112,7 @@ protected:
 	sofa::Data<Real> d_shellThickness;
 	sofa::Data<Real> d_drillingAlpha;
 	sofa::Data<Real> d_massScale;
+	sofa::Data<std::string> d_inertiaKinematics;
 	sofa::Data<bool> d_enableConsistentGravity;
 	sofa::Data<bool> d_enableConvectiveInertia;
 	sofa::Data<bool> d_includeZDot;

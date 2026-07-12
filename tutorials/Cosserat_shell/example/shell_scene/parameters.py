@@ -51,7 +51,7 @@ class MaterialParameters:
     thickness: float
     shear_correction: float
     drilling_correction: float
-    constitutive_model: str = "legacy"
+    constitutive_model: str = "six_parameter"
 
 
 @dataclass(frozen=True)

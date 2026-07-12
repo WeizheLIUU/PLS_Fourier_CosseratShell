@@ -1,3 +1,8 @@
+# Cosserat Shell 文档索引
+
+- [经典静力 Benchmark 验证](BENCHMARK_VALIDATION.md)：Sze-Liu-Lo 端剪力与端力矩算例、公式、SOFA 实现、误差和运行方法。
+- [Route C 闭合圆柱壳 standalone 示例说明](#route-c-闭合圆柱壳-standalone-示例说明)
+
 # Route C 闭合圆柱壳 standalone 示例说明
 
 本文档说明 `route_c_cylinder_standalone` 示例的模型、公式、代码结构和运行方式。这个示例把多根沿轴向布置的 Cosserat 杆作为圆柱壳的母线，再用周期条带把相邻杆连接成闭合圆柱面。项目是自包含的，只依赖本目录源码和常用科学计算包。
@@ -513,8 +518,7 @@ K_{int}(q) = K_{mat}(q) + K_{geo}(q).
 
 示例参数 `ROUTE_C_CYL_TANGENT_MODE` 可选择：
 
-- `"full"`：使用 `Kmat + Kgeo`；
-- `"kmat"` 或 `"material"`：只使用材料切线，忽略几何切线。
+- 当前实现固定使用 `Kmat` 材料切线。
 
 ## 12. 外力和随动载荷
 

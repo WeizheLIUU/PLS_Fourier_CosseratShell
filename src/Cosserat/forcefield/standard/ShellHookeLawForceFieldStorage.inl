@@ -8,7 +8,6 @@
 	std::vector<double> basePositions;
 	Mat12d H = Mat12d::Zero();
 	std::vector<Mat12d> stripMaterialH;
-	std::array<Mat6d, 6> adBasisMatrices;
 	std::vector<double> xNodes;
 	std::vector<double> rodLengths;
 	std::vector<std::vector<double>> rodXNodes;
@@ -25,13 +24,11 @@
 	double drawOverlayAlpha = 0.65;
 	unsigned int drawSamplesPerSection = 6;
 	unsigned int drawSamplesPerStrip = 4;
-	bool useEnergyGradientResidual = true;
 	bool parallelAssembly = true;
 	unsigned int parallelAssemblyThreads = 8;
 	unsigned int parallelAssemblyMinGaussPoints = 64;
 	bool assemblyCacheValid = false;
 	bool assemblyCacheHasTangent = false;
-	bool assemblyCacheGeometric = false;
 	bool assemblyCacheBaseTerms = false;
 	bool assemblyCacheBaseTangent = false;
 	VecCoord assemblyCacheX;

@@ -1,0 +1,67 @@
+{
+  "benchmark": "end_shear",
+  "n_rods": 3,
+  "n_sections": 8,
+  "strain_dofs": 144,
+  "load_factor": 0.8,
+  "applied_moment": 50.265482457436704,
+  "applied_force": 3.2,
+  "bending_rigidity": 100.00000000000001,
+  "tip_numerical_x": 7.301777529511889,
+  "tip_numerical_z": -6.175572302957048,
+  "tip_reference_x": null,
+  "tip_reference_z": null,
+  "centerline_rms_error": null,
+  "centerline_max_error": null,
+  "relative_centerline_error": null,
+  "relaxation_steps": 2000,
+  "ramp_steps": 800,
+  "tail_tip_change": 2.2175652150238064e-09,
+  "converged": true,
+  "numerical_centerline_xz": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      1.2351758653253815,
+      -0.16606026817372663
+    ],
+    [
+      2.3951656158102126,
+      -0.6250940396167762
+    ],
+    [
+      3.4436320264480407,
+      -1.3027991762918982
+    ],
+    [
+      4.375297007419105,
+      -2.1347685208660194
+    ],
+    [
+      5.203058331944412,
+      -3.0707530000400163
+    ],
+    [
+      5.949042675694796,
+      -4.073478141386372
+    ],
+    [
+      6.6394097985132285,
+      -5.115473395776229
+    ],
+    [
+      7.301777529511889,
+      -6.175572302957048
+    ]
+  ],
+  "reference_centerline_xz": null,
+  "parameters": {
+    "length": 10.0,
+    "width": 1.0,
+    "thickness": 0.1,
+    "young_modulus": 1200000.0,
+    "poisson_ratio": 0.0
+  }
+}

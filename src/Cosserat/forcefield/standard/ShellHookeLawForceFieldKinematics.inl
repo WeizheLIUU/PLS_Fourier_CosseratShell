@@ -281,56 +281,13 @@
 		return starts;
 	}
 
-	SecondTrace zetaTraceTaylor1SecondCompactRod(const std::vector<std::vector<Vec6d>> &q,
-													 const unsigned int rod,
-													 const AdCache &adCache) const
-	{
-		SOFA_UNUSED(q);
-		return Cosserat::shell::buildTaylor1SecondRodTrace(
-				rod, rodDofCount(), adCache,
-				[this](const unsigned int r, const unsigned int s) { return sectionLength(r, s); },
-				[this](const int c) { return adBasisMatrices[static_cast<std::size_t>(c)]; }, true);
-	}
-
 	RodCompactTraceCache buildRodCompactTraceCache(const std::vector<std::vector<Vec6d>> &q,
-												   const AdCache &adCache,
 												   const ExactStepCache &exactSteps) const
 	{
 		RodCompactTraceCache cache(nRods);
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
+		for (unsigned int rod = 0; rod < nRods; ++rod)
 			cache[rod].exactStarts = zetaTraceExactCompactRod(q, rod, exactSteps);
-			if (!useEnergyGradientResidual)
-				cache[rod].second = zetaTraceTaylor1SecondCompactRod(q, rod, adCache);
-		}
 		return cache;
-	}
-
-	std::vector<MatX6d> compactTraceStarts(const std::vector<MatX6d> &starts,
-										   const Eigen::Index rowOffset) const
-	{
-		std::vector<MatX6d> out;
-		out.reserve(nSections);
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			const Eigen::Index prefixRows = static_cast<Eigen::Index>(6 * (sec + 1));
-			out.push_back(starts[sec].middleRows(rowOffset, prefixRows));
-		}
-		return out;
-	}
-
-	SecondTrace compactSecondTrace(const SecondTrace &trace, const Eigen::Index rowOffset) const
-	{
-		SecondTrace out;
-		out.zetaStarts.reserve(nSections);
-		out.ZStarts.reserve(nSections);
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			const Eigen::Index prefixRows = static_cast<Eigen::Index>(6 * (sec + 1));
-			out.zetaStarts.push_back(trace.zetaStarts[sec].middleRows(rowOffset, prefixRows));
-			Tensor6 Z(prefixRows);
-			for (int i = 0; i < 6; ++i)
-				Z.a[i] = trace.ZStarts[sec].a[i].block(rowOffset, rowOffset, prefixRows, prefixRows);
-			out.ZStarts.push_back(std::move(Z));
-		}
-		return out;
 	}
 
 	ZetaFirst zetaExactCompactAtGauss(const std::vector<std::vector<Vec6d>> &q,
@@ -350,133 +307,22 @@
 		return out;
 	}
 
-	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
-	zetaTraceTaylor1Local(const std::vector<std::vector<Vec6d>> &q,
-						  const unsigned int rod,
-						  const std::vector<std::array<int, 6>> &sectionLocals,
-						  const Eigen::Index m,
-						  const AdCache &adCache) const
-	{
-		return Cosserat::shell::buildTaylor1LocalTrace(
-				q, rod, m, adCache,
-				[this](const unsigned int r, const unsigned int s) { return sectionLength(r, s); },
-				[&sectionLocals](const unsigned int s) { return sectionLocals[s]; });
-	}
-
-	ZetaFirst zetaTaylor1LocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
-									  const unsigned int rod,
-									  const GaussPoint &gp,
-									  const std::vector<std::array<int, 6>> &sectionLocals,
-									  const Eigen::Index,
-									  const std::vector<MatX6d> &traceStarts,
-									  const AdCache &adCache) const
-	{
-		SOFA_UNUSED(q);
-		const Mat6d &A = adCache[rod][gp.section];
-		const auto &secLocal = sectionLocals[gp.section];
-		const double s = localS(gp, rod);
-		ZetaFirst out;
-		out.zetaStart = traceStarts[gp.section];
-		out.zeta = Cosserat::shell::evaluateTaylor1Local(out.zetaStart, A, s, secLocal);
-		out.dzetaDs = -out.zetaStart * A.transpose();
-		addLocalDxiNT(out.dzetaDs, secLocal, Mat6d::Identity() - s * A);
-		return out;
-	}
-
-	SecondTrace zetaTraceTaylor1SecondLocal(const std::vector<std::vector<Vec6d>> &q,
-											const unsigned int rod,
-											const std::vector<std::array<int, 6>> &sectionLocals,
-											const Eigen::Index m,
-											const AdCache &adCache) const
-	{
-		SOFA_UNUSED(q);
-		return Cosserat::shell::buildTaylor1SecondLocalTrace(
-				rod, m, adCache,
-				[this](const unsigned int r, const unsigned int s) { return sectionLength(r, s); },
-				[&sectionLocals](const unsigned int s) { return sectionLocals[s]; },
-				[this](const int c) { return adBasisMatrices[static_cast<std::size_t>(c)]; });
-	}
-
-	StripAssemblyContext buildStripContext(const std::vector<std::vector<Vec6d>> &q,
-										   const AdCache &adCache,
-										   const unsigned int strip,
-										   const bool needTangent,
-										   const ExactStepCache &exactSteps,
-										   const RodCompactTraceCache &compactTraceCache) const
+	StripAssemblyContext buildStripContext(const unsigned int strip,
+												   const RodCompactTraceCache &compactTraceCache) const
 	{
 		const StripTopologyContext &topo = stripTopologyCache[strip];
-		const auto [left, right] = std::pair<unsigned int, unsigned int>{topo.leftRod, topo.rightRod};
 		StripAssemblyContext context;
 		context.strip = strip;
-		context.leftRod = left;
-		context.rightRod = right;
+		context.leftRod = topo.leftRod;
+		context.rightRod = topo.rightRod;
 		context.active = topo.active;
 		context.activePos = topo.activePos;
 		context.m = topo.m;
 		context.leftSectionLocals = topo.leftSectionLocals;
 		context.rightSectionLocals = topo.rightSectionLocals;
-		if (needTangent) {
-			if (compactTraceCache.size() == nRods) {
-				context.leftCompact = &compactTraceCache[left];
-				context.rightCompact = &compactTraceCache[right];
-			} else {
-				context.exactLeft = zetaTraceExactLocal(q, left, context.active, topo.leftSectionLocals, exactSteps);
-				context.exactRight = zetaTraceExactLocal(q, right, context.active, topo.rightSectionLocals, exactSteps);
-				context.secondLeft = zetaTraceTaylor1SecondLocal(q, left, topo.leftSectionLocals, context.m, adCache);
-				context.secondRight = zetaTraceTaylor1SecondLocal(q, right, topo.rightSectionLocals, context.m, adCache);
-				const Eigen::Index r = rodDofCount();
-				context.exactCompactLeftStarts = compactTraceStarts(context.exactLeft.first, 0);
-				context.exactCompactRightStarts = compactTraceStarts(context.exactRight.first, r);
-				context.secondCompactLeft = compactSecondTrace(context.secondLeft, 0);
-				context.secondCompactRight = compactSecondTrace(context.secondRight, r);
-			}
-		} else {
-			context.taylorLeft = zetaTraceTaylor1Local(q, left, topo.leftSectionLocals, context.m, adCache);
-			context.taylorRight = zetaTraceTaylor1Local(q, right, topo.rightSectionLocals, context.m, adCache);
-		}
+		context.leftCompact = &compactTraceCache[topo.leftRod];
+		context.rightCompact = &compactTraceCache[topo.rightRod];
 		return context;
-	}
-
-	ZetaSecond zetaTaylor1SecondCompactAtGauss(const std::vector<std::vector<Vec6d>> &q,
-											   const unsigned int rod,
-											   const GaussPoint &gp,
-											   const Eigen::Index prefixRows,
-											   const SecondTrace &trace,
-											   const AdCache &adCache) const
-	{
-		SOFA_UNUSED(q);
-		const Mat6d &A = adCache[rod][gp.section];
-		const double s = localS(gp, rod);
-		const Mat6d M = Mat6d::Identity() - s * A;
-		const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
-
-		ZetaSecond out;
-		out.zetaStart = trace.zetaStarts[gp.section];
-		out.zeta = out.zetaStart * M.transpose();
-		addSectionDxiNT(out.zeta, gp.section, N, prefixRows);
-		out.dzetaDs = -out.zetaStart * A.transpose();
-		addSectionDxiNT(out.dzetaDs, gp.section, Mat6d::Identity() - s * A, prefixRows);
-
-		const Tensor6 &ZStart = trace.ZStarts[gp.section];
-		out.Z = matmulLast6(ZStart, M.transpose());
-		out.dZDs = matmulLast6(ZStart, -A.transpose());
-
-		const Eigen::Index sectionBase = static_cast<Eigen::Index>(gp.section * 6);
-		for (int c = 0; c < 6; ++c) {
-			const Eigen::Index loc = sectionBase + c;
-			if (loc < 0 || loc >= prefixRows)
-				continue;
-			const Mat6d dAj = adBasisMatrices[static_cast<std::size_t>(c)];
-			const Mat6d dM = -s * dAj;
-			const Mat6d dN = -0.5 * s * s * dAj;
-			MatX6d addZ = out.zetaStart * dM.transpose();
-			addSectionDxiNT(addZ, gp.section, dN, prefixRows);
-			MatX6d addDZ = -out.zetaStart * dAj.transpose();
-			addSectionDxiNT(addDZ, gp.section, -s * dAj, prefixRows);
-			addMatrixToTensorColumn(out.Z, loc, addZ);
-			addMatrixToTensorColumn(out.dZDs, loc, addDZ);
-		}
-		return out;
 	}
 
 	Mat12x jacobianXiAnalyticCompact(const std::vector<std::vector<Vec6d>> &q,
@@ -487,12 +333,8 @@
 									 const StripAssemblyContext &context,
 									 const Eigen::Index prefixRows) const
 	{
-		const auto &leftExactStarts = context.leftCompact
-										  ? context.leftCompact->exactStarts
-										  : context.exactCompactLeftStarts;
-		const auto &rightExactStarts = context.rightCompact
-										   ? context.rightCompact->exactStarts
-										   : context.exactCompactRightStarts;
+		const auto &leftExactStarts = context.leftCompact->exactStarts;
+		const auto &rightExactStarts = context.rightCompact->exactStarts;
 		const ZetaFirst z0 = zetaExactCompactAtGauss(
 				q, state.leftRod, gp, prefixRows, leftExactStarts, exactPointSteps);
 		const ZetaFirst z1 = zetaExactCompactAtGauss(
@@ -598,37 +440,8 @@
 		return B;
 	}
 
-	Cache buildCacheFirst(const std::vector<std::vector<Vec6d>> &q,
-						  const std::vector<std::vector<Transform>> &starts,
-						  const AdCache &adCache,
-						  const GaussPoint &gp,
-						  const ShellState &state,
-						  const StripAssemblyContext &context,
-						  const Vec12d &S) const
-	{
-		const Eigen::Index m = context.m;
-		const ZetaFirst d0 = zetaTaylor1LocalAtGauss(
-				q, state.leftRod, gp, context.leftSectionLocals, m, context.taylorLeft.first, adCache);
-		const ZetaFirst d1 = zetaTaylor1LocalAtGauss(
-				q, state.rightRod, gp, context.rightSectionLocals, m, context.taylorRight.first, adCache);
-
-		Cache cache;
-		cache.S = S;
-		cache.zeta = (1.0 - state.lambda) * d0.zeta + state.lambda * d1.zeta;
-		const MatX6d dzetaDx1 = (1.0 - state.lambda) * d0.dzetaDs + state.lambda * d1.dzetaDs;
-		const MatX6d dzetaDx2 = (d1.zeta - d0.zeta) / state.h;
-		cache.Axi1 = adSE3(state.xi1);
-		cache.Axi2 = adSE3(state.xi2);
-		cache.Bzeta = Mat12x::Zero(12, m);
-		cache.Bzeta.topRows(6) = (dzetaDx1 + cache.zeta * cache.Axi1.transpose()).transpose();
-		cache.Bzeta.bottomRows(6) = (dzetaDx2 + cache.zeta * cache.Axi2.transpose()).transpose();
-		(void)starts;
-		return cache;
-	}
-
 	Cache buildCacheSecond(const std::vector<std::vector<Vec6d>> &q,
 						   const std::vector<std::vector<Transform>> &starts,
-						   const AdCache &adCache,
 						   const ExactPointCache &exactPointSteps,
 						   const GaussPoint &gp,
 						   const ShellState &state,
@@ -640,93 +453,5 @@
 		const Eigen::Index prefixRows = static_cast<Eigen::Index>(6 * (gp.section + 1));
 		cache.compactRows = prefixRows;
 		cache.Bpcs = jacobianXiAnalyticCompact(q, starts, exactPointSteps, gp, state, context, prefixRows);
-		if (useEnergyGradientResidual)
-			return cache;
-
-		const SecondTrace &leftSecond = context.leftCompact
-											? context.leftCompact->second
-											: context.secondCompactLeft;
-		const SecondTrace &rightSecond = context.rightCompact
-											 ? context.rightCompact->second
-											 : context.secondCompactRight;
-		ZetaSecond d0 = zetaTaylor1SecondCompactAtGauss(
-				q, state.leftRod, gp, prefixRows, leftSecond, adCache);
-		ZetaSecond d1 = zetaTaylor1SecondCompactAtGauss(
-				q, state.rightRod, gp, prefixRows, rightSecond, adCache);
-		cache.Axi1 = adSE3(state.xi1);
-		cache.Axi2 = adSE3(state.xi2);
-		const double leftScale = 1.0 - state.lambda;
-		const double rightScale = state.lambda;
-		const double invH = 1.0 / state.h;
-		cache.compactLeftScale = leftScale;
-		cache.compactRightScale = rightScale;
-		cache.compactInvH = invH;
-		const Mat6d Axi1T = cache.Axi1.transpose();
-		const Mat6d Axi2T = cache.Axi2.transpose();
-		cache.compactZetaLeft = leftScale * d0.zeta;
-		cache.compactZetaRight = rightScale * d1.zeta;
-		cache.compactBzeta1Left = leftScale * d0.dzetaDs;
-		cache.compactBzeta1Left.noalias() += cache.compactZetaLeft * Axi1T;
-		cache.compactBzeta1Right = rightScale * d1.dzetaDs;
-		cache.compactBzeta1Right.noalias() += cache.compactZetaRight * Axi1T;
-		cache.compactBzeta2Left = -invH * d0.zeta;
-		cache.compactBzeta2Left.noalias() += cache.compactZetaLeft * Axi2T;
-		cache.compactBzeta2Right = invH * d1.zeta;
-		cache.compactBzeta2Right.noalias() += cache.compactZetaRight * Axi2T;
-
-		cache.compactZLeft = std::move(d0.Z);
-		cache.compactZRight = std::move(d1.Z);
-		cache.compactDZdx1Left = std::move(d0.dZDs);
-		cache.compactDZdx1Right = std::move(d1.dZDs);
 		return cache;
-	}
-
-	Tensor6 tensorAffine(const Tensor6 &a, const Tensor6 &b, const double lambda, const double h, const bool derivativeY) const
-	{
-		const Eigen::Index n = a.a[0].rows();
-		Tensor6 out = Tensor6::zero(n);
-		for (int i = 0; i < 6; ++i) {
-			if (derivativeY)
-				out.a[i] = (b.a[i] - a.a[i]) / h;
-			else
-				out.a[i] = (1.0 - lambda) * a.a[i] + lambda * b.a[i];
-		}
-		return out;
-	}
-
-	Tensor6 tensorAffineCompact(const Tensor6 &leftTensor,
-								const Tensor6 &rightTensor,
-								const double lambda,
-								const double h,
-								const bool derivativeY,
-								const Eigen::Index prefixRows) const
-	{
-		const Eigen::Index r = rodDofCount();
-		Tensor6 out = Tensor6::zero(2 * prefixRows);
-		for (int i = 0; i < 6; ++i) {
-			if (derivativeY) {
-				out.a[i].topLeftCorner(prefixRows, prefixRows).noalias() =
-						-leftTensor.a[i].block(0, 0, prefixRows, prefixRows) / h;
-				out.a[i].bottomRightCorner(prefixRows, prefixRows).noalias() =
-						rightTensor.a[i].block(r, r, prefixRows, prefixRows) / h;
-			} else {
-				out.a[i].topLeftCorner(prefixRows, prefixRows).noalias() =
-						(1.0 - lambda) * leftTensor.a[i].block(0, 0, prefixRows, prefixRows);
-				out.a[i].bottomRightCorner(prefixRows, prefixRows).noalias() =
-						lambda * rightTensor.a[i].block(r, r, prefixRows, prefixRows);
-			}
-		}
-		return out;
-	}
-
-	Vec6d compactSectionDirection(const Eigen::Index row,
-								  const unsigned int section,
-								  const Eigen::Index prefixRows) const
-	{
-		Vec6d out = Vec6d::Zero();
-		const Eigen::Index base = static_cast<Eigen::Index>(section * 6);
-		const Eigen::Index local = row >= prefixRows ? row - prefixRows : row;
-		if (local >= base && local < base + 6)
-			out[static_cast<int>(local - base)] = 1.0;
-		return out;
 	}

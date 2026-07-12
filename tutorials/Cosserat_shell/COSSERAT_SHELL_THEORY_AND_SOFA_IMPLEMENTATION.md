@@ -121,6 +121,98 @@ enableConsistentGravity=SHELL_CONSISTENT_GRAVITY
 
 推荐新 scene 使用 `MaterialParameters` 和 `MassParameters`，避免同一选项在多个位置重复定义。
 
+### 0.5 惯性运动学模式
+
+`CosseratMass` 保留两种可比较的惯性运动学：
+
+```python
+MASS = MassParameters(
+    # ...
+    inertia_kinematics="taylor1_zeta",  # options: "taylor1_zeta", "exact_recursive"
+)
+```
+
+| 选项 | 含义 | 当前建议 |
+|---|---|---|
+| `"taylor1_zeta"` | 原有 Taylor1 紧凑 $Z$ block，实现便宜。 | 默认，用于当前 8 rods × 16 sections 场景。 |
+| `"exact_recursive"` | 使用精确 $SE(3)$ 指数、Adjoint、右 Jacobian及其方向导数递推 $Z$ 与 $\dot Z$。 | 实验/精度对照。 |
+
+精确递推在一段上的速度更新为
+
+$$
+\eta_{k+1}
+=
+\operatorname{Ad}_{\exp(-L_k\widehat\xi_k)}\eta_k
++L_kJ_r^{SE(3)}(L_k\xi_k)\dot\xi_k.
+$$
+
+令
+
+$$
+A_k=\operatorname{Ad}_{\exp(-L_k\widehat\xi_k)},
+\qquad
+B_k=L_kJ_r^{SE(3)}(L_k\xi_k),
+$$
+
+则在 $\ddot q=0$ 的方向导数中
+
+$$
+\dot\eta_{k+1}
+=A_k\dot\eta_k+\dot A_k\eta_k+\dot B_k\dot\xi_k,
+$$
+
+$$
+\dot A_k=-\operatorname{ad}_{B_k\dot\xi_k}A_k,
+\qquad
+\dot B_k=L_k\,D J_r^{SE(3)}[L_k\dot\xi_k].
+$$
+
+这条路径同时用于 $M(q)$、$c_Z$、$c_{ad}$ 和 Gauss 一致重力，避免在同一个动力学方程里混用 Taylor1 质量和精确 convective 项。由于当前使用 LU，`addMToMatrix()` 仍必须装配显式局部质量 block；因此“递推”不等于整个隐式求解过程完全 matrix-free。
+
+当前验证结果如下：
+
+- 递推 $\eta$ 对 Gauss 点位姿有限差分的相对误差约 $5.1\times10^{-9}$；
+- 递推 $\dot Z\dot q$ 对方向有限差分的相对误差约 $3.9\times10^{-7}$；
+- 实际 compression 形变状态满足 $\|q-q_0\|_2\approx10.83$、最大曲率范数约 $2.59$；该状态下两种 $M$ 的相对差约 $5.15\times10^{-9}$；
+- 8 rods × 16 sections、120 steps：Taylor1 约 $55.91\,\mathrm{ms/step}$，精确递推约 $57.15\,\mathrm{ms/step}$；
+- 精确模式慢约 $2.2\%$，并未带来加速；1000 steps 未出现崩溃或非有限状态。
+
+因此当前结论是：精确递推更严格，但在 16 sections 下 Taylor1 已非常接近精确结果，且更快。默认保持 `"taylor1_zeta"`；只有 section 较长、单段转动很大或需要精确惯性对照时才建议启用 `"exact_recursive"`。
+
+专用对比场景为：
+
+```text
+tutorials/Cosserat_shell/example/Example_inertia_modes_comparison.py
+```
+
+默认会同时创建两个几何相同、横向错开的**开放不规则预弯曲壳面**：蓝色使用 `taylor1_zeta`，橙色使用 `exact_recursive`。它不是闭合圆柱；横向 rod 分布带非均匀波纹，轴向中心线预弯曲并带横向扭曲。两者使用相同的重力、材料、质量、边界和时间积分参数，一端固定，Rayleigh 阻尼为零，因此会在重力下明显振荡。直接可视化运行：
+
+```sh
+build/bin/runSofa external/Cosserat/tutorials/Cosserat_shell/example/Example_inertia_modes_comparison.py
+```
+
+公平比较单 shell 速度时，必须分别运行，避免双 shell 的线程竞争影响结果：
+
+```sh
+COS_INERTIA_COMPARE_MODE=taylor1_zeta \
+build/bin/runSofa -g batch -n 120 \
+external/Cosserat/tutorials/Cosserat_shell/example/Example_inertia_modes_comparison.py
+
+COS_INERTIA_COMPARE_MODE=exact_recursive \
+build/bin/runSofa -g batch -n 120 \
+external/Cosserat/tutorials/Cosserat_shell/example/Example_inertia_modes_comparison.py
+```
+
+controller 每 20 步打印 wall time、$q$ RMS、速度 RMS、去除显示平移后的表面位置 RMS 以及相对误差。数据分别写入：
+
+```text
+/tmp/cosserat_inertia_modes_both.csv
+/tmp/cosserat_inertia_modes_taylor1_zeta.csv
+/tmp/cosserat_inertia_modes_exact_recursive.csv
+```
+
+当前开放不规则壳测试中，双 shell 约 $98$--$102\,\mathrm{ms/step}$。速度误差 RMS 在前 40 步由约 $5.34$ 变化到 $5.80$，随后继续随振荡变化；200 步内状态保持有限。单 shell 120 步测试中，Taylor1 约 $56.14\,\mathrm{ms/step}$，精确递推约 $62.54\,\mathrm{ms/step}$，精确模式在该高曲率不规则构型上慢约 $11.4\%$。
+
 ## 1. 模型范围与坐标
 
 材料域记为
@@ -259,7 +351,7 @@ $$
 能量力场用这套插值重建 Gauss 点 pose。仓库里有两条不同的 surface mapping，不能混淆：
 
 * `ShellGaussPointMapping` 从 strain 状态重建采样点。当前它的 `applyJ` 返回零，`applyJT` 也是空的，所以它只是显示/诊断映射，不是交互映射。
-* `CylinderShellFrameMapping` 从 frame 中心线映射到采样表面，并且有 `applyJ` 和 `applyJT`。示例中的碰撞和基于 frame 的交互用的是它。它在几何上对相邻 frame center 进行仿射插值，但它本身不是第二套独立的壳能量离散。
+* `ShellFrameMapping` 从 frame 中心线映射到采样表面，并且有 `applyJ` 和 `applyJT`。示例中的碰撞和基于 frame 的交互用的是它。它在几何上对相邻 frame center 进行仿射插值，但它本身不是第二套独立的壳能量离散。
 
 物理壳能量始终从 rod PCS pose 和上面的 director geodesic 插值计算，而不是从渲染网格计算。
 
@@ -464,11 +556,7 @@ K_{\mathrm{geo}}=
 S_{g,i}\frac{\partial^2\Xi_{g,i}}{\partial q^2}.
 $$
 
-在该 component 中：
-
-* `useEnergyGradientResidual=true` 表示使用 $B_g^TH\Delta\Xi_g$。
-* `useGeometricStiffness=true` 表示在支持的路径上启用基于 zeta 的几何项。
-* 默认的 energy-gradient 路径使用的是与之匹配的材料切线，但它不是把所有 $K_{\mathrm{geo}}$ 都装配出来的完整 Newton Hessian。
+该 component 固定使用能量梯度残差及其材料切线，不再提供 zeta 残差或几何刚度开关。它不是包含所有二阶项的完整 Newton Hessian。
 
 这一区分很重要：残差可以是非线性且物理正确的，但隐式切线仍可以是受控近似。
 
@@ -613,7 +701,7 @@ global Vec6d shell state q
   -> CosseratMass
 
 Rigid3d rod frames
-  -> CylinderShellFrameMapping -> collision / interactive sampled surface
+  -> ShellFrameMapping -> collision / interactive sampled surface
 
 global Vec6d shell state q
   -> ShellGaussPointMapping -> diagnostic sampled surface only
@@ -625,7 +713,7 @@ global Vec6d shell state q
 | --- | --- | --- |
 | `Frames2StrainCosseratMapping` | frames -> rod strain | 机械交互桥梁 |
 | `StrainAssemblyMapping` | rod strains -> global $q$ | 拼接与转置拆分 |
-| `CylinderShellFrameMapping` | frames -> surface points | 碰撞/交互表面；有 `applyJ` 和 `applyJT` |
+| `ShellFrameMapping` | frames -> surface points | 碰撞/交互表面；有 `applyJ` 和 `applyJT` |
 | `ShellGaussPointMapping` | $q$ -> surface points | 仅诊断几何；当前 `applyJ=0`，`applyJT=0` |
 
 `Frames2StrainCosseratMapping::applyJ` 把 frame 速度映射到 strain 速度；`applyJT` 把 shell/strain 力返回到 frame。因此，鼠标或 SOFA 力只要施加在有效的 rod frame 上，就会进入同一套广义方程。
@@ -968,7 +1056,7 @@ $$
 
 ### 17.4 surface mapping 层及其对交互的影响
 
-`CylinderShellFrameMapping` 用两条相邻 frame centerline 采样一条 strip。对轴向样本 $a\in[0,1]$ 和横向样本 $\lambda\in[0,1]$，显示/碰撞位置为
+`ShellFrameMapping` 用两条相邻 frame centerline 采样一条 strip。对轴向样本 $a\in[0,1]$ 和横向样本 $\lambda\in[0,1]$，显示/碰撞位置为
 
 $$
 p_0=(1-a)r_{0,k}+ar_{0,k+1},
@@ -1076,8 +1164,6 @@ SOFA 传入的 `kFactorIncludingRayleighDamping(...)` 会在隐式积分器组�
 
 | 数据项 | 含义 | 不表示 |
 | --- | --- | --- |
-| `useEnergyGradientResidual` | 用 $B^TH\Delta\Xi$ 作为内部残差 | 所有二阶导数都已经存在 |
-| `useGeometricStiffness` | 在支持的路径上请求可用的 zeta-based 几何项 | 冻结当前几何 |
 | `cacheTangentOnForce` | 当 `addForce` 已经有当前状态时，顺便计算/缓存切线 | 改变 residual 或材料定律 |
 
 这个缓存只是性能优化。状态一变就会失效，它不是初始刚度近似。
@@ -1222,7 +1308,7 @@ $$
 
 ```text
 collision point force
-  -> CylinderShellFrameMapping::applyJT
+  -> ShellFrameMapping::applyJT
   -> Rigid3d frame wrench
   -> Frames2StrainCosseratMapping::applyJT
   -> rod strain force

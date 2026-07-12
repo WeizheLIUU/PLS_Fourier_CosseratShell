@@ -48,6 +48,8 @@ using Tensor6 = Cosserat::shell::Tensor6;
 using Transform = Cosserat::shell::Transform;
 using Cosserat::shell::adSE3;
 using Cosserat::shell::activeDofs;
+using Cosserat::shell::rightJacobianDirectionalSE3;
+using Cosserat::shell::rightJacobianSE3;
 using Cosserat::shell::activePositions;
 using Cosserat::shell::addLocalDxiNT;
 using Cosserat::shell::addDenseBlock;
@@ -132,6 +134,9 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_drillingAlpha(initData(&d_drillingAlpha, Real(0.05), "drillingAlpha", "Drilling inertia coefficient."))
 	, d_massScale(initData(&d_massScale, Real(80.0), "massScale", "Scalar multiplier for the zeta-projected mass."))
+	, d_inertiaKinematics(initData(&d_inertiaKinematics, std::string("taylor1_zeta"), "inertiaKinematics",
+								  "Inertial kinematics: 'taylor1_zeta' (existing implementation) or "
+								  "'exact_recursive' (exact SE(3) adjoint/right-Jacobian recursion)."))
 	, d_enableConsistentGravity(initData(&d_enableConsistentGravity, false, "enableConsistentGravity",
 										 "Assemble root gravity with the same shell Gauss points, zeta Jacobian, and area inertia as the mass matrix."))
 	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, true, "enableConvectiveInertia",
@@ -178,6 +183,12 @@ template<typename DataTypes>
 void CosseratMass<DataTypes>::init()
 {
 	Inherit::init();
+	if (d_inertiaKinematics.getValue() != "taylor1_zeta"
+		&& d_inertiaKinematics.getValue() != "exact_recursive") {
+		msg_warning() << "Unknown inertiaKinematics='" << d_inertiaKinematics.getValue()
+					  << "'; using 'taylor1_zeta'.";
+		d_inertiaKinematics.setValue("taylor1_zeta");
+	}
 	m_impl->configure(*this);
 	if (d_useBaseFrameStatesInAssembly.getValue()
 		&& d_assembleBaseFrameMass.getValue()
@@ -628,7 +639,6 @@ void registerCosseratMass(sofa::core::ObjectFactory *factory)
 	factory->registerObjects(
 			sofa::core::ObjectRegistrationData(
 					"Cosserat shell zeta-projected mass and convective inertia.")
-					.addAlias("RouteCZetaMass")
 					.add<sofa::component::mass::CosseratMass<sofa::defaulttype::Vec6Types>>(true));
 }
 

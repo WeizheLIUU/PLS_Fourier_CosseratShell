@@ -18,17 +18,17 @@ from shell_scene.parameters import (
 )
 
 GEOMETRY = ShellGeometry(GeometryParameters(
-    rods=8, sections=16, transverse_refinement=1, radius=0.05, rod_radius=0.005,
+    rods=8, sections=3, transverse_refinement=1, radius=0.05, rod_radius=0.005,
     mode="cylinder", closed=True, width=0.10, length=1.0, samples_per_strip=2, samples_per_section=2,
 ))
 DYNAMICS = DynamicsParameters(
     time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.1,
-    rayleigh_stiffness=0.2, gravity=(0.0, 0.0, -40.0),
+    rayleigh_stiffness=0.05, gravity=(0.0, 0.0, -40),
 )
 MASS = MassParameters(density=1.0, thickness=0.01, drilling_alpha=1.0, cylinder_scale=8.0, plate_scale=20.0,
                       consistent_shell_gravity=True)  # options: True = shell Gauss gravity; False = disabled
 MATERIAL = MaterialParameters(
-    cylinder_young_modulus=2.0e3, plate_young_modulus=2.0e5, poisson_ratio=0.3,
+    cylinder_young_modulus=2.0e4, plate_young_modulus=2.0e5, poisson_ratio=0.3,
     thickness=0.01, shear_correction=5.0 / 6.0, drilling_correction=0.7,
     constitutive_model="six_parameter",  # options: "six_parameter", "legacy"
 )
@@ -180,18 +180,6 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
-        constitutiveModel=MATERIAL.constitutive_model,
-        parallelAssembly=ASSEMBLY.parallel,
-        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
-        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
-        drawStrainEnergy=VISUAL.draw_forcefield_colors,
-        drawColorQuantity=VISUAL.color_quantity,
-        drawAutoRange=True,
-        drawEnergyMin=VISUAL.color_range[0],
-        drawEnergyMax=VISUAL.color_range[1],
-        drawOverlayAlpha=VISUAL.color_alpha,
-        drawSamplesPerSection=VISUAL.color_samples_per_section,
-        drawSamplesPerStrip=VISUAL.color_samples_per_strip,
     )
 
     shell_q.addObject(
@@ -211,9 +199,6 @@ def createScene(root):
         drillingAlpha=MASS.drilling_alpha,
         massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
         enableConsistentGravity=MASS.consistent_shell_gravity,
-        parallelAssembly=ASSEMBLY.parallel,
-        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
-        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
     )
 
     shell = solver.addChild("shell_surface")
@@ -243,8 +228,6 @@ def createScene(root):
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=GEOMETRY.is_closed,
         drawPoints=False,
-        drawPointSize=0.1,
-        color=[0.2, 0.6, 1.0, 0.8],
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

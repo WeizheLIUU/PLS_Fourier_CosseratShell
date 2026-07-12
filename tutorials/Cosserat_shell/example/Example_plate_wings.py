@@ -377,7 +377,6 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
-        constitutiveModel=MATERIAL.constitutive_model,
         useBaseFrameStatesInAssembly=BASE["states_are_independent"],
         baseFrameStatesAreIndependent=BASE["states_are_independent"],
         assembleBaseFrameForces=BASE["assemble_forces"],
@@ -437,8 +436,6 @@ def createScene(root):
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=GEOMETRY.is_closed,
         drawPoints=False,
-        drawPointSize=0.1,
-        color=[0.2, 0.6, 1.0, 0.8],
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

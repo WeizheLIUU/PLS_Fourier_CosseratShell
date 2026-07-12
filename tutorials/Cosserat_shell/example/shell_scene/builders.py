@@ -118,7 +118,6 @@ def add_shell_material(parent, *, geometry, material, name="shell_force", **extr
         shellThickness=material["thickness"],
         shearCorrection=material["shear_correction"],
         drillingCorrection=material["drilling_correction"],
-        constitutiveModel=material.get("constitutive_model", "six_parameter"),
         **extra,
     )
 

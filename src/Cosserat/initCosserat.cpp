@@ -56,7 +56,7 @@ namespace Cosserat {
 	extern void registerStrainAssemblyMapping(sofa::core::ObjectFactory *factory);
 	extern void registerRodCenterlineMapping(sofa::core::ObjectFactory *factory);
 	extern void registerShellGaussPointMapping(sofa::core::ObjectFactory *factory);
-	extern void registerCylinderShellFrameMapping(sofa::core::ObjectFactory *factory);
+	extern void registerShellFrameMapping(sofa::core::ObjectFactory *factory);
 	extern void registerShellHookeLawForceField(sofa::core::ObjectFactory *factory);
 	extern void registerShellFrameGravityForceField(sofa::core::ObjectFactory *factory);
 	extern void registerShellPointWrenchForceField(sofa::core::ObjectFactory *factory);
@@ -117,7 +117,7 @@ namespace Cosserat {
 		registerStrainAssemblyMapping(factory);
 		registerRodCenterlineMapping(factory);
 		registerShellGaussPointMapping(factory);
-		registerCylinderShellFrameMapping(factory);
+		registerShellFrameMapping(factory);
 		registerShellHookeLawForceField(factory);
 		registerShellFrameGravityForceField(factory);
 		registerShellPointWrenchForceField(factory);

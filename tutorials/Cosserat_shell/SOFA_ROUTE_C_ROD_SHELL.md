@@ -465,19 +465,7 @@ SHELL_DRILLING_CORRECTION = 1
 
 ## 8. 当前保留的弹性残差和切线
 
-当前稳定模型在 scene 中开启：
-
-```python
-SHELL_ENERGY_GRADIENT_RESIDUAL = True
-```
-
-对应 C++ data:
-
-```cpp
-useEnergyGradientResidual
-```
-
-这个模式下，残差直接由能量对 PCS strain 的一阶导数得到。定义：
+残差直接由能量对 PCS strain 的一阶导数得到。定义：
 
 $$
 S_g=H\Delta\Xi_g,
@@ -522,15 +510,6 @@ ShellHookeLawForceField.cpp::addCompactForce()
 ShellHookeLawForceField.cpp::addCompactMaterialTangentToBlocks()
 ```
 
-当前模式下旧的 zeta 几何刚度不会加入：
-
-```cpp
-if (needGeometric && !useEnergyGradientResidual)
-    addCompactGeometricTangentToBlocks(...);
-```
-
-原因是旧的几何刚度是为旧 zeta 残差写的。如果把旧 \(K_{\mathrm{geo}}\) 加到当前能量梯度残差上，会造成残差和切线不一致，容易产生非物理负模态。
-
 完整一致的二阶切线理论上应该是：
 
 $$
@@ -560,32 +539,6 @@ R(q)=\sum_g w_g B_{\mathrm{pcs}}(q)^T H(\Xi(q)-\Xi_0).
 $$
 
 只是切线没有加入精确的二阶几何 Hessian 项。
-
-## 9. 旧 zeta 弹性路径为什么保留但不用作默认
-
-代码里仍保留旧路径，便于诊断和对比：
-
-```cpp
-useEnergyGradientResidual = false
-```
-
-旧残差近似是：
-
-$$
-R_\zeta
-=
-B_\zeta^T S.
-$$
-
-旧 material tangent 不是纯 zeta，而是混合了 \(B_\zeta\) 和 \(B_{\mathrm{pcs}}\)：
-
-$$
-K_{\mathrm{old,mat}}
-\sim
-B_\zeta^T H B_{\mathrm{pcs}}.
-$$
-
-旧几何刚度也是按这条 zeta 路径推导的。这个路径速度快，但残差不严格等于当前能量 \(E(q)\) 的梯度。在一些 twist/moment 测试里会出现假负模态，所以当前运行模型不再采用它。
 
 ## 10. 质量矩阵
 
@@ -1059,7 +1012,7 @@ CONVECTIVE_AD = True
 python external/Cosserat/tutorials/getting_started/frames2strain_tutorials/route_c_cylinder_standalone/example/validate_sofa_route_c_diagnostics.py
 ```
 
-这个脚本用于比较 SOFA C++ 和 Python 原型中的 force/tangent/energy/mass/gravity/convective/point wrench 数值。注意：它默认仍可覆盖旧诊断路径，具体要看脚本里是否显式设置 `useEnergyGradientResidual`。验证当前 scene 的运行稳定性，最好直接跑 scene 的长步数测试或在 `runSofa` 里观察。
+这个脚本用于比较 SOFA C++ 和 Python 原型中的 force/tangent/energy/mass/gravity/convective/point wrench 数值。验证当前 scene 的运行稳定性，最好直接跑 scene 的长步数测试或在 `runSofa` 里观察。
 
 twist/moment 模态诊断：
 

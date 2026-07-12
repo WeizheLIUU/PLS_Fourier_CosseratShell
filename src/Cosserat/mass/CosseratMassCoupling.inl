@@ -55,8 +55,8 @@
 			const StripAssemblyContext &context = stripContexts[gp.strip];
 			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
-			const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-			const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+			const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+			const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
 			const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
 			const MatX6d zRight = gp.lambda * z1.zeta;
 			MatX6d wLeft = zLeft;
@@ -209,8 +209,8 @@
 			const Eigen::VectorXd qdotRight = velocityContext.qdotRight.size() == rodDofCount()
 												 ? velocityContext.qdotRight
 												 : rodSegment(qdot, right);
-			const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-			const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+			const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+			const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
 			const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
 			const MatX6d zRight = gp.lambda * z1.zeta;
 
@@ -219,11 +219,11 @@
 			if (includeZDot
 				&& velocityContext.zetaDotLeftRodStarts.size() == nSections
 				&& velocityContext.zetaDotRightRodStarts.size() == nSections) {
-				zLeftDot = (1.0 - gp.lambda) * zetaTaylor1DirectionalRodAtGauss(
+				zLeftDot = (1.0 - gp.lambda) * zetaDirectionalRodAtGauss(
 						q, qdotLeft, left, gp,
 						context.firstCompactLeft->starts,
 						velocityContext.zetaDotLeftRodStarts).zetaDot;
-				zRightDot = gp.lambda * zetaTaylor1DirectionalRodAtGauss(
+				zRightDot = gp.lambda * zetaDirectionalRodAtGauss(
 						q, qdotRight, right, gp,
 						context.firstCompactRight->starts,
 						velocityContext.zetaDotRightRodStarts).zetaDot;

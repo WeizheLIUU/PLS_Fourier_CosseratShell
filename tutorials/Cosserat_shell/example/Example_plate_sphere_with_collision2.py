@@ -27,7 +27,7 @@ def _env_float(name, default):
     return float(value)
 
 
-N_RODS = 10
+N_RODS = 6
 N_SECTIONS = 10
 TRANSVERSE_REFINEMENT = 1
 
@@ -41,8 +41,8 @@ LENGTH = 1
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
-RAYLEIGH_MASS = _env_float("COS_SHELL_RAYLEIGH_MASS", 0.05)
-RAYLEIGH_STIFFNESS = _env_float("COS_SHELL_RAYLEIGH_STIFFNESS", 0.05)
+RAYLEIGH_MASS = _env_float("COS_SHELL_RAYLEIGH_MASS", 0.15)
+RAYLEIGH_STIFFNESS = _env_float("COS_SHELL_RAYLEIGH_STIFFNESS", 0.15)
 SHOW_RIGID_FRAMES = True
 SHOW_ROD_CENTERLINES = True
 RIGID_FRAME_SCALE = 0.01
@@ -61,7 +61,7 @@ SHELL_DOUBLE_SIDED_TRIANGLES = _env_bool("COS_SHELL_DOUBLE_SIDED_TRIANGLES", Fal
 SHELL_COLLISION_GROUP = ROD_COLLISION_GROUP
 COLLISION_ALARM_DISTANCE = _env_float("COS_SHELL_ALARM_DISTANCE", 0.02)
 COLLISION_CONTACT_DISTANCE = _env_float("COS_SHELL_CONTACT_DISTANCE", 0.003)
-COLLISION_FRICTION_COEFFICIENT = _env_float("COS_SHELL_COLLISION_MU", 0.1)
+COLLISION_FRICTION_COEFFICIENT = _env_float("COS_SHELL_COLLISION_MU", 0.8)
 FLOOR_ENABLED = False
 FLOOR_COLLISION_ENABLED = True
 FLOOR_LINE_COLLISION = False
@@ -69,7 +69,7 @@ FLOOR_POINT_COLLISION = False
 FLOOR_Z = -0.1
 FLOOR_SIZE = 0.8
 FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
-SPHERE_POSITION = [0.75, 0.0, -0.12]
+SPHERE_POSITION = [0.75, 0.0, -0.22]
 SPHERE_RADIUS = 0.1
 SPHERE_VISUAL_RINGS = 12
 SPHERE_VISUAL_SEGMENTS = 24
@@ -122,7 +122,7 @@ PLATE_MASS_SCALE = 1.0
 FRAME_INTERACTION_RIGID_INERTIA = _env_bool("COS_FRAME_INTERACTION_RIGID_INERTIA", False)
 
 SHELL_YOUNG_MODULUS = 2.0e5
-PLATE_YOUNG_MODULUS = 2.0e4
+PLATE_YOUNG_MODULUS = 2.0e3
 SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.01
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
@@ -695,7 +695,7 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
             selfCollision=False,
         )
     collision_node.addObject(
-        "CylinderShellFrameMapping",
+        "ShellFrameMapping",
         template="Rigid3d,Vec3d",
         name="shell_frame_collision_mapping",
         input=" ".join(frame_state_paths),
@@ -703,9 +703,6 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
         samplesPerStrip=SAMPLES_PER_STRIP,
         samplesPerSection=SAMPLES_PER_SECTION,
         closed=_effective_shell_closed(),
-        drawShell=False,
-        drawPointSize=0.1,
-        color=[0.0, 0.9, 0.2, 0.8],
     )
     return collision_node
 
@@ -1059,7 +1056,6 @@ def createScene(root):
         shellThickness=SHELL_THICKNESS,
         shearCorrection=SHELL_SHEAR_CORRECTION,
         drillingCorrection=SHELL_DRILLING_CORRECTION,
-        constitutiveModel=SHELL_CONSTITUTIVE_MODEL,
         useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
         assembleBaseFrameForces=SHELL_ASSEMBLE_BASE_FRAME_FORCES,
@@ -1163,9 +1159,6 @@ def createScene(root):
             samplesPerSection=SAMPLES_PER_SECTION,
             useExplicitBaseFrame=USE_EXPLICIT_BASE_FRAME,
             closed=_effective_shell_closed(),
-            drawShell=False,
-            drawPointSize=0.1,
-            color=[0.2, 0.6, 1.0, 0.8],
         )
         if not USE_FRAME0_AS_BASE:
             if common_base_mo is not None and not USE_MAPPED_COMMON_BASES:
@@ -1174,7 +1167,7 @@ def createScene(root):
             else:
                 shell_mapping_kwargs["input"] = " ".join(frame_state_paths + dynamic_base_state_paths)
             shell_mapping_kwargs["baseInputOffset"] = _n_rods()
-        shell.addObject("CylinderShellFrameMapping", **shell_mapping_kwargs)
+        shell.addObject("ShellFrameMapping", **shell_mapping_kwargs)
         shell_collision = _add_shell_collision(shell, shell_mo)
         shell_collision_mo = shell_collision.shell_collision_points if shell_collision is not None else None
 
@@ -1222,8 +1215,6 @@ def createScene(root):
             samplesPerSection=SAMPLES_PER_SECTION,
             closed=_effective_shell_closed(),
             drawPoints=False,
-            drawPointSize=0.1,
-            color=[0.2, 0.6, 1.0, 0.8],
         )
         if SHELL_DYNAMIC_BASE_STATES:
             if common_base_mo is not None and not USE_FRAME0_AS_BASE and not USE_MAPPED_COMMON_BASES:

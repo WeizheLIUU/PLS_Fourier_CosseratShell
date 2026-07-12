@@ -189,6 +189,29 @@ inline Mat6d rightJacobianSE3(const Vec6d &xi)
 	return J;
 }
 
+inline Mat6d rightJacobianDirectionalSE3(const Vec6d &xi, const Vec6d &direction)
+{
+	const Mat6d A = adSE3(xi);
+	const Mat6d dA = adSE3(direction);
+	Mat6d derivative = Mat6d::Zero();
+	std::array<Mat6d, 13> powers;
+	powers[0] = Mat6d::Identity();
+	for (int n = 1; n <= 12; ++n)
+		powers[static_cast<std::size_t>(n)] = powers[static_cast<std::size_t>(n - 1)] * A;
+	double sign = -1.0;
+	double fact = 1.0;
+	for (int n = 1; n <= 12; ++n) {
+		fact *= static_cast<double>(n + 1);
+		Mat6d dPower = Mat6d::Zero();
+		for (int k = 0; k < n; ++k)
+			dPower.noalias() += powers[static_cast<std::size_t>(k)] * dA
+								* powers[static_cast<std::size_t>(n - 1 - k)];
+		derivative.noalias() += (sign / fact) * dPower;
+		sign *= -1.0;
+	}
+	return derivative;
+}
+
 inline Mat6d adjointSE3FromPose(const Mat3d &R, const Vec3d &r)
 {
 	Mat6d Ad = Mat6d::Zero();

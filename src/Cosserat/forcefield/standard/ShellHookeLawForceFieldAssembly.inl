@@ -26,13 +26,6 @@
 									owner.d_shearCorrection.getValue(),
 									owner.d_drillingCorrection.getValue(),
 									owner.d_constitutiveModel.getValue());
-		useEnergyGradientResidual = owner.d_useEnergyGradientResidual.getValue();
-		for (int c = 0; c < 6; ++c) {
-			Vec6d e = Vec6d::Zero();
-			e[c] = 1.0;
-			adBasisMatrices[static_cast<std::size_t>(c)] = adSE3(e);
-		}
-
 		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
 		for (unsigned int i = 0; i <= nSections; ++i)
 			xNodes[i] = length * static_cast<double>(i) / static_cast<double>(nSections);
@@ -140,7 +133,6 @@
 		{
 			assemblyCacheValid = false;
 			assemblyCacheHasTangent = false;
-			assemblyCacheGeometric = false;
 			assemblyCacheBaseTerms = false;
 			assemblyCacheBaseTangent = false;
 			assemblyCacheX.clear();
@@ -196,7 +188,6 @@
 
 			const AssemblyResult &assembleCached(const VecCoord &x,
 											 const bool needTangent,
-											 const bool needGeometric,
 											 const ShellHookeLawForceField<DataTypes> &owner)
 			{
 				const std::vector<Transform> bases = currentRodBases(
@@ -208,21 +199,18 @@
 								  && sameBases(assemblyCacheBases, bases)
 								  && assemblyCacheBaseTerms == needBaseTerms
 								  && assemblyCacheBaseTangent == needBaseTangent
-								  && (!needTangent || (assemblyCacheHasTangent && assemblyCacheGeometric == needGeometric));
+								  && (!needTangent || assemblyCacheHasTangent);
 				if (!cacheUsable) {
-					assemblyCache = assemble(x, bases, needTangent, needGeometric, needBaseTerms, needBaseTangent);
+					assemblyCache = assemble(x, bases, needTangent, needBaseTerms, needBaseTangent);
 					assemblyCacheX = x;
 					assemblyCacheBases = bases;
 					assemblyCacheValid = true;
 					assemblyCacheHasTangent = needTangent;
-					assemblyCacheGeometric = needGeometric;
 					assemblyCacheBaseTerms = needBaseTerms;
 					assemblyCacheBaseTangent = needBaseTangent;
 			}
 			return assemblyCache;
 		}
-
-	using SecondTrace = Cosserat::shell::PcsSecondTrace;
 
 	using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
 
@@ -244,7 +232,6 @@
 
 	struct RodCompactTrace {
 		std::vector<MatX6d> exactStarts;
-		SecondTrace second;
 	};
 
 	using RodCompactTraceCache = std::vector<RodCompactTrace>;
@@ -260,14 +247,6 @@
 	std::vector<std::array<int, 6>> rightSectionLocals;
 	FirstTrace exactLeft;
 		FirstTrace exactRight;
-		FirstTrace taylorLeft;
-		FirstTrace taylorRight;
-		std::vector<MatX6d> exactCompactLeftStarts;
-		std::vector<MatX6d> exactCompactRightStarts;
-		SecondTrace secondLeft;
-		SecondTrace secondRight;
-		SecondTrace secondCompactLeft;
-		SecondTrace secondCompactRight;
 		const RodCompactTrace *leftCompact = nullptr;
 		const RodCompactTrace *rightCompact = nullptr;
 	};
@@ -275,7 +254,6 @@
 		AssemblyResult assemble(const VecCoord &x,
 								const std::vector<Transform> &bases,
 								const bool needTangent,
-								const bool needGeometric,
 								const bool needBaseTerms,
 								const bool needBaseTangent) const
 		{
@@ -284,26 +262,22 @@
 
 			const auto q = toSectionStrains(x, nRods, nSections);
 			const auto starts = Cosserat::shell::rodStartPoses(q, bases, rodXNodes);
-		const AdCache adCache = buildAdCache(q);
-		const ExactStepCache exactSteps = needTangent ? buildExactStepCache(q) : ExactStepCache{};
-		const ExactPointCache exactPointSteps = needTangent ? buildExactPointStepCache(q, starts) : ExactPointCache{};
-		const RodPointCache rodPointStates = needTangent
-												? rodPointCacheFromExactPointSteps(exactPointSteps)
-												: buildRodPointCache(q, starts);
-		const RodCompactTraceCache compactTraceCache =
-				needTangent ? buildRodCompactTraceCache(q, adCache, exactSteps) : RodCompactTraceCache{};
+		const ExactStepCache exactSteps = buildExactStepCache(q);
+		const ExactPointCache exactPointSteps = buildExactPointStepCache(q, starts);
+		const RodPointCache rodPointStates = rodPointCacheFromExactPointSteps(exactPointSteps);
+		const RodCompactTraceCache compactTraceCache = buildRodCompactTraceCache(q, exactSteps);
 		std::vector<StripAssemblyContext> stripContexts;
 		stripContexts.reserve(stripCount());
 		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			stripContexts.push_back(buildStripContext(q, adCache, strip, needTangent, exactSteps, compactTraceCache));
+			stripContexts.push_back(buildStripContext(strip, compactTraceCache));
 		}
 
 			if (shouldUseParallelAssembly(needTangent)) {
-				result = assembleParallel(q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
-										  needTangent, needGeometric, useTangentBlocks, needBaseTerms, needBaseTangent, bases);
+				result = assembleParallel(q, starts, rodPointStates, exactPointSteps, stripContexts,
+										  needTangent, useTangentBlocks, needBaseTerms, needBaseTangent, bases);
 			} else {
-				addGaussRange(result, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
-							  needTangent, needGeometric, needBaseTerms, needBaseTangent, bases, 0, gaussPoints.size());
+				addGaussRange(result, q, starts, rodPointStates, exactPointSteps, stripContexts,
+							  needTangent, needBaseTerms, needBaseTangent, bases, 0, gaussPoints.size());
 			}
 			return result;
 			}
@@ -316,29 +290,7 @@ private:
 		Vec12d S = Vec12d::Zero();
 		Mat12d materialH = Mat12d::Zero();
 		Mat12x Bpcs;
-		Mat12x Bzeta;
-		MatX6d zeta;
-		MatX6d compactZetaLeft;
-		MatX6d compactZetaRight;
-		MatX6d compactBzeta1Left;
-		MatX6d compactBzeta1Right;
-		MatX6d compactBzeta2Left;
-		MatX6d compactBzeta2Right;
-		Tensor6 Z;
-		Tensor6 dZdx1;
-		Tensor6 dZdx2;
-		Tensor6 compactZLeft;
-		Tensor6 compactZRight;
-		Tensor6 compactDZdx1Left;
-		Tensor6 compactDZdx1Right;
-		Tensor6 compactDZdx2Left;
-		Tensor6 compactDZdx2Right;
-		Mat6d Axi1 = Mat6d::Zero();
-		Mat6d Axi2 = Mat6d::Zero();
 		Eigen::Index compactRows = 0;
-		double compactLeftScale = 1.0;
-		double compactRightScale = 0.0;
-		double compactInvH = 1.0;
 	};
 
 	AssemblyResult makeEmptyAssembly(const bool needTangent,
@@ -391,12 +343,10 @@ private:
 	void addGaussContribution(AssemblyResult &result,
 							  const SectionStrains &q,
 							  const StartPoses &starts,
-							  const AdCache &adCache,
 							  const RodPointCache &rodPointStates,
 							  const ExactPointCache &exactPointSteps,
 							  const std::vector<StripAssemblyContext> &stripContexts,
 							  const bool needTangent,
-							  const bool needGeometric,
 								  const bool needBaseTerms,
 								  const bool needBaseTangent,
 								  const std::vector<Transform> &bases,
@@ -419,15 +369,15 @@ private:
 
 		const auto &context = stripContexts[gp.strip];
 		if (needTangent) {
-			Cache cache = buildCacheSecond(q, starts, adCache, exactPointSteps, gp, state, context, S);
+			Cache cache = buildCacheSecond(q, starts, exactPointSteps, gp, state, context, S);
 			cache.materialH = Hg;
-			addForceAndTangent(result, gp.weight, context, cache, needGeometric);
+			addForceAndTangent(result, gp.weight, context, cache);
 				if (needBaseTerms && needBaseTangent)
 					addBaseForceAndTangent(result, gp.weight, context, cache, state, bases, Hg, q, gp);
 				else if (needBaseTerms)
 					addBaseForceOnly(result, gp.weight, context, state, bases, S, q, gp);
 		} else {
-			Cache cache = buildCacheFirst(q, starts, adCache, gp, state, context, S);
+			Cache cache = buildCacheSecond(q, starts, exactPointSteps, gp, state, context, S);
 			cache.materialH = Hg;
 			addForceOnly(result, gp.weight, context.active, cache);
 			if (needBaseTerms)
@@ -438,12 +388,10 @@ private:
 	void addGaussRange(AssemblyResult &result,
 					   const SectionStrains &q,
 					   const StartPoses &starts,
-					   const AdCache &adCache,
 					   const RodPointCache &rodPointStates,
 					   const ExactPointCache &exactPointSteps,
 					   const std::vector<StripAssemblyContext> &stripContexts,
 					   const bool needTangent,
-					   const bool needGeometric,
 					   const bool needBaseTerms,
 					   const bool needBaseTangent,
 					   const std::vector<Transform> &bases,
@@ -451,18 +399,16 @@ private:
 					   const std::size_t end) const
 	{
 		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex)
-			addGaussContribution(result, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
-								 needTangent, needGeometric, needBaseTerms, needBaseTangent, bases, gpIndex);
+			addGaussContribution(result, q, starts, rodPointStates, exactPointSteps, stripContexts,
+								 needTangent, needBaseTerms, needBaseTangent, bases, gpIndex);
 	}
 
 		AssemblyResult assembleParallel(const SectionStrains &q,
 										const StartPoses &starts,
-										const AdCache &adCache,
 										const RodPointCache &rodPointStates,
 										const ExactPointCache &exactPointSteps,
 										const std::vector<StripAssemblyContext> &stripContexts,
 										const bool needTangent,
-										const bool needGeometric,
 										const bool useTangentBlocks,
 										const bool needBaseTerms,
 										const bool needBaseTangent,
@@ -477,12 +423,12 @@ private:
 			for (std::size_t begin = 0; begin < n; begin += chunkSize) {
 				const std::size_t end = std::min(n, begin + chunkSize);
 				futures.emplace_back(std::async(std::launch::async,
-					[this, &q, &starts, &adCache, &rodPointStates, &exactPointSteps, &stripContexts,
-					 &bases, needTangent, needGeometric, useTangentBlocks, needBaseTerms,
+					[this, &q, &starts, &rodPointStates, &exactPointSteps, &stripContexts,
+					 &bases, needTangent, useTangentBlocks, needBaseTerms,
 					 needBaseTangent, begin, end]() {
 						AssemblyResult local = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);
-						addGaussRange(local, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
-										  needTangent, needGeometric, needBaseTerms, needBaseTangent, bases, begin, end);
+						addGaussRange(local, q, starts, rodPointStates, exactPointSteps, stripContexts,
+										  needTangent, needBaseTerms, needBaseTangent, bases, begin, end);
 						return local;
 					}));
 			}
@@ -550,11 +496,6 @@ private:
 				}
 			}
 		}
-	}
-
-	AdCache buildAdCache(const SectionStrains &q) const
-	{
-		return Cosserat::shell::buildAdCache(q);
 	}
 
 	double stripWidth(const unsigned int strip) const

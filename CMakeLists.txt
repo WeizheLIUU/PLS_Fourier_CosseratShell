@@ -59,8 +59,8 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.inl
   ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.h
   ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.inl
-  ${SRC_ROOT_DIR}/mapping/CylinderShellFrameMapping.h
-  ${SRC_ROOT_DIR}/mapping/CylinderShellFrameMapping.inl
+  ${SRC_ROOT_DIR}/mapping/ShellFrameMapping.h
+  ${SRC_ROOT_DIR}/mapping/ShellFrameMapping.inl
   ${SRC_ROOT_DIR}/mapping/BaseCosseratMapping.h
   ${SRC_ROOT_DIR}/mapping/BaseCosseratMapping.inl
   ${SRC_ROOT_DIR}/mapping/DiscreteCosseratMapping.h
@@ -107,7 +107,7 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/mapping/StrainAssemblyMapping.cpp
     ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.cpp
     ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.cpp
-    ${SRC_ROOT_DIR}/mapping/CylinderShellFrameMapping.cpp
+    ${SRC_ROOT_DIR}/mapping/ShellFrameMapping.cpp
 
     ${SRC_ROOT_DIR}/mapping/DiscreteCosseratMapping.cpp
     # ${SRC_ROOT_DIR}/mapping/DiscreteDynamicCosseratMapping.cpp

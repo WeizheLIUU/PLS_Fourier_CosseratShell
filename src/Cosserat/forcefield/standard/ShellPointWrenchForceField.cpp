@@ -925,7 +925,6 @@ void registerShellPointWrenchForceField(sofa::core::ObjectFactory *factory)
 	factory->registerObjects(
 			sofa::core::ObjectRegistrationData(
 					"Endpoint point wrench force field using Taylor1 zeta, exact pose zeta and follower-load tangent.")
-					.addAlias("RouteCPointWrenchForceField")
 					.add<sofa::component::forcefield::ShellPointWrenchForceField<
 							sofa::defaulttype::Vec6Types>>(true));
 }

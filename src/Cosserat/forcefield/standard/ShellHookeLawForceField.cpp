@@ -49,14 +49,11 @@ using Mat12d = Eigen::Matrix<double, 12, 12>;
 using Mat12x = Eigen::Matrix<double, 12, Eigen::Dynamic>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
-using AdCache = std::vector<std::vector<Mat6d>>;
 using RodState = Cosserat::shell::RodState;
 using SectionStrains = Cosserat::shell::SectionStrains;
 using StartPoses = Cosserat::shell::StartPoses;
-using Tensor6 = Cosserat::shell::Tensor6;
 using Transform = Cosserat::shell::Transform;
 using Cosserat::shell::adjointExpSE3;
-using Cosserat::shell::adSE3;
 using Cosserat::shell::activeDofs;
 using Cosserat::shell::activePositions;
 using Cosserat::shell::addLocalDxiNT;
@@ -128,14 +125,6 @@ struct StripTopologyContext {
 	std::vector<std::array<int, 6>> rightSectionLocals;
 };
 
-struct ZetaSecond {
-	MatX6d zeta;
-	MatX6d dzetaDs;
-	Tensor6 Z;
-	Tensor6 dZDs;
-	MatX6d zetaStart;
-};
-
 struct ZetaFirst {
 	MatX6d zeta;
 	MatX6d dzetaDs;
@@ -199,18 +188,6 @@ sofa::type::Vec3 toSofaVec3(const Vec3d &v)
 							static_cast<SReal>(v[2]));
 }
 
-Vec6d adTVector(const Vec6d &xi, const Vec6d &S)
-{
-	const Vec3d w = xi.template segment<3>(0);
-	const Vec3d v = xi.template segment<3>(3);
-	const Vec3d a = S.template segment<3>(0);
-	const Vec3d b = S.template segment<3>(3);
-	Vec6d out;
-	out.template segment<3>(0) = a.cross(w) + b.cross(v);
-	out.template segment<3>(3) = b.cross(w);
-	return out;
-}
-
 } // namespace
 
 template<typename DataTypes>
@@ -242,12 +219,8 @@ template<typename DataTypes>
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_shearCorrection(initData(&d_shearCorrection, Real(5.0 / 6.0), "shearCorrection", "Transverse shear correction alpha_s."))
 	, d_drillingCorrection(initData(&d_drillingCorrection, Real(0.70), "drillingCorrection", "Drilling correction alpha_t."))
-	, d_constitutiveModel(initData(&d_constitutiveModel, std::string("legacy"), "constitutiveModel",
+	, d_constitutiveModel(initData(&d_constitutiveModel, std::string("six_parameter"), "constitutiveModel",
 									 "Constitutive matrix: 'legacy' or Python-compatible 'six_parameter'."))
-	, d_useGeometricStiffness(initData(&d_useGeometricStiffness, true, "useGeometricStiffness",
-									   "Add the zeta-residual geometric tangent Kgeo. The energy-gradient residual uses its matching material tangent."))
-	, d_useEnergyGradientResidual(initData(&d_useEnergyGradientResidual, true, "useEnergyGradientResidual",
-									   "Assemble the energy-gradient residual B^T H (Xi-Xi0) with its matching material tangent."))
 	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, true, "cacheTangentOnForce",
 									 "In addForce, also assemble and cache the exact tangent for reuse by implicit solvers."))
 	, d_parallelAssembly(initData(&d_parallelAssembly, true, "parallelAssembly",
@@ -354,7 +327,7 @@ void ShellHookeLawForceField<DataTypes>::init()
 	m_impl->buildReference(rest.size() == expectedEntries ? rest : pos);
 	if (d_enableDiagnostics.getValue() && pos.size() == expectedEntries) {
 		const bool diagnosticTangent = true;
-			const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, diagnosticTangent && d_useGeometricStiffness.getValue(), *this);
+			const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, *this);
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
 		writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
@@ -402,7 +375,7 @@ void ShellHookeLawForceField<DataTypes>::reinit()
 	m_impl->buildReference(rest.size() == expectedEntries ? rest : pos);
 	if (d_enableDiagnostics.getValue() && pos.size() == expectedEntries) {
 		const bool diagnosticTangent = true;
-			const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, diagnosticTangent && d_useGeometricStiffness.getValue(), *this);
+			const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, *this);
 		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
 		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
 		writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
@@ -433,7 +406,7 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 
 	const bool precomputeTangent = d_cacheTangentOnForce.getValue();
 	const AssemblyResult &assembled = m_impl->assembleCached(
-			x, precomputeTangent, precomputeTangent && d_useGeometricStiffness.getValue(), *this);
+			x, precomputeTangent, *this);
 	m_impl->addBaseForceToMultiVec(*this, fId, assembled, -1.0);
 }
 
@@ -456,7 +429,7 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 
 		const bool precomputeTangent = d_cacheTangentOnForce.getValue();
 		const AssemblyResult &assembled = m_impl->assembleCached(
-				x, precomputeTangent, precomputeTangent && d_useGeometricStiffness.getValue(), *this);
+				x, precomputeTangent, *this);
 	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
 	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 	if (d_enableDiagnostics.getValue()) {
@@ -490,7 +463,7 @@ void ShellHookeLawForceField<DataTypes>::addDForce(const sofa::core::MechanicalP
 		return;
 
 	const AssemblyResult &assembled = m_impl->assembleCached(
-			x, true, d_useGeometricStiffness.getValue(), *this);
+			x, true, *this);
 	if (!assembled.hasBaseTerms
 		|| assembled.qBaseTangent.size() == 0
 		|| assembled.baseQTangent.size() == 0
@@ -534,7 +507,7 @@ void ShellHookeLawForceField<DataTypes>::addDForce(const sofa::core::MechanicalP
 	if (x.size() != expectedEntries)
 		return;
 
-	const AssemblyResult &assembled = m_impl->assembleCached(x, true, d_useGeometricStiffness.getValue(), *this);
+	const AssemblyResult &assembled = m_impl->assembleCached(x, true, *this);
 	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
 	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 	if (d_enableDiagnostics.getValue()) {
@@ -575,7 +548,7 @@ void ShellHookeLawForceField<DataTypes>::addKToMatrix(
 	if (x.size() != expectedEntries)
 		return;
 
-	const AssemblyResult &assembled = m_impl->assembleCached(x, true, d_useGeometricStiffness.getValue(), *this);
+	const AssemblyResult &assembled = m_impl->assembleCached(x, true, *this);
 	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
 	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
 	if (d_enableDiagnostics.getValue()) {
@@ -608,7 +581,7 @@ double ShellHookeLawForceField<DataTypes>::getPotentialEnergy(const sofa::core::
 									  * d_nSections.getValue();
 		if (x.size() != expectedEntries)
 			return 0.0;
-		return m_impl->assembleCached(x, false, false, *this).energy;
+		return m_impl->assembleCached(x, false, *this).energy;
 	}
 
 template<typename DataTypes>
@@ -631,8 +604,7 @@ void registerShellHookeLawForceField(sofa::core::ObjectFactory *factory)
 {
 	factory->registerObjects(
 			sofa::core::ObjectRegistrationData(
-					"Cosserat shell Hooke force field with Gauss Xi reference, Taylor1 zeta, Bpcs, Kmat and Kgeo.")
-					.addAlias("RouteCShellHookeLawForceField")
+					"Cosserat shell Hooke force field with Gauss Xi reference, Bpcs, and Kmat.")
 					.add<sofa::component::forcefield::ShellHookeLawForceField<
 							sofa::defaulttype::Vec6Types>>(true));
 }

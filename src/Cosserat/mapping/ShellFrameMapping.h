@@ -16,8 +16,8 @@
 namespace Cosserat::mapping {
 
 /**
- * Maps several Cosserat rod frame states to sampled points on a closed shell
- * cylindrical shell.
+ * Maps several Cosserat rod frame states to sampled points on an open or
+ * closed shell surface.
  *
  * Each input model is one rod's Rigid3 frame MechanicalObject, as used by the
  * Frames2StrainCosseratMapping tutorials. The output is a Vec3 point cloud that
@@ -25,9 +25,9 @@ namespace Cosserat::mapping {
  * mapped back to the adjacent rod frames by applyJT.
  */
 template<class TIn, class TOut>
-class CylinderShellFrameMapping : public sofa::core::MultiMapping<TIn, TOut> {
+class ShellFrameMapping : public sofa::core::MultiMapping<TIn, TOut> {
 public:
-	SOFA_CLASS(SOFA_TEMPLATE2(CylinderShellFrameMapping, TIn, TOut),
+	SOFA_CLASS(SOFA_TEMPLATE2(ShellFrameMapping, TIn, TOut),
 			   SOFA_TEMPLATE2(sofa::core::MultiMapping, TIn, TOut));
 
 	using Inherit = sofa::core::MultiMapping<TIn, TOut>;
@@ -87,8 +87,8 @@ public:
 				 const sofa::type::vector<const OutDataMatrixDeriv *> &dataMatInConst) override;
 
 protected:
-	CylinderShellFrameMapping();
-	~CylinderShellFrameMapping() override = default;
+	ShellFrameMapping();
+	~ShellFrameMapping() override = default;
 
 	struct SampleInfo {
 		unsigned int strip = 0;
@@ -139,8 +139,8 @@ protected:
 						  SReal weight) const;
 };
 
-#if !defined(SOFA_COSSERAT_CPP_CylinderShellFrameMapping)
-extern template class SOFA_COSSERAT_API CylinderShellFrameMapping<sofa::defaulttype::Rigid3Types,
+#if !defined(SOFA_COSSERAT_CPP_ShellFrameMapping)
+extern template class SOFA_COSSERAT_API ShellFrameMapping<sofa::defaulttype::Rigid3Types,
 																   sofa::defaulttype::Vec3Types>;
 #endif
 

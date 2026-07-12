@@ -780,7 +780,7 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
             selfCollision=SHELL_POINT_SELF_COLLISION,
         )
     collision_node.addObject(
-        "CylinderShellFrameMapping",
+        "ShellFrameMapping",
         template="Rigid3d,Vec3d",
         name="shell_frame_collision_mapping",
         input=" ".join(frame_state_paths),
@@ -788,9 +788,6 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
         samplesPerStrip=COLLISION_SAMPLES_PER_STRIP,
         samplesPerSection=COLLISION_SAMPLES_PER_SECTION,
         closed=_effective_shell_closed(),
-        drawShell=False,
-        drawPointSize=0.1,
-        color=[0.0, 0.9, 0.2, 0.8],
     )
     return collision_node
 
@@ -1109,7 +1106,6 @@ def createScene(root):
         shellThickness=SHELL_THICKNESS,
         shearCorrection=SHELL_SHEAR_CORRECTION,
         drillingCorrection=SHELL_DRILLING_CORRECTION,
-        constitutiveModel=SHELL_CONSTITUTIVE_MODEL,
     )
     shell_q.addObject(
         "CosseratMass",
@@ -1165,7 +1161,7 @@ def createScene(root):
         tags="NoPicking",
     )
     shell.addObject(
-        "CylinderShellFrameMapping",
+        "ShellFrameMapping",
         template="Rigid3d,Vec3d",
         name="shell_surface_frame_mapping",
         input=" ".join(frame_state_paths),
@@ -1173,9 +1169,6 @@ def createScene(root):
         samplesPerStrip=SAMPLES_PER_STRIP,
         samplesPerSection=SAMPLES_PER_SECTION,
         closed=_effective_shell_closed(),
-        drawShell=False,
-        drawPointSize=0.1,
-        color=[0.2, 0.6, 1.0, 0.8],
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

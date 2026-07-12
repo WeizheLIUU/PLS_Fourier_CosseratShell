@@ -209,18 +209,6 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
-        constitutiveModel=MATERIAL.constitutive_model,
-        parallelAssembly=ASSEMBLY.parallel,
-        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
-        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
-        drawStrainEnergy=VISUAL.draw_forcefield_colors,
-        drawColorQuantity=VISUAL.color_quantity,
-        drawAutoRange=True,
-        drawEnergyMin=VISUAL.color_range[0],
-        drawEnergyMax=VISUAL.color_range[1],
-        drawOverlayAlpha=VISUAL.color_alpha,
-        drawSamplesPerSection=VISUAL.color_samples_per_section,
-        drawSamplesPerStrip=VISUAL.color_samples_per_strip,
     )
 
     shell_q.addObject(
@@ -240,9 +228,6 @@ def createScene(root):
         drillingAlpha=MASS.drilling_alpha,
         massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
         enableConsistentGravity=MASS.consistent_shell_gravity,
-        parallelAssembly=ASSEMBLY.parallel,
-        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
-        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
     )
 
     shell = solver.addChild("shell_surface")
@@ -257,7 +242,7 @@ def createScene(root):
         tags="NoPicking",
     )
     shell.addObject(
-        "CylinderShellFrameMapping",
+        "ShellFrameMapping",
         template="Rigid3d,Vec3d",
         name="shell_surface_frame_mapping",
         input=" ".join(frame_state_paths),
@@ -265,9 +250,6 @@ def createScene(root):
         samplesPerStrip=GEOMETRY.samples_per_strip,
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=GEOMETRY.is_closed,
-        drawShell=False,
-        drawPointSize=0.1,
-        color=[0.2, 0.6, 1.0, 0.8],
     )
     add_shell_collision(
         shell,

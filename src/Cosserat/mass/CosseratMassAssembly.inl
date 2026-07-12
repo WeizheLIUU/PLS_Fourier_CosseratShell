@@ -32,9 +32,11 @@
 					velocityContext.qdotLeft = rodSegment(qdot, left);
 					velocityContext.qdotRight = rodSegment(qdot, right);
 					if (includeZDot) {
-						velocityContext.zetaDotLeftRodStarts = zetaTraceTaylor1DirectionalRod(
+						velocityContext.zetaDotLeftRodStarts = exactRecursiveKinematics ? zetaTraceExactDirectionalRod(
+								q, velocityContext.qdotLeft, left, stripContext.firstCompactLeft->starts) : zetaTraceTaylor1DirectionalRod(
 								q, velocityContext.qdotLeft, left, stripContext.firstCompactLeft->starts);
-						velocityContext.zetaDotRightRodStarts = zetaTraceTaylor1DirectionalRod(
+						velocityContext.zetaDotRightRodStarts = exactRecursiveKinematics ? zetaTraceExactDirectionalRod(
+								q, velocityContext.qdotRight, right, stripContext.firstCompactRight->starts) : zetaTraceTaylor1DirectionalRod(
 								q, velocityContext.qdotRight, right, stripContext.firstCompactRight->starts);
 					}
 				} else if (includeZDot) {
@@ -77,11 +79,11 @@
 						MatX6d zLeftDot;
 						MatX6d zRightDot;
 						if (includeZDot) {
-							const ZetaDirectional z0 = zetaTaylor1DirectionalRodAtGauss(
+							const ZetaDirectional z0 = zetaDirectionalRodAtGauss(
 									q, velocityContext.qdotLeft, left, gp,
 									context.firstCompactLeft->starts,
 									velocityContext.zetaDotLeftRodStarts);
-							const ZetaDirectional z1 = zetaTaylor1DirectionalRodAtGauss(
+							const ZetaDirectional z1 = zetaDirectionalRodAtGauss(
 									q, velocityContext.qdotRight, right, gp,
 									context.firstCompactRight->starts,
 									velocityContext.zetaDotRightRodStarts);
@@ -90,8 +92,8 @@
 							zLeftDot = (1.0 - gp.lambda) * z0.zetaDot;
 							zRightDot = gp.lambda * z1.zetaDot;
 						} else {
-							const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-							const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+							const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+							const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
 							zLeft = (1.0 - gp.lambda) * z0.zeta;
 							zRight = gp.lambda * z1.zeta;
 						}
@@ -190,6 +192,20 @@
 			const auto &gp = gaussPoints[gpIndex];
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
+			if (context.firstCompactLeft && context.firstCompactRight) {
+				const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+				const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
+				const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
+				const MatX6d zRight = gp.lambda * z1.zeta;
+				const Transform pose = shellPose(q, starts, gp);
+				Vec6d bodyAcceleration = Vec6d::Zero();
+				bodyAcceleration.template segment<3>(3) = pose.R.transpose() * spatialGravity;
+				const Vec6d bodyWrench = massDiag.asDiagonal() * bodyAcceleration;
+				const Eigen::Index r = rodDofCount();
+				result.segment(static_cast<Eigen::Index>(left) * r, r).noalias() += gp.weight * (zLeft * bodyWrench);
+				result.segment(static_cast<Eigen::Index>(right) * r, r).noalias() += gp.weight * (zRight * bodyWrench);
+				continue;
+			}
 			const ZetaFirst z0 = zetaTaylor1LocalAtX(
 					q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
 			const ZetaFirst z1 = zetaTaylor1LocalAtX(
@@ -348,8 +364,8 @@
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
 			if (context.firstCompactLeft && context.firstCompactRight) {
-				const ZetaFirst z0 = zetaTaylor1RodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-				const ZetaFirst z1 = zetaTaylor1RodAtGauss(q, right, gp, context.firstCompactRight->starts);
+				const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
+				const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
 				MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
 				MatX6d zRight = gp.lambda * z1.zeta;
 				MatX6d wLeft = zLeft;

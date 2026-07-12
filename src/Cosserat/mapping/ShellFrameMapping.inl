@@ -3,7 +3,7 @@
  ******************************************************************************/
 #pragma once
 
-#include <Cosserat/mapping/CylinderShellFrameMapping.h>
+#include <Cosserat/mapping/ShellFrameMapping.h>
 
 #include <sofa/core/visual/VisualParams.h>
 #include <sofa/helper/logging/Message.h>
@@ -16,7 +16,7 @@
 namespace Cosserat::mapping {
 
 template<class TIn, class TOut>
-CylinderShellFrameMapping<TIn, TOut>::CylinderShellFrameMapping() :
+ShellFrameMapping<TIn, TOut>::ShellFrameMapping() :
 	Inherit(),
 	d_samplesPerStrip(initData(&d_samplesPerStrip, static_cast<unsigned int>(1), "samplesPerStrip",
 							   "Number of intervals used to sample each strip between two rods.")),
@@ -33,7 +33,7 @@ CylinderShellFrameMapping<TIn, TOut>::CylinderShellFrameMapping() :
 									"False when rod frame inputs start at the first physical frame after the external base input.")),
 	d_closed(initData(&d_closed, true, "closed",
 					  "When true, the last strip connects the last rod to the first rod.")),
-	d_drawShell(initData(&d_drawShell, true, "drawShell", "Draw shell strip lines for debugging.")),
+	d_drawShell(initData(&d_drawShell, false, "drawShell", "Draw shell strip lines for debugging.")),
 	d_drawPointSize(initData(&d_drawPointSize, static_cast<SReal>(1.0), "drawPointSize",
 							 "Point size used by the debug draw path.")),
 	d_color(initData(&d_color, sofa::type::RGBAColor(0.2, 0.65, 0.9, 0.7), "color",
@@ -42,26 +42,26 @@ CylinderShellFrameMapping<TIn, TOut>::CylinderShellFrameMapping() :
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::init()
+void ShellFrameMapping<TIn, TOut>::init()
 {
 	Inherit::init();
 
 	const auto rodCount = this->getFromModels().size();
 	if (rodCount < 2) {
-		msg_warning("CylinderShellFrameMapping") << "At least two rod frame states are required.";
+		msg_warning("ShellFrameMapping") << "At least two rod frame states are required.";
 	}
 	if (d_samplesPerStrip.getValue() == 0) {
-		msg_warning("CylinderShellFrameMapping") << "samplesPerStrip must be >= 1; using 1.";
+		msg_warning("ShellFrameMapping") << "samplesPerStrip must be >= 1; using 1.";
 		d_samplesPerStrip.setValue(1);
 	}
 	if (d_samplesPerSection.getValue() == 0) {
-		msg_warning("CylinderShellFrameMapping") << "samplesPerSection must be >= 1; using 1.";
+		msg_warning("ShellFrameMapping") << "samplesPerSection must be >= 1; using 1.";
 		d_samplesPerSection.setValue(1);
 	}
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::reinit()
+void ShellFrameMapping<TIn, TOut>::reinit()
 {
 	if (d_samplesPerStrip.getValue() == 0) {
 		d_samplesPerStrip.setValue(1);
@@ -72,19 +72,19 @@ void CylinderShellFrameMapping<TIn, TOut>::reinit()
 }
 
 template<class TIn, class TOut>
-unsigned int CylinderShellFrameMapping<TIn, TOut>::samplesPerStrip() const
+unsigned int ShellFrameMapping<TIn, TOut>::samplesPerStrip() const
 {
 	return std::max(1u, d_samplesPerStrip.getValue());
 }
 
 template<class TIn, class TOut>
-unsigned int CylinderShellFrameMapping<TIn, TOut>::samplesPerSection() const
+unsigned int ShellFrameMapping<TIn, TOut>::samplesPerSection() const
 {
 	return std::max(1u, d_samplesPerSection.getValue());
 }
 
 template<class TIn, class TOut>
-std::size_t CylinderShellFrameMapping<TIn, TOut>::frameRodCount(const std::size_t inputCount) const
+std::size_t ShellFrameMapping<TIn, TOut>::frameRodCount(const std::size_t inputCount) const
 {
 	const auto offset = static_cast<std::size_t>(d_baseInputOffset.getValue());
 	if (offset > 0 && inputCount == offset + 1
@@ -101,7 +101,7 @@ std::size_t CylinderShellFrameMapping<TIn, TOut>::frameRodCount(const std::size_
 }
 
 template<class TIn, class TOut>
-bool CylinderShellFrameMapping<TIn, TOut>::useBaseInputs(const std::size_t inputCount) const
+bool ShellFrameMapping<TIn, TOut>::useBaseInputs(const std::size_t inputCount) const
 {
 	const auto offset = static_cast<std::size_t>(d_baseInputOffset.getValue());
 	return (offset > 0 && inputCount >= 2 * offset)
@@ -110,7 +110,7 @@ bool CylinderShellFrameMapping<TIn, TOut>::useBaseInputs(const std::size_t input
 }
 
 template<class TIn, class TOut>
-bool CylinderShellFrameMapping<TIn, TOut>::useCommonBaseInput(const std::size_t inputCount) const
+bool ShellFrameMapping<TIn, TOut>::useCommonBaseInput(const std::size_t inputCount) const
 {
 	const auto offset = static_cast<std::size_t>(d_baseInputOffset.getValue());
 	return offset > 0 && inputCount == offset + 1
@@ -118,14 +118,14 @@ bool CylinderShellFrameMapping<TIn, TOut>::useCommonBaseInput(const std::size_t 
 }
 
 template<class TIn, class TOut>
-bool CylinderShellFrameMapping<TIn, TOut>::useSharedBaseInput(const std::size_t inputCount) const
+bool ShellFrameMapping<TIn, TOut>::useSharedBaseInput(const std::size_t inputCount) const
 {
 	const auto offset = static_cast<std::size_t>(d_baseInputOffset.getValue());
 	return offset > 0 && inputCount == offset + 1 && !useCommonBaseInput(inputCount);
 }
 
 template<class TIn, class TOut>
-std::size_t CylinderShellFrameMapping<TIn, TOut>::stripCount(const std::size_t rodCount) const
+std::size_t ShellFrameMapping<TIn, TOut>::stripCount(const std::size_t rodCount) const
 {
 	if (rodCount < 2) {
 		return 0;
@@ -134,7 +134,7 @@ std::size_t CylinderShellFrameMapping<TIn, TOut>::stripCount(const std::size_t r
 }
 
 template<class TIn, class TOut>
-std::size_t CylinderShellFrameMapping<TIn, TOut>::axialFrameCount(
+std::size_t ShellFrameMapping<TIn, TOut>::axialFrameCount(
 	const sofa::type::vector<const InDataVecCoord *> &inputs,
 	const std::size_t rodCount) const
 {
@@ -162,7 +162,7 @@ std::size_t CylinderShellFrameMapping<TIn, TOut>::axialFrameCount(
 }
 
 template<class TIn, class TOut>
-std::size_t CylinderShellFrameMapping<TIn, TOut>::storedFrameIndex(
+std::size_t ShellFrameMapping<TIn, TOut>::storedFrameIndex(
 	const unsigned int axialIndex,
 	const bool hasBaseInputs) const
 {
@@ -176,7 +176,7 @@ std::size_t CylinderShellFrameMapping<TIn, TOut>::storedFrameIndex(
 }
 
 template<class TIn, class TOut>
-std::size_t CylinderShellFrameMapping<TIn, TOut>::axialSampleCount(const std::size_t axialCount) const
+std::size_t ShellFrameMapping<TIn, TOut>::axialSampleCount(const std::size_t axialCount) const
 {
 	if (axialCount == 0) {
 		return 0;
@@ -188,15 +188,15 @@ std::size_t CylinderShellFrameMapping<TIn, TOut>::axialSampleCount(const std::si
 }
 
 template<class TIn, class TOut>
-std::size_t CylinderShellFrameMapping<TIn, TOut>::outputPointCount(const std::size_t rodCount,
+std::size_t ShellFrameMapping<TIn, TOut>::outputPointCount(const std::size_t rodCount,
 																	const std::size_t axialCount) const
 {
 	return stripCount(rodCount) * axialSampleCount(axialCount) * (static_cast<std::size_t>(samplesPerStrip()) + 1);
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::SampleInfo
-CylinderShellFrameMapping<TIn, TOut>::decodeSample(const std::size_t pointIndex,
+typename ShellFrameMapping<TIn, TOut>::SampleInfo
+ShellFrameMapping<TIn, TOut>::decodeSample(const std::size_t pointIndex,
 													const std::size_t rodCount,
 													const std::size_t axialCount) const
 {
@@ -233,8 +233,8 @@ CylinderShellFrameMapping<TIn, TOut>::decodeSample(const std::size_t pointIndex,
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::SE3Type
-CylinderShellFrameMapping<TIn, TOut>::coordToSE3(const InCoord &pose) const
+typename ShellFrameMapping<TIn, TOut>::SE3Type
+ShellFrameMapping<TIn, TOut>::coordToSE3(const InCoord &pose) const
 {
 	using Vector3 = typename SE3Type::Vector3;
 	using SO3Type = typename SE3Type::SO3Type;
@@ -248,8 +248,8 @@ CylinderShellFrameMapping<TIn, TOut>::coordToSE3(const InCoord &pose) const
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::OutCoord
-CylinderShellFrameMapping<TIn, TOut>::outCoordFromSE3Vector(const SE3Vector3 &v) const
+typename ShellFrameMapping<TIn, TOut>::OutCoord
+ShellFrameMapping<TIn, TOut>::outCoordFromSE3Vector(const SE3Vector3 &v) const
 {
 	OutCoord out;
 	out[0] = static_cast<SReal>(v[0]);
@@ -259,8 +259,8 @@ CylinderShellFrameMapping<TIn, TOut>::outCoordFromSE3Vector(const SE3Vector3 &v)
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::InCoord::Vec3
-CylinderShellFrameMapping<TIn, TOut>::inVecFromSE3Vector(const SE3Vector3 &v) const
+typename ShellFrameMapping<TIn, TOut>::InCoord::Vec3
+ShellFrameMapping<TIn, TOut>::inVecFromSE3Vector(const SE3Vector3 &v) const
 {
 	typename InCoord::Vec3 out;
 	out[0] = static_cast<typename InCoord::Real>(v[0]);
@@ -270,8 +270,8 @@ CylinderShellFrameMapping<TIn, TOut>::inVecFromSE3Vector(const SE3Vector3 &v) co
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::SE3Type
-CylinderShellFrameMapping<TIn, TOut>::interpolateFrameTransform(const SE3Type &a,
+typename ShellFrameMapping<TIn, TOut>::SE3Type
+ShellFrameMapping<TIn, TOut>::interpolateFrameTransform(const SE3Type &a,
 																const SE3Type &b,
 																const double alpha) const
 {
@@ -289,8 +289,8 @@ CylinderShellFrameMapping<TIn, TOut>::interpolateFrameTransform(const SE3Type &a
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::SE3Vector3
-CylinderShellFrameMapping<TIn, TOut>::interpolateFrameTranslation(const SE3Type &a,
+typename ShellFrameMapping<TIn, TOut>::SE3Vector3
+ShellFrameMapping<TIn, TOut>::interpolateFrameTranslation(const SE3Type &a,
 																  const SE3Type &b,
 																  const double alpha) const
 {
@@ -298,8 +298,8 @@ CylinderShellFrameMapping<TIn, TOut>::interpolateFrameTranslation(const SE3Type 
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::SE3Type
-CylinderShellFrameMapping<TIn, TOut>::perturbSpatial(const SE3Type &pose,
+typename ShellFrameMapping<TIn, TOut>::SE3Type
+ShellFrameMapping<TIn, TOut>::perturbSpatial(const SE3Type &pose,
 													 const SE3Vector3 &linear,
 													 const SE3Vector3 &angular,
 													 const double eps) const
@@ -311,8 +311,8 @@ CylinderShellFrameMapping<TIn, TOut>::perturbSpatial(const SE3Type &pose,
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::OutCoord
-CylinderShellFrameMapping<TIn, TOut>::interpolateFrameCenter(const InCoord &a,
+typename ShellFrameMapping<TIn, TOut>::OutCoord
+ShellFrameMapping<TIn, TOut>::interpolateFrameCenter(const InCoord &a,
 															 const InCoord &b,
 															 const double alpha) const
 {
@@ -320,8 +320,8 @@ CylinderShellFrameMapping<TIn, TOut>::interpolateFrameCenter(const InCoord &a,
 }
 
 template<class TIn, class TOut>
-typename CylinderShellFrameMapping<TIn, TOut>::OutCoord
-CylinderShellFrameMapping<TIn, TOut>::interpolateFrameVelocity(const InCoord &a,
+typename ShellFrameMapping<TIn, TOut>::OutCoord
+ShellFrameMapping<TIn, TOut>::interpolateFrameVelocity(const InCoord &a,
 															  const InCoord &b,
 															  const InDeriv &va,
 															  const InDeriv &vb,
@@ -352,7 +352,7 @@ CylinderShellFrameMapping<TIn, TOut>::interpolateFrameVelocity(const InCoord &a,
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::addPCSPointForce(InDeriv &fa,
+void ShellFrameMapping<TIn, TOut>::addPCSPointForce(InDeriv &fa,
 														   InDeriv &fb,
 														   const InCoord &a,
 														   const InCoord &b,
@@ -414,7 +414,7 @@ void CylinderShellFrameMapping<TIn, TOut>::addPCSPointForce(InDeriv &fa,
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::apply(
+void ShellFrameMapping<TIn, TOut>::apply(
 	const sofa::core::MechanicalParams * /*mparams*/,
 	const sofa::type::vector<OutDataVecCoord *> &dataVecOutPos,
 	const sofa::type::vector<const InDataVecCoord *> &dataVecInPos)
@@ -490,7 +490,7 @@ void CylinderShellFrameMapping<TIn, TOut>::apply(
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::applyJ(
+void ShellFrameMapping<TIn, TOut>::applyJ(
 	const sofa::core::MechanicalParams * /*mparams*/,
 	const sofa::type::vector<OutDataVecDeriv *> &dataVecOutVel,
 	const sofa::type::vector<const InDataVecDeriv *> &dataVecInVel)
@@ -608,7 +608,7 @@ void CylinderShellFrameMapping<TIn, TOut>::applyJ(
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::applyJT(
+void ShellFrameMapping<TIn, TOut>::applyJT(
 	const sofa::core::MechanicalParams * /*mparams*/,
 	const sofa::type::vector<InDataVecDeriv *> &dataVecOutForce,
 	const sofa::type::vector<const OutDataVecDeriv *> &dataVecInForce)
@@ -748,7 +748,7 @@ void CylinderShellFrameMapping<TIn, TOut>::applyJT(
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::applyJT(
+void ShellFrameMapping<TIn, TOut>::applyJT(
 	const sofa::core::ConstraintParams * /*cparams*/,
 	const sofa::type::vector<InDataMatrixDeriv *> &dataMatOutConst,
 	const sofa::type::vector<const OutDataMatrixDeriv *> &dataMatInConst)
@@ -910,7 +910,7 @@ void CylinderShellFrameMapping<TIn, TOut>::applyJT(
 }
 
 template<class TIn, class TOut>
-void CylinderShellFrameMapping<TIn, TOut>::draw(const sofa::core::visual::VisualParams *vparams)
+void ShellFrameMapping<TIn, TOut>::draw(const sofa::core::visual::VisualParams *vparams)
 {
 	if (!d_drawShell.getValue() || this->getToModels().empty()) {
 		return;

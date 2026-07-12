@@ -185,21 +185,6 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
-        constitutiveModel=MATERIAL.constitutive_model,
-        useEnergyGradientResidual=True,
-        useGeometricStiffness=True,
-        cacheTangentOnForce=True,
-        parallelAssembly=ASSEMBLY.parallel,
-        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
-        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
-        drawStrainEnergy=VISUAL.draw_forcefield_colors,
-        drawColorQuantity=VISUAL.color_quantity,
-        drawAutoRange=True,
-        drawEnergyMin=VISUAL.color_range[0],
-        drawEnergyMax=VISUAL.color_range[1],
-        drawOverlayAlpha=VISUAL.color_alpha,
-        drawSamplesPerSection=VISUAL.color_samples_per_section,
-        drawSamplesPerStrip=VISUAL.color_samples_per_strip,
     )
 
     shell_q.addObject(
@@ -222,9 +207,6 @@ def createScene(root):
         enableConvectiveInertia=True,
         includeZDot=True,
         includeAd=True,
-        parallelAssembly=ASSEMBLY.parallel,
-        parallelAssemblyThreads=ASSEMBLY.parallel_threads,
-        parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
     )
 
     shell = solver.addChild("shell_surface")
@@ -254,8 +236,6 @@ def createScene(root):
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=GEOMETRY.is_closed,
         drawPoints=False,
-        drawPointSize=0.1,
-        color=[0.2, 0.6, 1.0, 0.8],
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

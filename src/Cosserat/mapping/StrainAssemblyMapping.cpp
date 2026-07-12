@@ -21,7 +21,6 @@ void registerStrainAssemblyMapping(sofa::core::ObjectFactory *factory)
 	factory->registerObjects(
 			sofa::core::ObjectRegistrationData(
 					"Concatenates per-rod Vec6d strain states into one shell q vector.")
-					.addAlias("RouteCStrainAssemblyMapping")
 					.add<mapping::StrainAssemblyMapping<sofa::defaulttype::Vec6Types>>(true));
 }
 

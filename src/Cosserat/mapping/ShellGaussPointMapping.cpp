@@ -23,7 +23,6 @@ void registerShellGaussPointMapping(sofa::core::ObjectFactory *factory)
 	factory->registerObjects(
 		sofa::core::ObjectRegistrationData(
 			"Maps the concatenated PCS strain state to shell points using the shell Gauss-point pose interpolation.")
-			.addAlias("RouteCShellGaussPointMapping")
 			.add<mapping::ShellGaussPointMapping<Vec6Types, Vec3Types>>());
 }
 

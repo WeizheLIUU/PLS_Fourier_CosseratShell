@@ -1,0 +1,71 @@
+{
+  "benchmark": "large-rotation cantilever under end moment",
+  "n_rods": 3,
+  "n_sections": 4,
+  "strain_dofs": 72,
+  "load_factor": 0.5,
+  "applied_moment": 0.002617993877991495,
+  "bending_rigidity": 0.001666666666666667,
+  "tip_numerical_x": 0.6366243833764,
+  "tip_numerical_z": -0.636619387894585,
+  "tip_reference_x": 0.6366197723675814,
+  "tip_reference_z": -0.6366197723675813,
+  "centerline_rms_error": 2.142655611211745e-06,
+  "centerline_max_error": 4.627010029224216e-06,
+  "relative_centerline_error": 3.7758655808114713e-06,
+  "relaxation_steps": 600,
+  "ramp_steps": 400,
+  "tail_tip_change": 8.95090418262362e-16,
+  "converged": true,
+  "numerical_centerline_xz": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      0.24362377143485595,
+      -0.048459986452511955
+    ],
+    [
+      0.4501581924868026,
+      -0.18646153937269658
+    ],
+    [
+      0.5881611109166548,
+      -0.39299547102419835
+    ],
+    [
+      0.6366243833764,
+      -0.636619387894585
+    ]
+  ],
+  "reference_centerline_xz": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      0.24362383960110817,
+      -0.04845979468517851
+    ],
+    [
+      0.45015815807855303,
+      -0.18646161428902827
+    ],
+    [
+      0.5881599776824028,
+      -0.39299593276647315
+    ],
+    [
+      0.6366197723675814,
+      -0.6366197723675813
+    ]
+  ],
+  "parameters": {
+    "length": 1.0,
+    "width": 0.1,
+    "thickness": 0.01,
+    "young_modulus": 200000.0,
+    "poisson_ratio": 0.0
+  }
+}

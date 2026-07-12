@@ -170,7 +170,7 @@ confused:
   state.  In the current implementation its `applyJ` returns zero and its
   `applyJT` is empty; it is a display/diagnostic mapping, not an interaction
   mapping.
-* `CylinderShellFrameMapping` maps frame centers to a sampled surface and has
+* `ShellFrameMapping` maps frame centers to a sampled surface and has
   both `applyJ` and `applyJT`.  The examples use this mapping for collision and
   frame-based interaction.  Its surface position interpolation is affine in
   neighboring frame centers, so it is kinematically compatible with the frame
@@ -368,13 +368,8 @@ K_{\mathrm{geo}}=
 S_{g,i}\frac{\partial^2\Xi_{g,i}}{\partial q^2}.
 $$
 
-In the component:
-
-* `useEnergyGradientResidual=true` uses $B_g^TH\Delta\Xi_g$.
-* `useGeometricStiffness=true` enables the available zeta-based geometric
-  contribution on the zeta residual/tangent path.
-* The default energy-gradient path uses its matching material tangent; it is
-  not a full Newton Hessian with every $K_{\mathrm{geo}}$ term.
+The component always uses the energy-gradient residual and its material
+tangent. It no longer exposes a zeta-residual or geometric-stiffness mode.
 
 This distinction matters: the residual can be nonlinear and physically based
 while the implicit tangent remains a controlled approximation.
@@ -522,7 +517,7 @@ global Vec6d shell state q
   -> CosseratMass
 
 Rigid3d rod frames
-  -> CylinderShellFrameMapping -> collision / interactive sampled surface
+  -> ShellFrameMapping -> collision / interactive sampled surface
 
 global Vec6d shell state q
   -> ShellGaussPointMapping -> diagnostic sampled surface only
@@ -534,7 +529,7 @@ The mappings have different roles:
 | --- | --- | --- |
 | `Frames2StrainCosseratMapping` | frames -> rod strain | mechanical interaction bridge |
 | `StrainAssemblyMapping` | rod strains -> global $q$ | concatenation and transpose force split |
-| `CylinderShellFrameMapping` | frames -> surface points | collision/interactive surface; has `applyJ` and `applyJT` |
+| `ShellFrameMapping` | frames -> surface points | collision/interactive surface; has `applyJ` and `applyJT` |
 | `ShellGaussPointMapping` | $q$ -> surface points | diagnostic geometry only; current `applyJ=0`, `applyJT=0` |
 
 `Frames2StrainCosseratMapping::applyJ` maps frame velocity to strain velocity.
@@ -925,7 +920,7 @@ rod.  It adds no physics and no approximation.
 
 ### 17.4 Surface mapping layer and its interaction consequences
 
-`CylinderShellFrameMapping` samples a strip using the two neighboring frame
+`ShellFrameMapping` samples a strip using the two neighboring frame
 centerlines.  For an axial sample $a\in[0,1]$ and transverse sample
 $\lambda\in[0,1]$, its displayed/collision position is
 
@@ -1053,8 +1048,6 @@ The flags mean:
 
 | Data field | Meaning | Does not mean |
 | --- | --- | --- |
-| `useEnergyGradientResidual` | use $B^TH\Delta\Xi$ as the internal residual | that every second derivative is present |
-| `useGeometricStiffness` | request the available zeta-based geometric contribution where supported | freezing the current geometry |
 | `cacheTangentOnForce` | compute/cache a tangent when `addForce` already has the current state | changing the residual or material law |
 
 The cache is a performance optimization.  It is invalidated when the input
@@ -1205,7 +1198,7 @@ with a nonzero transpose:
 
 ```text
 collision point force
-  -> CylinderShellFrameMapping::applyJT
+  -> ShellFrameMapping::applyJT
   -> Rigid3d frame wrench
   -> Frames2StrainCosseratMapping::applyJT
   -> rod strain force
