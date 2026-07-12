@@ -60,6 +60,7 @@
 	double drillingAlpha = 0.05;
 	double massScale = 80.0;
 	bool enableConvectiveInertia = true;
+	bool enableConsistentGravity = false;
 	bool includeZDot = true;
 	bool includeAd = true;
 	bool parallelAssembly = true;
@@ -113,6 +114,7 @@
 		drillingAlpha = static_cast<double>(owner.d_drillingAlpha.getValue());
 		massScale = static_cast<double>(owner.d_massScale.getValue());
 		enableConvectiveInertia = owner.d_enableConvectiveInertia.getValue();
+		enableConsistentGravity = owner.d_enableConsistentGravity.getValue();
 		includeZDot = owner.d_includeZDot.getValue();
 		includeAd = owner.d_includeAd.getValue();
 		parallelAssembly = owner.d_parallelAssembly.getValue();

@@ -7,7 +7,6 @@ import Sofa
 from shell_scene.loads import LoadRampController
 
 from shell_scene.solver import add_linear_solver as add_shared_linear_solver
-from shell_scene.loads import add_shell_frame_gravity
 
 
 # Geometry and frame layout
@@ -118,7 +117,9 @@ PLATE_YOUNG_MODULUS = 2.0e4
 SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.006
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
-SHELL_DRILLING_CORRECTION = 1
+SHELL_DRILLING_CORRECTION = 0.7
+SHELL_CONSTITUTIVE_MODEL = "six_parameter"  # options: "six_parameter", "legacy"
+SHELL_CONSISTENT_GRAVITY = True  # options: True = shell Gauss gravity; False = disabled
 
 
 LOAD_TANGENT = True
@@ -1150,13 +1151,6 @@ def createScene(root):
                 template="Rigid3d",
             )
             growth_rods.append((rod, frames_mo, guide_mo, inner_storage_spring, fold_guide_spring))
-        add_shell_frame_gravity(
-                frame_node,
-                _frame_interaction_mass_per_rod(),
-                N_SECTIONS + 1,
-                _active_generated_frame_indices(),
-            )
-
         strain_node = frame_node.addChild("strain")
         rod_mo = strain_node.addObject(
             "MechanicalObject",
@@ -1235,6 +1229,7 @@ def createScene(root):
         shellThickness=SHELL_THICKNESS,
         shearCorrection=SHELL_SHEAR_CORRECTION,
         drillingCorrection=SHELL_DRILLING_CORRECTION,
+        constitutiveModel=SHELL_CONSTITUTIVE_MODEL,
     )
     shell_q.addObject(
         "CosseratMass",
@@ -1252,6 +1247,7 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
+        enableConsistentGravity=SHELL_CONSISTENT_GRAVITY,
     )
 
     solver.addObject(

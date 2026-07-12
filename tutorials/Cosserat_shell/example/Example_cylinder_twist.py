@@ -28,10 +28,12 @@ DYNAMICS = DynamicsParameters(
     time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.05,
     rayleigh_stiffness=0.05, gravity=(0.0, 0.0, 0.0),
 )
-MASS = MassParameters(density=1.0, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=20.0)
+MASS = MassParameters(density=1.0, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=20.0,
+                      consistent_shell_gravity=True)  # options: True = shell Gauss gravity; False = disabled
 MATERIAL = MaterialParameters(
     cylinder_young_modulus=2.0e5, plate_young_modulus=2.0e5, poisson_ratio=0.3,
-    thickness=0.01, shear_correction=5.0 / 6.0, drilling_correction=1.0,
+    thickness=0.01, shear_correction=5.0 / 6.0, drilling_correction=0.7,
+    constitutive_model="six_parameter",  # options: "six_parameter", "legacy"
 )
 BOUNDARY = BoundaryParameters(
     clamp_base=True, clamp_stiffness=1.0e10, mouse_button="Left", mouse_stiffness=300.0, mouse_arrow_size=0.01,
@@ -183,6 +185,7 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
+        constitutiveModel=MATERIAL.constitutive_model,
         parallelAssembly=ASSEMBLY.parallel,
         parallelAssemblyThreads=ASSEMBLY.parallel_threads,
         parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,
@@ -212,6 +215,7 @@ def createScene(root):
         shellThickness=MASS.thickness,
         drillingAlpha=MASS.drilling_alpha,
         massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
+        enableConsistentGravity=MASS.consistent_shell_gravity,
         parallelAssembly=ASSEMBLY.parallel,
         parallelAssemblyThreads=ASSEMBLY.parallel_threads,
         parallelAssemblyMinGaussPoints=ASSEMBLY.parallel_min_gauss_points,

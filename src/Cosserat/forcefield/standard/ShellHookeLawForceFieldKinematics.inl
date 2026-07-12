@@ -28,6 +28,36 @@
 		return 0.5 * delta.dot(materialMatrixForStrip(strip) * delta);
 	}
 
+	// PCS strain is discontinuous at an axial section boundary.  The mechanics
+	// retains that discontinuity.  For visualization only, project its scalar to
+	// shared axial nodes by averaging the two one-sided limits, then linearly
+	// interpolate the nodal values inside each section.  This is the usual
+	// discontinuous-cell to continuous-vertex post-processing operation.
+	double drawOverlayScalarAt(const SectionStrains &q,
+							   const StartPoses &starts,
+							   const SectionStrains &qRef,
+							   const StartPoses &startsRef,
+							   const unsigned int strip,
+							   const double x,
+							   const double lambda) const
+	{
+		const double u = std::clamp(x, 0.0, 1.0);
+		const double epsilon = std::min(1.0e-8, 0.25 / static_cast<double>(nSections));
+		const auto nodeScalar = [&](const unsigned int node) {
+			const double nodeU = static_cast<double>(node) / static_cast<double>(nSections);
+			if (node == 0 || node == nSections)
+				return drawScalarAt(q, starts, qRef, startsRef, strip, nodeU, lambda);
+			const double left = drawScalarAt(q, starts, qRef, startsRef, strip, nodeU - epsilon, lambda);
+			const double right = drawScalarAt(q, starts, qRef, startsRef, strip, nodeU + epsilon, lambda);
+			return 0.5 * (left + right);
+		};
+
+		const double scaled = u * static_cast<double>(nSections);
+		const unsigned int section = std::min<unsigned int>(nSections - 1, static_cast<unsigned int>(scaled));
+		const double alpha = std::clamp(scaled - static_cast<double>(section), 0.0, 1.0);
+		return (1.0 - alpha) * nodeScalar(section) + alpha * nodeScalar(section + 1);
+	}
+
 		void drawStrainEnergyOverlay(
 				const sofa::core::visual::VisualParams *vparams,
 				const VecCoord &x,
@@ -48,10 +78,21 @@
 
 		std::vector<sofa::type::Vec3> points;
 		std::vector<double> scalars;
+		// Preserve the user-selected local minimum while keeping sparse shells
+		// visually smooth in both material directions.
+		const auto adaptiveSamples = [](const unsigned int configured, const unsigned int patchCount) {
+			constexpr unsigned int targetSamples = 48;
+			constexpr unsigned int maxSamplesPerPatch = 24;
+			const unsigned int required = std::max(
+					1u, (targetSamples + std::max(1u, patchCount) - 1) / std::max(1u, patchCount));
+			return std::min(maxSamplesPerPatch, std::max(configured, required));
+		};
+		const unsigned int axialSamples = adaptiveSamples(drawSamplesPerSection, nSections);
+		const unsigned int transverseSamples = adaptiveSamples(drawSamplesPerStrip, stripCount());
 		const std::size_t quadCount = static_cast<std::size_t>(stripCount())
 									* nSections
-									* drawSamplesPerSection
-									* drawSamplesPerStrip;
+									* axialSamples
+									* transverseSamples;
 		points.reserve(4 * quadCount);
 		scalars.reserve(4 * quadCount);
 
@@ -61,7 +102,7 @@
 								   const double xSample,
 								   const double lambda) {
 			const ShellState state = shellStrainAt(qNow, startsNow, strip, xSample, lambda);
-			const double e = drawScalarAt(qNow, startsNow, qRef, startsRef, strip, xSample, lambda);
+			const double e = drawOverlayScalarAt(qNow, startsNow, qRef, startsRef, strip, xSample, lambda);
 			points.push_back(toSofaVec3(state.g.r));
 			scalars.push_back(e);
 		};
@@ -70,14 +111,14 @@
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
 				const double x0 = static_cast<double>(sec) / static_cast<double>(nSections);
 				const double x1 = static_cast<double>(sec + 1) / static_cast<double>(nSections);
-				for (unsigned int ia = 0; ia < drawSamplesPerSection; ++ia) {
-					const double a0 = static_cast<double>(ia) / drawSamplesPerSection;
-					const double a1 = static_cast<double>(ia + 1) / drawSamplesPerSection;
+				for (unsigned int ia = 0; ia < axialSamples; ++ia) {
+					const double a0 = static_cast<double>(ia) / axialSamples;
+					const double a1 = static_cast<double>(ia + 1) / axialSamples;
 					const double xa = (1.0 - a0) * x0 + a0 * x1;
 					const double xb = (1.0 - a1) * x0 + a1 * x1;
-					for (unsigned int il = 0; il < drawSamplesPerStrip; ++il) {
-						const double l0 = static_cast<double>(il) / drawSamplesPerStrip;
-						const double l1 = static_cast<double>(il + 1) / drawSamplesPerStrip;
+					for (unsigned int il = 0; il < transverseSamples; ++il) {
+						const double l0 = static_cast<double>(il) / transverseSamples;
+						const double l1 = static_cast<double>(il + 1) / transverseSamples;
 						addVertex(q, starts, strip, xa, l0);
 						addVertex(q, starts, strip, xa, l1);
 						addVertex(q, starts, strip, xb, l1);

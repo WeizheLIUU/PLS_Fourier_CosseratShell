@@ -57,8 +57,6 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/mapping/StrainAssemblyMapping.inl
   ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.h
   ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.inl
-  ${SRC_ROOT_DIR}/mapping/VineEversionFrameMapping.h
-  ${SRC_ROOT_DIR}/mapping/VineEversionFrameMapping.inl
   ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.h
   ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.inl
   ${SRC_ROOT_DIR}/mapping/CylinderShellFrameMapping.h
@@ -90,8 +88,6 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/forcefield/standard/ShellHookeLawForceField.h
 	${SRC_ROOT_DIR}/forcefield/standard/ShellFrameGravityForceField.h
   ${SRC_ROOT_DIR}/forcefield/standard/ShellPointWrenchForceField.h
-  ${SRC_ROOT_DIR}/forcefield/standard/VineEversionCapPressureForceField.h
-  ${SRC_ROOT_DIR}/forcefield/standard/VineEversionPressureForceField.h
   ${SRC_ROOT_DIR}/mass/CosseratMass.h
   # ${SRC_ROOT_DIR}/forcefield/experimental/CosseratInternalActuation.h
   # ${SRC_ROOT_DIR}/forcefield/experimental/CosseratInternalActuation.inl
@@ -110,7 +106,6 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/mapping/Frames2StrainCosseratMapping.cpp
     ${SRC_ROOT_DIR}/mapping/StrainAssemblyMapping.cpp
     ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.cpp
-    ${SRC_ROOT_DIR}/mapping/VineEversionFrameMapping.cpp
     ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.cpp
     ${SRC_ROOT_DIR}/mapping/CylinderShellFrameMapping.cpp
 
@@ -128,8 +123,6 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/forcefield/standard/ShellHookeLawForceField.cpp
 	${SRC_ROOT_DIR}/forcefield/standard/ShellFrameGravityForceField.cpp
     ${SRC_ROOT_DIR}/forcefield/standard/ShellPointWrenchForceField.cpp
-    ${SRC_ROOT_DIR}/forcefield/standard/VineEversionCapPressureForceField.cpp
-    ${SRC_ROOT_DIR}/forcefield/standard/VineEversionPressureForceField.cpp
     ${SRC_ROOT_DIR}/mass/CosseratMass.cpp
     ${SRC_ROOT_DIR}/forcefield/experimental/CosseratInternalActuation.cpp
     ${SRC_ROOT_DIR}/constraint/CosseratSlidingConstraint.cpp

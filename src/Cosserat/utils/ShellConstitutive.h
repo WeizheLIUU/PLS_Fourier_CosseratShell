@@ -5,6 +5,10 @@
 
 #include <Cosserat/utils/ShellKinematics.h>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+
 namespace Cosserat::shell {
 
 using Mat12d = Eigen::Matrix<double, 12, 12>;
@@ -13,24 +17,37 @@ inline Mat12d makeShellMaterialMatrix(const double youngModulus,
 									  const double poissonRatio,
 									  const double thickness,
 									  const double shearCorrection,
-									  const double drillingCorrection)
+									  const double drillingCorrection,
+									  std::string constitutiveModel = "legacy")
 {
+	std::transform(constitutiveModel.begin(), constitutiveModel.end(), constitutiveModel.begin(),
+				   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	const bool sixParameter = constitutiveModel == "six_parameter"
+		|| constitutiveModel == "six-parameter"
+		|| constitutiveModel == "physical6";
 	const double shearModulus = youngModulus / (2.0 * (1.0 + poissonRatio));
 	const double membraneScale = youngModulus * thickness / (1.0 - poissonRatio * poissonRatio);
 	const double bendingScale = youngModulus * thickness * thickness * thickness
 								  / (12.0 * (1.0 - poissonRatio * poissonRatio));
 
 	Eigen::Matrix<double, 4, 4> membrane = Eigen::Matrix<double, 4, 4>::Zero();
-	membrane.diagonal() << 1.0, 1.0, 0.5 * (1.0 - poissonRatio), drillingCorrection * 0.5 * (1.0 - poissonRatio);
+	membrane.diagonal() << 1.0, 1.0, 0.5 * (1.0 - poissonRatio),
+		(sixParameter ? 0.5 * (1.0 - poissonRatio)
+					  : drillingCorrection * 0.5 * (1.0 - poissonRatio));
 	membrane *= membraneScale;
 	membrane(0, 1) = membrane(1, 0) = membraneScale * poissonRatio;
 
 	Eigen::Matrix<double, 4, 4> bending = Eigen::Matrix<double, 4, 4>::Zero();
-	bending.diagonal() << 1.0, 1.0, 0.5 * (1.0 - poissonRatio), drillingCorrection * 0.5 * (1.0 - poissonRatio);
+	bending.diagonal() << 1.0, 1.0, 0.5 * (1.0 - poissonRatio),
+		(sixParameter ? 0.5 * (1.0 - poissonRatio)
+					  : drillingCorrection * 0.5 * (1.0 - poissonRatio));
 	bending *= bendingScale;
 	bending(0, 1) = bending(1, 0) = bendingScale * poissonRatio;
 
-	const Eigen::Matrix2d shear = shearCorrection * shearModulus * thickness * Eigen::Matrix2d::Identity();
+	const double shearScale = sixParameter
+		? shearCorrection * membraneScale * (1.0 - poissonRatio)
+		: shearCorrection * shearModulus * thickness;
+	const Eigen::Matrix2d shear = shearScale * Eigen::Matrix2d::Identity();
 	const Eigen::Matrix2d drilling = drillingCorrection * bendingScale * (1.0 - poissonRatio)
 								 * Eigen::Matrix2d::Identity();
 

@@ -92,6 +92,7 @@ protected:
 	sofa::Data<Real> d_shellThickness;
 	sofa::Data<Real> d_shearCorrection;
 	sofa::Data<Real> d_drillingCorrection;
+	sofa::Data<std::string> d_constitutiveModel;
 	sofa::Data<bool> d_useGeometricStiffness;
 	sofa::Data<bool> d_useEnergyGradientResidual;
 	sofa::Data<bool> d_cacheTangentOnForce;

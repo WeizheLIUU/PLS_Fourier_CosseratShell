@@ -118,6 +118,7 @@ def add_shell_material(parent, *, geometry, material, name="shell_force", **extr
         shellThickness=material["thickness"],
         shearCorrection=material["shear_correction"],
         drillingCorrection=material["drilling_correction"],
+        constitutiveModel=material.get("constitutive_model", "six_parameter"),
         **extra,
     )
 
@@ -133,5 +134,6 @@ def add_shell_mass(parent, *, geometry, mass, name="cosserat_mass", **extra):
         shellThickness=mass["thickness"],
         drillingAlpha=mass["drilling_alpha"],
         massScale=mass["scale"],
+        enableConsistentGravity=mass.get("consistent_shell_gravity", True),
         **extra,
     )

@@ -393,7 +393,7 @@ namespace Cosserat::mapping {
 	
 		const sofa::DataVecCoord_t<In1> *x1fromData =
      		 	m_strain_state->read(sofa::core::vec_id::read_access::position);
-		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();				
+		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();
 		const sofa::DataVecCoord_t<In2> *x2fromData =
      		 	m_rigid_base->read(sofa::core::vec_id::read_access::position);
 		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue();
@@ -565,7 +565,7 @@ namespace Cosserat::mapping {
 
 		const sofa::DataVecCoord_t<In1> *x1fromData =
      		 	m_strain_state->read(sofa::core::vec_id::read_access::position);
-		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();	
+		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();
 		const sofa::DataVecCoord_t<In2> *x2fromData =
      		 	m_rigid_base->read(sofa::core::vec_id::read_access::position);
 		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue();
@@ -755,10 +755,10 @@ namespace Cosserat::mapping {
 		// Get current positions to compute transformations
 		const sofa::DataVecCoord_t<In1> *x1fromData =
 		m_strain_state->read(sofa::core::vec_id::read_access::position);
-		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue(); 
+		const sofa::VecCoord_t<In1> framePositions = x1fromData->getValue();
 		const sofa::DataVecCoord_t<In2> *x2fromData =
 		m_rigid_base->read(sofa::core::vec_id::read_access::position);
-		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue(); 
+		const sofa::VecCoord_t<In2> rigidBase = x2fromData->getValue();
 
 		// Get current strain of each section
 		const sofa::VecCoord_t<Out> &strainState =

@@ -132,6 +132,8 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_drillingAlpha(initData(&d_drillingAlpha, Real(0.05), "drillingAlpha", "Drilling inertia coefficient."))
 	, d_massScale(initData(&d_massScale, Real(80.0), "massScale", "Scalar multiplier for the zeta-projected mass."))
+	, d_enableConsistentGravity(initData(&d_enableConsistentGravity, false, "enableConsistentGravity",
+										 "Assemble root gravity with the same shell Gauss points, zeta Jacobian, and area inertia as the mass matrix."))
 	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, true, "enableConvectiveInertia",
 										 "Add the shell c_Z + c_ad convective inertia term as a negative generalized force."))
 	, d_includeZDot(initData(&d_includeZDot, true, "includeZDot", "Include the c_Z term from the zeta second derivative."))
@@ -162,7 +164,9 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_lastMassMatrix(initData(&d_lastMassMatrix, "lastMassMatrix",
 								"Last zeta-projected mass matrix flattened row-major."))
 	, d_lastConvectiveInertia(initData(&d_lastConvectiveInertia, "lastConvectiveInertia",
-									   "Last positive Python-sign c_Z + c_ad convective inertia vector."))
+								   "Last positive Python-sign c_Z + c_ad convective inertia vector."))
+	, d_lastGravityForce(initData(&d_lastGravityForce, "lastGravityForce",
+								 "Last consistently assembled generalized shell gravity force."))
 	, m_impl(std::make_unique<Impl>())
 {
 }
@@ -212,6 +216,13 @@ void CosseratMass<DataTypes>::init()
 		writeVectorData(d_lastConvectiveInertia, m_impl->assembleConvectiveInertia(x, v));
 	else
 		writeVectorData(d_lastConvectiveInertia, Eigen::VectorXd::Zero(M.rows()));
+	if (d_enableConsistentGravity.getValue()) {
+		const auto &g = this->getContext()->getGravity();
+		writeVectorData(d_lastGravityForce,
+						m_impl->assembleConsistentGravity(x, Vec3d(g[0], g[1], g[2])));
+	} else {
+		writeVectorData(d_lastGravityForce, Eigen::VectorXd::Zero(M.rows()));
+	}
 }
 
 template<typename DataTypes>
@@ -464,6 +475,16 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 	Eigen::VectorXd force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
 	const Eigen::VectorXd convective = m_impl->assembleConvectiveInertia(x, d_v.getValue());
 	force -= convective;
+	if (d_enableConsistentGravity.getValue()) {
+		const auto &g = this->getContext()->getGravity();
+		const Eigen::VectorXd gravity = m_impl->assembleConsistentGravity(x, Vec3d(g[0], g[1], g[2]));
+		force += gravity;
+		if (d_enableDiagnostics.getValue())
+			writeVectorData(d_lastGravityForce, gravity);
+	} else if (d_enableDiagnostics.getValue()) {
+		writeVectorData(d_lastGravityForce,
+						Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size())));
+	}
 	if (d_enableDiagnostics.getValue())
 		writeVectorData(d_lastConvectiveInertia, convective);
 
@@ -580,11 +601,14 @@ SReal CosseratMass<DataTypes>::getKineticEnergy(const sofa::core::MechanicalPara
 
 template<typename DataTypes>
 SReal CosseratMass<DataTypes>::getPotentialEnergy(const sofa::core::MechanicalParams *mparams,
-													const DataVecCoord &d_x) const
+											const DataVecCoord &d_x) const
 {
 	SOFA_UNUSED(mparams);
-	SOFA_UNUSED(d_x);
-	return 0.0;
+	if (!d_enableConsistentGravity.getValue())
+		return 0.0;
+	const auto &g = this->getContext()->getGravity();
+	return static_cast<SReal>(m_impl->consistentGravityPotential(
+			d_x.getValue(), Vec3d(g[0], g[1], g[2])));
 }
 
 template<typename DataTypes>

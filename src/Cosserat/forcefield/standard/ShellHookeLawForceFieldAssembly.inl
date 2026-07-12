@@ -24,7 +24,8 @@
 									owner.d_poissonRatio.getValue(),
 									owner.d_shellThickness.getValue(),
 									owner.d_shearCorrection.getValue(),
-									owner.d_drillingCorrection.getValue());
+									owner.d_drillingCorrection.getValue(),
+									owner.d_constitutiveModel.getValue());
 		useEnergyGradientResidual = owner.d_useEnergyGradientResidual.getValue();
 		for (int c = 0; c < 6; ++c) {
 			Vec6d e = Vec6d::Zero();
@@ -475,13 +476,15 @@ private:
 
 			for (std::size_t begin = 0; begin < n; begin += chunkSize) {
 				const std::size_t end = std::min(n, begin + chunkSize);
-												futures.emplace_back(std::async(std::launch::async,
-												[this, &q, &starts, &adCache, &rodPointStates, &exactPointSteps, &stripContexts, &bases, needTangent, needGeometric, useTangentBlocks, needBaseTerms, needBaseTangent, begin, end]() {
-													AssemblyResult local = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);
-													addGaussRange(local, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
-																  needTangent, needGeometric, needBaseTerms, needBaseTangent, bases, begin, end);
-													return local;
-												}));
+				futures.emplace_back(std::async(std::launch::async,
+					[this, &q, &starts, &adCache, &rodPointStates, &exactPointSteps, &stripContexts,
+					 &bases, needTangent, needGeometric, useTangentBlocks, needBaseTerms,
+					 needBaseTangent, begin, end]() {
+						AssemblyResult local = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);
+						addGaussRange(local, q, starts, adCache, rodPointStates, exactPointSteps, stripContexts,
+										  needTangent, needGeometric, needBaseTerms, needBaseTangent, bases, begin, end);
+						return local;
+					}));
 			}
 
 			AssemblyResult result = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);

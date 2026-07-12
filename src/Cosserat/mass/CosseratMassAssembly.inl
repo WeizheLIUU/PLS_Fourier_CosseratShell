@@ -176,6 +176,90 @@
 		return result;
 	}
 
+	template<typename SectionStrains>
+	void addGravityRange(Eigen::VectorXd &result,
+						 const SectionStrains &q,
+						 const StartPoses &starts,
+						 const std::vector<StripAssemblyContext> &stripContexts,
+						 const Vec3d &spatialGravity,
+						 const std::size_t begin,
+						 const std::size_t end) const
+	{
+		const Vec6d massDiag = areaInertiaDiagonal();
+		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
+			const auto &gp = gaussPoints[gpIndex];
+			const auto [left, right] = stripPair(gp.strip);
+			const StripAssemblyContext &context = stripContexts[gp.strip];
+			const ZetaFirst z0 = zetaTaylor1LocalAtX(
+					q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
+			const ZetaFirst z1 = zetaTaylor1LocalAtX(
+					q, right, gp.x, context.activePos, context.m, context.firstRight.first);
+			const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+
+			const Transform pose = shellPose(q, starts, gp);
+			Vec6d bodyAcceleration = Vec6d::Zero();
+			bodyAcceleration.template segment<3>(3) = pose.R.transpose() * spatialGravity;
+			const Eigen::VectorXd local = gp.weight * (zeta * (massDiag.asDiagonal() * bodyAcceleration));
+			for (Eigen::Index i = 0; i < local.size(); ++i)
+				result[context.active[static_cast<std::size_t>(i)]] += local[i];
+		}
+	}
+
+	template<typename SectionStrains>
+	Eigen::VectorXd assembleGravityParallel(
+			const SectionStrains &q,
+			const StartPoses &starts,
+			const std::vector<StripAssemblyContext> &stripContexts,
+			const Vec3d &spatialGravity) const
+	{
+		const unsigned int threadCount = assemblyThreadCount();
+		const std::size_t n = gaussPoints.size();
+		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
+		std::vector<std::future<Eigen::VectorXd>> futures;
+		futures.reserve(threadCount);
+		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
+			const std::size_t end = std::min(n, begin + chunkSize);
+			futures.emplace_back(std::async(
+					std::launch::async,
+					[this, &q, &starts, &stripContexts, &spatialGravity, begin, end]() {
+						Eigen::VectorXd local = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+						addGravityRange(local, q, starts, stripContexts, spatialGravity, begin, end);
+						return local;
+					}));
+		}
+		Eigen::VectorXd result = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+		for (auto &future : futures)
+			result.noalias() += future.get();
+		return result;
+	}
+
+	Eigen::VectorXd assembleConsistentGravity(const VecCoord &x, const Vec3d &spatialGravity)
+	{
+		Eigen::VectorXd result = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
+		if (x.size() != stateEntryCount() || spatialGravity.squaredNorm() == 0.0)
+			return result;
+		const auto q = toSectionStrains(x, nRods, nSections);
+		const StartPoses starts = rodStartPoses(q, rodBases, rodXNodes);
+		const auto &stripContexts = stripContextsCached(x, q, false);
+		if (shouldUseParallelAssembly())
+			return assembleGravityParallel(q, starts, stripContexts, spatialGravity);
+		addGravityRange(result, q, starts, stripContexts, spatialGravity, 0, gaussPoints.size());
+		return result;
+	}
+
+	double consistentGravityPotential(const VecCoord &x, const Vec3d &spatialGravity) const
+	{
+		if (x.size() != stateEntryCount() || spatialGravity.squaredNorm() == 0.0)
+			return 0.0;
+		const auto q = toSectionStrains(x, nRods, nSections);
+		const StartPoses starts = rodStartPoses(q, rodBases, rodXNodes);
+		const double areaMass = areaInertiaDiagonal()[3];
+		double potential = 0.0;
+		for (const auto &gp : gaussPoints)
+			potential -= gp.weight * areaMass * spatialGravity.dot(shellPose(q, starts, gp).r);
+		return potential;
+	}
+
 	MatXd makeEmptyMassMatrix() const
 	{
 		const Eigen::Index n = static_cast<Eigen::Index>(qSize());

@@ -5,7 +5,6 @@ import math
 import Sofa
 
 from shell_scene.builders import add_linear_solver, add_required_plugins
-from shell_scene.loads import add_shell_frame_gravity
 from shell_scene.mechanics import material_value
 from shell_scene.parameters import (
     BoundaryParameters,
@@ -47,14 +46,16 @@ DYNAMICS = DynamicsParameters(
     rayleigh_stiffness=0.05,
     gravity=(0.0, -1.0, 0.0),
 )
-MASS = MassParameters(density=1.0, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=1.0)
+MASS = MassParameters(density=1.0, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=1.0,
+                      consistent_shell_gravity=True)  # options: True = shell Gauss gravity; False = disabled
 MATERIAL = MaterialParameters(
     cylinder_young_modulus=2.0e6,
     plate_young_modulus=5.0e6,
     poisson_ratio=0.3,
     thickness=0.01,
     shear_correction=5.0 / 6.0,
-    drilling_correction=1.0,
+    drilling_correction=0.7,
+    constitutive_model="six_parameter",  # options: "six_parameter", "legacy"
 )
 BOUNDARY = BoundaryParameters(
     clamp_base=True,
@@ -311,8 +312,6 @@ def createScene(root):
                 points=[0],
                 template="Rigid3d",
             )
-        add_shell_frame_gravity(frame_node, GEOMETRY.frame_mass_per_rod(rod, MASS, mass_scale), GEOMETRY.sections + 1)
-
         strain_node = frame_node.addChild("strain")
         rod_mo = strain_node.addObject(
             "MechanicalObject",
@@ -378,6 +377,7 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
+        constitutiveModel=MATERIAL.constitutive_model,
         useBaseFrameStatesInAssembly=BASE["states_are_independent"],
         baseFrameStatesAreIndependent=BASE["states_are_independent"],
         assembleBaseFrameForces=BASE["assemble_forces"],
@@ -401,6 +401,7 @@ def createScene(root):
         shellThickness=MASS.thickness,
         drillingAlpha=MASS.drilling_alpha,
         massScale=mass_scale,
+        enableConsistentGravity=MASS.consistent_shell_gravity,
         useBaseFrameStatesInAssembly=BASE["states_are_independent"],
         baseFrameStatesAreIndependent=BASE["states_are_independent"],
         assembleBaseFrameMass=BASE["assemble_mass"],

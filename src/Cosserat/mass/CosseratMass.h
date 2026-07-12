@@ -112,6 +112,7 @@ protected:
 	sofa::Data<Real> d_shellThickness;
 	sofa::Data<Real> d_drillingAlpha;
 	sofa::Data<Real> d_massScale;
+	sofa::Data<bool> d_enableConsistentGravity;
 	sofa::Data<bool> d_enableConvectiveInertia;
 	sofa::Data<bool> d_includeZDot;
 	sofa::Data<bool> d_includeAd;
@@ -128,6 +129,7 @@ protected:
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<sofa::type::vector<Real>> d_lastMassMatrix;
 	sofa::Data<sofa::type::vector<Real>> d_lastConvectiveInertia;
+	sofa::Data<sofa::type::vector<Real>> d_lastGravityForce;
 
 private:
 	class Impl;

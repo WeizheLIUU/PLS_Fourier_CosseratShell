@@ -35,6 +35,12 @@ class MassParameters:
     drilling_alpha: float
     cylinder_scale: float
     plate_scale: float
+    consistent_frame_gravity: bool = False
+    consistent_shell_gravity: bool = False
+
+    def __post_init__(self):
+        if self.consistent_frame_gravity and self.consistent_shell_gravity:
+            raise ValueError("frame gravity and shell Gauss gravity are mutually exclusive")
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,7 @@ class MaterialParameters:
     thickness: float
     shear_correction: float
     drilling_correction: float
+    constitutive_model: str = "legacy"
 
 
 @dataclass(frozen=True)

@@ -58,19 +58,25 @@ class LoadRampController(Sofa.Core.Controller):
             self.shell_point_wrench.scale.value = alpha * self.target_scale
 
 
-def add_shell_frame_gravity(frame_node, total_mass, frame_count, indices=None):
+def add_shell_frame_gravity(frame_node, total_mass, frame_count, indices=None, mass_weights=None):
     if total_mass <= 0.0 or frame_count <= 0:
         return None
     if indices is None:
         indices = list(range(frame_count))
     if not indices:
         return None
+    kwargs = {}
+    if mass_weights is not None:
+        if len(mass_weights) != len(indices):
+            raise ValueError("mass_weights must have one entry per gravity frame index")
+        kwargs["massWeights"] = mass_weights
     return frame_node.addObject(
         "ShellFrameGravityForceField",
         template="Rigid3d",
         name="shell_frame_gravity",
         indices=indices,
         totalMass=total_mass,
+        **kwargs,
     )
 
 

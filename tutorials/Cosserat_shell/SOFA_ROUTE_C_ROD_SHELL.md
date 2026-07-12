@@ -1,4 +1,10 @@
-# SOFA Cosserat Rod-Shell 当前模型说明
+# SOFA Cosserat Rod-Shell Route-C 历史归档
+
+> **历史归档说明**：本文记录早期 Route-C 原型，部分 scene 路径、配置名和重力说明已经过时。当前实现的权威文档是
+> [`COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md`](COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md)。
+> 当前默认本构为 `constitutive_model="six_parameter"`，当前默认重力为
+> `consistent_shell_gravity=True`，由 `CosseratMass` 使用与 $M(q)$ 一致的 Gauss 积分装配。
+> 不要根据本文旧的 `GRAVITY_TARGET`、Route-C 或独立 zeta 重力开关配置新 scene。
 
 本文档记录当前已经保留的 0 阶 PCS rod-shell 模型：数学形式、残差和切线、质量和惯性项、C++ 实现路径，以及它如何和 SOFA 里的新版 Cosserat rod `Frames2StrainCosseratMapping` 配合。
 

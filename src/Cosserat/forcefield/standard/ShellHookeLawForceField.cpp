@@ -242,6 +242,8 @@ template<typename DataTypes>
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_shearCorrection(initData(&d_shearCorrection, Real(5.0 / 6.0), "shearCorrection", "Transverse shear correction alpha_s."))
 	, d_drillingCorrection(initData(&d_drillingCorrection, Real(0.70), "drillingCorrection", "Drilling correction alpha_t."))
+	, d_constitutiveModel(initData(&d_constitutiveModel, std::string("legacy"), "constitutiveModel",
+									 "Constitutive matrix: 'legacy' or Python-compatible 'six_parameter'."))
 	, d_useGeometricStiffness(initData(&d_useGeometricStiffness, true, "useGeometricStiffness",
 									   "Add the zeta-residual geometric tangent Kgeo. The energy-gradient residual uses its matching material tangent."))
 	, d_useEnergyGradientResidual(initData(&d_useEnergyGradientResidual, true, "useEnergyGradientResidual",

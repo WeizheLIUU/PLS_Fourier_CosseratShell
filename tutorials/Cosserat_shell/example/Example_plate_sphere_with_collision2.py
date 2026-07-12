@@ -11,7 +11,6 @@ from shell_scene.builders import add_required_plugins
 from shell_scene.solver import add_linear_solver as add_shared_linear_solver
 
 from shell_scene.options import FRAME_INTERACTION_MASS_ENABLED, FRAME_INTERACTION_MASS_SCALE
-from shell_scene.loads import add_shell_frame_gravity
 
 
 def _env_bool(name, default):
@@ -127,7 +126,9 @@ PLATE_YOUNG_MODULUS = 2.0e4
 SHELL_POISSON_RATIO = 0.3
 SHELL_THICKNESS = 0.01
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
-SHELL_DRILLING_CORRECTION = 1
+SHELL_DRILLING_CORRECTION = 0.7
+SHELL_CONSTITUTIVE_MODEL = "six_parameter"  # options: "six_parameter", "legacy"
+SHELL_CONSISTENT_GRAVITY = True  # options: True = shell Gauss gravity; False = disabled
 
 SHELL_DYNAMIC_BASE_STATES = _env_bool("COS_SHELL_DYNAMIC_BASE_STATES", True)
 SHELL_USE_BASE_STATES_IN_ASSEMBLY = _env_bool(
@@ -983,8 +984,6 @@ def createScene(root):
             else:
                 mass_kwargs["totalMass"] = _frame_interaction_mass_per_rod()
             frame_node.addObject("UniformMass", **mass_kwargs)
-        if GRAVITY_ENABLED:
-            add_shell_frame_gravity(frame_node, _frame_interaction_mass_per_rod(), N_SECTIONS + 1)
         _add_rod_collision(frame_node, frames_mo, rod)
 
         strain_node = frame_node.addChild("strain")
@@ -1060,6 +1059,7 @@ def createScene(root):
         shellThickness=SHELL_THICKNESS,
         shearCorrection=SHELL_SHEAR_CORRECTION,
         drillingCorrection=SHELL_DRILLING_CORRECTION,
+        constitutiveModel=SHELL_CONSTITUTIVE_MODEL,
         useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
         assembleBaseFrameForces=SHELL_ASSEMBLE_BASE_FRAME_FORCES,
@@ -1089,6 +1089,7 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
+        enableConsistentGravity=SHELL_CONSISTENT_GRAVITY,
         useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
         assembleBaseFrameMass=SHELL_ASSEMBLE_BASE_FRAME_MASS,

@@ -5,8 +5,7 @@ import Sofa
 from shell_scene.builders import add_linear_solver, add_required_plugins
 from shell_scene.collision import add_shell_collision
 from shell_scene.geometry import ShellGeometry
-from shell_scene.loads import add_shell_frame_gravity
-from shell_scene.mechanics import material_value, shell_frame_mass_per_rod
+from shell_scene.mechanics import material_value
 from shell_scene.parameters import (
     AssemblyParameters,
     BoundaryParameters,
@@ -46,13 +45,15 @@ GEOMETRY = ShellGeometry(GeometryParameters(
     samples_per_strip=1, samples_per_section=1,
 ))
 DYNAMICS = DynamicsParameters(
-    time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.5,
-    rayleigh_stiffness=0.2, gravity=(0.0, 0.0, -29.8),
+    time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.3,
+    rayleigh_stiffness=0.1, gravity=(0.0, 0.0, -29.8),
 )
-MASS = MassParameters(density=4, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=1.0)
+MASS = MassParameters(density=4, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=1.0,
+                      consistent_shell_gravity=True)  # options: True = shell Gauss gravity; False = disabled
 MATERIAL = MaterialParameters(
-    cylinder_young_modulus=2.0e5, plate_young_modulus=2.0e3, poisson_ratio=0.3,
-    thickness=0.01, shear_correction=5.0 / 6.0, drilling_correction=1.0,
+    cylinder_young_modulus=2.0e5, plate_young_modulus=3.0e3, poisson_ratio=0.3,
+    thickness=0.01, shear_correction=5.0 / 6.0, drilling_correction=0.7,
+    constitutive_model="six_parameter",  # options: "six_parameter", "legacy"
 )
 BOUNDARY = BoundaryParameters(
     clamp_base=True, clamp_stiffness=1.0e10, clamp_tip=True,
@@ -232,12 +233,6 @@ def createScene(root):
                 template="Rigid3d",
             )
 
-        add_shell_frame_gravity(
-            frame_node,
-            shell_frame_mass_per_rod(GEOMETRY, MASS),
-            GEOMETRY.sections + 1,
-        )
-
         strain_node = frame_node.addChild("strain")
         rod_mo = strain_node.addObject(
             "MechanicalObject",
@@ -287,6 +282,7 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
+        constitutiveModel=MATERIAL.constitutive_model,
         useEnergyGradientResidual=True,
         useGeometricStiffness=True,
         cacheTangentOnForce=True,
@@ -319,6 +315,7 @@ def createScene(root):
         shellThickness=MASS.thickness,
         drillingAlpha=MASS.drilling_alpha,
         massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
+        enableConsistentGravity=MASS.consistent_shell_gravity,
         enableConvectiveInertia=True,
         includeZDot=True,
         includeAd=True,
