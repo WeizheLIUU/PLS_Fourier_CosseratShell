@@ -8,7 +8,6 @@
 	std::vector<double> basePositions;
 	Mat12d H = Mat12d::Zero();
 	std::vector<Mat12d> stripMaterialH;
-	std::vector<double> xNodes;
 	std::vector<double> rodLengths;
 	std::vector<std::vector<double>> rodXNodes;
 	std::vector<Transform> rodBases;
@@ -31,6 +30,8 @@
 	bool assemblyCacheHasTangent = false;
 	bool assemblyCacheBaseTerms = false;
 	bool assemblyCacheBaseTangent = false;
+	double tipClampStiffness = 0.0;
+	double tipClampAngularStiffness = 0.0;
 	VecCoord assemblyCacheX;
 	std::vector<Transform> assemblyCacheBases;
 	AssemblyResult assemblyCache;

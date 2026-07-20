@@ -17,6 +17,13 @@ LOAD_FACTOR = float(os.environ.get("COS_BENCHMARK_LOAD_FACTOR", "1.0"))
 OUTPUT_PATH = os.environ.get("COS_BENCHMARK_OUTPUT", "/tmp/cantilever_end_moment.json")
 RELAXATION_STEPS = int(os.environ.get("COS_BENCHMARK_STEPS", "200"))
 RAMP_STEPS = int(os.environ.get("COS_BENCHMARK_RAMP_STEPS", str(max(1, RELAXATION_STEPS // 2))))
+TIME_STEP = float(os.environ.get("COS_BENCHMARK_DT", "0.01"))
+RAYLEIGH_MASS = float(os.environ.get("COS_BENCHMARK_RAYLEIGH_MASS", "0.5"))
+RAYLEIGH_STIFFNESS = float(os.environ.get("COS_BENCHMARK_RAYLEIGH_STIFFNESS", "0.5"))
+# These only densify the exported ShellFrameMapping surface.  They do not add
+# mechanical DOFs or modify the piecewise-constant-strain shell model.
+SURFACE_SAMPLES_PER_SECTION = 12
+SURFACE_SAMPLES_PER_STRIP = 8
 
 LENGTH = 10.0 if BENCHMARK_KIND == "end_shear" else 12.0
 WIDTH = 1.0
@@ -62,22 +69,31 @@ def analytic_centerline():
 
 
 class BenchmarkResult(Sofa.Core.Controller):
-    def __init__(self, center_frames, load, frame_loads):
+    def __init__(self, center_frames, frame_states, frame_loads, surface_state):
         super().__init__()
         self.center_frames = center_frames
-        self.load = load
+        self.frame_states = frame_states
         self.frame_loads = frame_loads
+        self.surface_state = surface_state
         self.written = False
         self.step = 0
         self.tip_history = []
 
-    def onAnimateEndEvent(self, _event):
+    def _set_load(self):
         self.step += 1
         ramp_fraction = min(1.0, self.step / RAMP_STEPS)
         scale = ramp_fraction * ramp_fraction * (3.0 - 2.0 * ramp_fraction)
-        self.load.scale.value = scale
         for frame_load in self.frame_loads:
-            frame_load.forces.value = [[0.0, 0.0, -APPLIED_FORCE * scale / N_RODS, 0.0, 0.0, 0.0]]
+            if BENCHMARK_KIND == "end_shear":
+                value = [0.0, 0.0, -APPLIED_FORCE * scale / N_RODS, 0.0, 0.0, 0.0]
+            else:
+                value = [0.0, 0.0, 0.0, 0.0, APPLIED_MOMENT * scale / N_RODS, 0.0]
+            frame_load.forces.value = [value]
+
+    def onAnimateBeginEvent(self, _event):
+        self._set_load()
+
+    def onAnimateEndEvent(self, _event):
         if self.written:
             return
         numerical = np.asarray(self.center_frames.position.value, dtype=float)
@@ -91,6 +107,18 @@ class BenchmarkResult(Sofa.Core.Controller):
         tail_tip_change = float(np.max(np.linalg.norm(
             np.asarray(self.tip_history) - self.tip_history[-1], axis=1
         )))
+        sampled = np.asarray(self.surface_state.position.value, dtype=float)
+        axial_samples = N_SECTIONS * SURFACE_SAMPLES_PER_SECTION + 1
+        transverse_samples = (N_RODS - 1) * SURFACE_SAMPLES_PER_STRIP + 1
+        surface_grid = np.empty((axial_samples, transverse_samples, 3), dtype=float)
+        strip_samples = SURFACE_SAMPLES_PER_STRIP + 1
+        strip_size = axial_samples * strip_samples
+        for strip in range(N_RODS - 1):
+            block = sampled[strip * strip_size:(strip + 1) * strip_size]
+            surface_grid[:, strip * SURFACE_SAMPLES_PER_STRIP:
+                         strip * SURFACE_SAMPLES_PER_STRIP + strip_samples] = block.reshape(
+                             axial_samples, strip_samples, 3
+                         )
         payload = {
             "benchmark": BENCHMARK_KIND,
             "n_rods": N_RODS,
@@ -114,6 +142,13 @@ class BenchmarkResult(Sofa.Core.Controller):
             "tail_tip_change": tail_tip_change,
             "converged": tail_tip_change / LENGTH < 2.0e-7,
             "numerical_centerline_xz": numerical_xz.tolist(),
+            "numerical_surface_xyz": [
+                np.asarray(frame_state.position.value, dtype=float)[:, :3].tolist()
+                for frame_state in self.frame_states
+            ],
+            "sampled_surface_xyz": surface_grid.tolist(),
+            "surface_samples_per_section": SURFACE_SAMPLES_PER_SECTION,
+            "surface_samples_per_strip": SURFACE_SAMPLES_PER_STRIP,
             "reference_centerline_xz": None if analytic_xz is None else analytic_xz.tolist(),
             "parameters": {
                 "length": LENGTH,
@@ -125,22 +160,25 @@ class BenchmarkResult(Sofa.Core.Controller):
         }
         with open(OUTPUT_PATH, "w", encoding="utf-8") as output:
             json.dump(payload, output, indent=2)
-        print("[cantilever-end-moment]", json.dumps(payload))
+        print(
+            f"[cantilever-benchmark] wrote {OUTPUT_PATH} "
+            f"({axial_samples} x {transverse_samples} surface samples)"
+        )
         self.written = True
 
 
 def createScene(root):
     add_required_plugins(root)
     root.gravity = [0.0, 0.0, 0.0]
-    root.dt = 0.01
+    root.dt = TIME_STEP
     root.addObject("FreeMotionAnimationLoop")
     root.addObject("NNCGConstraintSolver", tolerance=1.0e-8, maxIterations=500)
     root.addObject("VisualStyle", displayFlags="showVisualModels showBehaviorModels hideCollisionModels")
 
     solver = root.addChild("solver")
     solver.addObject(
-        "EulerImplicitSolver", firstOrder=True,
-        rayleighMass=0.1, rayleighStiffness=0.1,
+        "EulerImplicitSolver", firstOrder=False,
+        rayleighMass=RAYLEIGH_MASS, rayleighStiffness=RAYLEIGH_STIFFNESS,
     )
     add_linear_solver(solver)
     solver.addObject("GenericConstraintCorrection")
@@ -169,11 +207,10 @@ def createScene(root):
         frame_node.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
         frame_states.append(frame_mo)
         frame_paths.append(frame_mo.getLinkPath())
-        if BENCHMARK_KIND == "end_shear":
-            frame_loads.append(frame_node.addObject(
-                "ConstantForceField", template="Rigid3d", indices=[N_SECTIONS],
-                forces=[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
-            ))
+        frame_loads.append(frame_node.addObject(
+            "ConstantForceField", template="Rigid3d", indices=[N_SECTIONS],
+            forces=[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+        ))
 
         strain = frame_node.addChild("strain")
         strain_mo = strain.addObject(
@@ -205,23 +242,16 @@ def createScene(root):
         geometryMode="plate", width=WIDTH, basePositions=BASE_POSITIONS, closed=False,
         density=1.0, shellThickness=THICKNESS, massScale=1.0,
     )
-    load = shell.addObject(
-        "ShellPointWrenchForceField",
-        nRods=N_RODS, nSections=N_SECTIONS, length=LENGTH,
-        geometryMode="plate", width=WIDTH, basePositions=BASE_POSITIONS, closed=False,
-        rods=list(range(N_RODS)), section=N_SECTIONS - 1, xi=1.0,
-        force=[0.0, 0.0, 0.0],
-        moment=[0.0, 0.0 if BENCHMARK_KIND == "end_shear" else APPLIED_MOMENT, 0.0],
-        scale=0.0, wrenchIsTotal=True,
-        frame="base", mode="constant", useFollowerTangent=False,
-    )
-
     surface = solver.addChild("surface")
     surface_mo = surface.addObject("MechanicalObject", template="Vec3d", name="points")
     surface.addObject(
         "ShellFrameMapping", input=" ".join(frame_paths), output=surface_mo.getLinkPath(),
-        samplesPerStrip=2, samplesPerSection=2, closed=False,
+        samplesPerStrip=SURFACE_SAMPLES_PER_STRIP,
+        samplesPerSection=SURFACE_SAMPLES_PER_SECTION,
+        closed=False,
     )
 
-    root.addObject(BenchmarkResult(frame_states[N_RODS // 2], load, frame_loads))
+    root.addObject(BenchmarkResult(
+        frame_states[N_RODS // 2], frame_states, frame_loads, surface_mo
+    ))
     return root

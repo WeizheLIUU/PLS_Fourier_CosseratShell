@@ -28,6 +28,18 @@ using StartPoses = std::vector<std::vector<Transform>>;
 using AdCache = std::vector<std::vector<Mat6d>>;
 using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
 
+template<class VecCoord>
+inline bool sameVec6Coordinates(const VecCoord &a, const VecCoord &b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (std::size_t i = 0; i < a.size(); ++i)
+		for (int c = 0; c < 6; ++c)
+			if (a[i][c] != b[i][c])
+				return false;
+	return true;
+}
+
 struct RodState {
 	unsigned int rod = 0;
 	unsigned int section = 0;
@@ -85,24 +97,6 @@ SectionStrains toSectionStrains(const VecCoord &x,
 
 inline StartPoses rodStartPoses(const SectionStrains &q,
 								const std::vector<Transform> &rodBases,
-								const std::vector<double> &xNodes)
-{
-	const unsigned int nRods = static_cast<unsigned int>(q.size());
-	const unsigned int nSections = nRods == 0 ? 0u : static_cast<unsigned int>(q.front().size());
-	StartPoses starts(nRods, std::vector<Transform>(nSections));
-	for (unsigned int rod = 0; rod < nRods; ++rod) {
-		Transform g = rodBases[rod];
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts[rod][sec] = g;
-			const double Lk = xNodes[sec + 1] - xNodes[sec];
-			g = multiply(g, se3Exp(q[rod][sec], Lk));
-		}
-	}
-	return starts;
-}
-
-inline StartPoses rodStartPoses(const SectionStrains &q,
-								const std::vector<Transform> &rodBases,
 								const std::vector<std::vector<double>> &rodXNodes)
 {
 	const unsigned int nRods = static_cast<unsigned int>(q.size());
@@ -131,22 +125,6 @@ inline std::pair<unsigned int, double> findSection(const std::vector<double> &xN
 	return {nSections - 1, xNodes.back() - xNodes[nSections - 1]};
 }
 
-inline RodState rodStateAtX(const SectionStrains &q,
-							const StartPoses &starts,
-							const std::vector<double> &xNodes,
-							const unsigned int rod,
-							const double x)
-{
-	const auto [sec, s] = findSection(xNodes, x);
-	RodState st;
-	st.rod = rod;
-	st.section = sec;
-	st.s = s;
-	st.xi = q[rod][sec];
-	st.g = multiply(starts[rod][sec], se3Exp(st.xi, s));
-	return st;
-}
-
 inline RodState rodStateAtSectionS(const SectionStrains &q,
 								   const StartPoses &starts,
 								   const unsigned int rod,
@@ -171,6 +149,20 @@ inline Mat6d adSE3(const Vec6d &xi)
 	A.template block<3, 3>(3, 0) = hat3(v);
 	A.template block<3, 3>(3, 3) = hat3(w);
 	return A;
+}
+
+inline const std::array<Mat6d, 6> &adSE3Basis()
+{
+	static const std::array<Mat6d, 6> basis = [] {
+		std::array<Mat6d, 6> result{};
+		for (int c = 0; c < 6; ++c) {
+			Vec6d direction = Vec6d::Zero();
+			direction[c] = 1.0;
+			result[static_cast<std::size_t>(c)] = adSE3(direction);
+		}
+		return result;
+	}();
+	return basis;
 }
 
 inline Mat6d rightJacobianSE3(const Vec6d &xi)
@@ -447,51 +439,6 @@ inline PcsSecondTrace buildTaylor1SecondLocalTrace(const unsigned int rod,
 			MatX6d add = zetaStart * dM.transpose();
 			addLocalDxiNT(add, local, dN);
 			addMatrixToTensorColumn(ZEnd, localRow, add);
-		}
-		zetaStart = std::move(zetaEnd);
-		ZStart = std::move(ZEnd);
-	}
-	return trace;
-}
-
-template<class SectionLength, class AdBasis>
-inline PcsSecondTrace buildTaylor1SecondRodTrace(const unsigned int rod,
-													const Eigen::Index rodDofCount,
-													const AdCache &adCache,
-													SectionLength sectionLength,
-													AdBasis adBasis,
-													const bool prefixOnly)
-{
-	MatX6d zetaStart = MatX6d::Zero(rodDofCount, 6);
-	Tensor6 ZStart = Tensor6::zero(rodDofCount);
-	PcsSecondTrace trace;
-	const unsigned int nSections = static_cast<unsigned int>(adCache[rod].size());
-	trace.zetaStarts.reserve(nSections);
-	trace.ZStarts.reserve(nSections);
-	for (unsigned int section = 0; section < nSections; ++section) {
-		const Eigen::Index rows = prefixOnly ? static_cast<Eigen::Index>(6 * (section + 1)) : rodDofCount;
-		trace.zetaStarts.push_back(zetaStart.topRows(rows));
-		Tensor6 ZRows(rows);
-		for (int i = 0; i < 6; ++i)
-			ZRows.a[i] = ZStart.a[i].topLeftCorner(rows, rows);
-		trace.ZStarts.push_back(std::move(ZRows));
-
-		const double length = sectionLength(rod, section);
-		const Mat6d &A = adCache[rod][section];
-		const Mat6d M = Mat6d::Identity() - length * A;
-		const Mat6d N = length * Mat6d::Identity() - 0.5 * length * length * A;
-		MatX6d zetaEnd = zetaStart * M.transpose();
-		addSectionDxiNT(zetaEnd, section, N, rodDofCount);
-		Tensor6 ZEnd = matmulLast6(ZStart, M.transpose());
-		for (int c = 0; c < 6; ++c) {
-			const Eigen::Index row = static_cast<Eigen::Index>(section * 6 + c);
-			if (row < 0 || row >= rodDofCount)
-				continue;
-			const Mat6d dM = -length * adBasis(c);
-			const Mat6d dN = -0.5 * length * length * adBasis(c);
-			MatX6d add = zetaStart * dM.transpose();
-			addSectionDxiNT(add, section, dN, rodDofCount);
-			addMatrixToTensorColumn(ZEnd, row, add);
 		}
 		zetaStart = std::move(zetaEnd);
 		ZStart = std::move(ZEnd);

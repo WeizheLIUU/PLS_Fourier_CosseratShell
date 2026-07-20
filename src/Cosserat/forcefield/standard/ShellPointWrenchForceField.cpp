@@ -37,45 +37,31 @@ using Mat3d = Eigen::Matrix3d;
 using Mat6d = Eigen::Matrix<double, 6, 6>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
+using AdCache = Cosserat::shell::AdCache;
+using FirstTrace = Cosserat::shell::FirstTrace;
 using RodState = Cosserat::shell::RodState;
 using SectionStrains = Cosserat::shell::SectionStrains;
-using StartPoses = Cosserat::shell::StartPoses;
-using Tensor6 = Cosserat::shell::Tensor6;
 using Transform = Cosserat::shell::Transform;
 using Cosserat::shell::adjointExpSE3;
 using Cosserat::shell::adjointSE3FromPose;
 using Cosserat::shell::adSE3;
-using Cosserat::shell::activeDofs;
-using Cosserat::shell::activePositions;
 using Cosserat::shell::addLocalDxiNT;
 using Cosserat::shell::addMatrixToTensorColumn;
-using Cosserat::shell::coordToVec6;
 using Cosserat::shell::findSection;
 using Cosserat::shell::hat3;
-using Cosserat::shell::localDxiRows;
 using Cosserat::shell::matmulLast6;
-using Cosserat::shell::multiply;
 using Cosserat::shell::normalizedLower;
 using Cosserat::shell::rightJacobianSE3;
 using Cosserat::shell::rodStateAtSectionS;
-using Cosserat::shell::se3Exp;
-using Cosserat::shell::sectionLocalIndices;
 using Cosserat::shell::sofaVec3ToEigen;
-using Cosserat::shell::so3Exp;
 using Cosserat::shell::toSectionStrains;
 using Cosserat::shell::vec6ToDerivAdd;
 using Cosserat::shell::writeMatrixData;
 using Cosserat::shell::writeVectorData;
 
-struct ZetaFirst {
-	MatX6d zeta;
-	MatX6d zetaStart;
-};
-
 struct ZetaSecond {
 	MatX6d zeta;
-	Tensor6 Z;
-	MatX6d zetaStart;
+	Cosserat::shell::Tensor6 Z;
 };
 
 struct AssemblyResult {
@@ -127,8 +113,6 @@ public:
 	std::vector<double> basePositions;
 	LoadMode mode = LoadMode::Follower;
 	bool useFollowerTangent = true;
-	std::vector<double> xNodes;
-	std::vector<double> rodLengths;
 	std::vector<std::vector<double>> rodXNodes;
 	std::vector<Transform> rodBases;
 	std::vector<LoadSpec> loads;
@@ -144,6 +128,15 @@ public:
 		return static_cast<std::size_t>(nRods) * nSections;
 	}
 	std::size_t qSize() const { return stateEntryCount() * 6; }
+	Eigen::Index rodDofCount() const { return static_cast<Eigen::Index>(6 * nSections); }
+
+	std::array<int, 6> localSectionIndices(const unsigned int section) const
+	{
+		std::array<int, 6> indices{};
+		for (int c = 0; c < 6; ++c)
+			indices[static_cast<std::size_t>(c)] = static_cast<int>(6 * section + c);
+		return indices;
+	}
 
 	void configure(const ShellPointWrenchForceField<DataTypes> &owner)
 	{
@@ -177,29 +170,11 @@ public:
 							  || momentApplication == "central_force_couple"
 							  || momentApplication == "central-force-couple";
 
-		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
-		for (unsigned int i = 0; i <= nSections; ++i)
-			xNodes[i] = length * static_cast<double>(i) / static_cast<double>(nSections);
-		rodLengths.assign(nRods, length);
-		const auto &rodLengthData = owner.d_rodLengths.getValue();
-		if (rodLengthData.size() == nRods) {
-			for (unsigned int rod = 0; rod < nRods; ++rod) {
-				const double value = static_cast<double>(rodLengthData[rod]);
-				rodLengths[rod] = value > 1.0e-12 ? value : length;
-			}
-		}
-		rodXNodes.assign(nRods, std::vector<double>(static_cast<std::size_t>(nSections) + 1, 0.0));
-		for (unsigned int rod = 0; rod < nRods; ++rod)
-			for (unsigned int i = 0; i <= nSections; ++i)
-				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
-
-		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
-		const auto generatedRotations = Cosserat::shell::makeRodBaseRotations(generatedBases, geometryMode, closed);
-		rodBases.resize(nRods);
-		for (unsigned int a = 0; a < nRods; ++a) {
-			rodBases[a].R = generatedRotations[a];
-			rodBases[a].r = generatedBases[a];
-		}
+		const auto axial = Cosserat::shell::makeRodAxialDiscretization(
+			nRods, nSections, length, owner.d_rodLengths.getValue());
+		rodXNodes = axial.nodes;
+		rodBases = Cosserat::shell::makeRodReferenceBases(
+			nRods, radius, width, basePositions, geometryMode, closed);
 
 		std::vector<unsigned int> selected;
 		const auto &requested = owner.d_rods.getValue();
@@ -256,21 +231,10 @@ public:
 		assemblyCache = AssemblyResult();
 	}
 
-	bool sameCoords(const VecCoord &a, const VecCoord &b) const
-	{
-		if (a.size() != b.size())
-			return false;
-		for (std::size_t i = 0; i < a.size(); ++i)
-			for (int c = 0; c < 6; ++c)
-				if (a[i][c] != b[i][c])
-					return false;
-		return true;
-	}
-
 	const AssemblyResult &assembleCached(const VecCoord &x, const bool needTangent)
 	{
 		const bool cacheUsable = assemblyCacheValid
-							  && sameCoords(assemblyCacheX, x)
+							  && Cosserat::shell::sameVec6Coordinates(assemblyCacheX, x)
 							  && (!needTangent || assemblyCacheHasTangent);
 		if (!cacheUsable) {
 			assemblyCache = assemble(x, needTangent);
@@ -281,6 +245,42 @@ public:
 		return assemblyCache;
 	}
 
+	void recordForceDiagnostic(ShellPointWrenchForceField<DataTypes> &owner,
+							 const Eigen::VectorXd &force,
+							 const double scale) const
+	{
+		if (!owner.d_enableDiagnostics.getValue())
+			return;
+		owner.d_lastDofCount.setValue(static_cast<unsigned int>(force.size()));
+		writeVectorData(owner.d_lastExternalForce, force, scale);
+	}
+
+	void recordTangentDiagnostic(ShellPointWrenchForceField<DataTypes> &owner,
+								const AssemblyResult &result,
+								const double scale) const
+	{
+		if (!owner.d_enableDiagnostics.getValue())
+			return;
+		recordForceDiagnostic(owner, result.force, scale);
+		writeMatrixData(owner.d_lastExternalTangent, result.tangent, scale);
+	}
+
+	void recordInitialDiagnostics(ShellPointWrenchForceField<DataTypes> &owner,
+							  const VecCoord &x)
+	{
+		if (!owner.d_enableDiagnostics.getValue() || x.size() != stateEntryCount())
+			return;
+		const double scale = static_cast<double>(owner.d_scale.getValue());
+		if (mode == LoadMode::Follower) {
+			recordTangentDiagnostic(owner, assembleCached(x, true), scale);
+			return;
+		}
+		AssemblyResult result;
+		result.force = deadForce;
+		result.tangent = MatXd::Zero(deadForce.size(), deadForce.size());
+		recordTangentDiagnostic(owner, result, scale);
+	}
+
 	AssemblyResult assemble(const VecCoord &x, const bool needTangent) const
 	{
 		AssemblyResult result;
@@ -288,44 +288,38 @@ public:
 		if (needTangent)
 			result.tangent = MatXd::Zero(static_cast<Eigen::Index>(qSize()), static_cast<Eigen::Index>(qSize()));
 
-		if (useCentralForceCouple) {
-			if (x.size() != stateEntryCount())
-				return result;
-			const auto q = toSectionStrains(x, nRods, nSections);
-			const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, rodXNodes);
-			addCentralForceCoupleContributions(result, q, starts, needTangent);
+		if (x.size() != stateEntryCount())
 			return result;
-		}
-
 		const auto q = toSectionStrains(x, nRods, nSections);
 		const auto starts = Cosserat::shell::rodStartPoses(q, rodBases, rodXNodes);
-		for (const auto &load : loads)
-			addLoadContribution(result, q, starts, load, needTangent);
+		const AdCache adCache = Cosserat::shell::buildAdCache(q);
+		if (useCentralForceCouple)
+			addCentralForceCoupleContributions(result, q, starts, adCache, needTangent);
+		else
+			for (const auto &load : loads)
+				addLoadContribution(result, q, starts, adCache, load, needTangent);
 		return result;
 	}
 
 private:
-	struct SecondTrace {
-		std::vector<MatX6d> zetaStarts;
-		std::vector<Tensor6> ZStarts;
-	};
+	using SecondTrace = Cosserat::shell::PcsSecondTrace;
 
 	double sectionLength(const unsigned int rod, const unsigned int sec) const
 	{
-		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		const auto &nodes = rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
 		return nodes[sec + 1] - nodes[sec];
 	}
 
 	std::pair<unsigned int, double> sectionAndSFromX(const unsigned int rod, const double x) const
 	{
-		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		const auto &nodes = rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
 		return findSection(nodes, x);
 	}
 
 	double loadX(const LoadSpec &load) const
 	{
 		const unsigned int sec = std::min(load.section, nSections - 1);
-		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(load.rod, nRods - 1)];
+		const auto &nodes = rodXNodes[std::min<unsigned int>(load.rod, nRods - 1)];
 		return nodes[sec] + load.xi * (nodes[sec + 1] - nodes[sec]);
 	}
 
@@ -337,121 +331,53 @@ private:
 		return rodStateAtSectionS(q, starts, load.rod, sec, s);
 	}
 
-	std::vector<Mat6d> adBasis() const
-	{
-		std::vector<Mat6d> basis(6);
-		for (int c = 0; c < 6; ++c) {
-			Vec6d e = Vec6d::Zero();
-			e[c] = 1.0;
-			basis[static_cast<std::size_t>(c)] = adSE3(e);
-		}
-		return basis;
-	}
-
-	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
+	FirstTrace
 	zetaTraceTaylor1Local(const SectionStrains &q,
 						  const unsigned int rod,
-						  const std::vector<int> &activePos,
-						  const Eigen::Index m) const
+						  const Eigen::Index m,
+						  const AdCache &adCache) const
 	{
-		MatX6d zetaStart = MatX6d::Zero(m, 6);
-		std::vector<MatX6d> starts;
-		std::vector<MatX6d> ends;
-		starts.reserve(nSections);
-		ends.reserve(nSections);
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts.push_back(zetaStart);
-			const double Lk = sectionLength(rod, sec);
-			const Mat6d A = adSE3(q[rod][sec]);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
-			const Mat6d M = Mat6d::Identity() - Lk * A;
-			const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
-			MatX6d zetaEnd = zetaStart * M.transpose();
-			addLocalDxiNT(zetaEnd, secLocal, N);
-			ends.push_back(zetaEnd);
-			zetaStart = zetaEnd;
-		}
-		return {starts, ends};
+		return Cosserat::shell::buildTaylor1LocalTrace(
+			q, rod, m, adCache,
+			[this](const unsigned int r, const unsigned int sec) { return sectionLength(r, sec); },
+			[this](const unsigned int sec) { return localSectionIndices(sec); });
 	}
 
-	ZetaFirst zetaTaylor1LocalAtX(const SectionStrains &q,
-								  const unsigned int rod,
-								  const double x,
-								  const std::vector<int> &activePos,
-								  const Eigen::Index m,
-								  const std::vector<MatX6d> &traceStarts) const
+	MatX6d zetaTaylor1LocalAtX(const unsigned int rod,
+								 const double x,
+								 const std::vector<MatX6d> &traceStarts,
+								 const AdCache &adCache) const
 	{
-		SOFA_UNUSED(m);
 		const auto [sec, s] = sectionAndSFromX(rod, x);
-		const Mat6d A = adSE3(q[rod][sec]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
-		const Mat6d M = Mat6d::Identity() - s * A;
-		const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
-		ZetaFirst out;
-		out.zetaStart = traceStarts[sec];
-		out.zeta = out.zetaStart * M.transpose();
-		addLocalDxiNT(out.zeta, secLocal, N);
-		return out;
+		const auto secLocal = localSectionIndices(sec);
+		return Cosserat::shell::evaluateTaylor1Local(traceStarts[sec], adCache[rod][sec], s, secLocal);
 	}
 
-	SecondTrace zetaTraceTaylor1SecondLocal(const SectionStrains &q,
-											const unsigned int rod,
-											const std::vector<int> &activePos,
-											const Eigen::Index m) const
+	SecondTrace zetaTraceTaylor1SecondLocal(const unsigned int rod,
+											const Eigen::Index m,
+											const AdCache &adCache) const
 	{
-		const auto basis = adBasis();
-		MatX6d zetaStart = MatX6d::Zero(m, 6);
-		Tensor6 ZStart(m);
-		SecondTrace trace;
-		trace.zetaStarts.reserve(nSections);
-		trace.ZStarts.reserve(nSections);
-
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			trace.zetaStarts.push_back(zetaStart);
-			trace.ZStarts.push_back(ZStart);
-			const double Lk = sectionLength(rod, sec);
-			const Mat6d A = adSE3(q[rod][sec]);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
-			const Mat6d M = Mat6d::Identity() - Lk * A;
-			const Mat6d N = Lk * Mat6d::Identity() - 0.5 * Lk * Lk * A;
-			MatX6d zetaEnd = zetaStart * M.transpose();
-			addLocalDxiNT(zetaEnd, secLocal, N);
-
-			Tensor6 ZEnd = matmulLast6(ZStart, M.transpose());
-			for (int c = 0; c < 6; ++c) {
-				const int loc = secLocal[static_cast<std::size_t>(c)];
-				if (loc < 0)
-					continue;
-				const Mat6d dM = -Lk * basis[static_cast<std::size_t>(c)];
-				const Mat6d dN = -0.5 * Lk * Lk * basis[static_cast<std::size_t>(c)];
-				MatX6d add = zetaStart * dM.transpose();
-				addLocalDxiNT(add, secLocal, dN);
-				addMatrixToTensorColumn(ZEnd, loc, add);
-			}
-			zetaStart = zetaEnd;
-			ZStart = ZEnd;
-		}
-		return trace;
+		return Cosserat::shell::buildTaylor1SecondLocalTrace(
+			rod, m, adCache,
+			[this](const unsigned int r, const unsigned int sec) { return sectionLength(r, sec); },
+			[this](const unsigned int sec) { return localSectionIndices(sec); },
+			[](const int c) { return Cosserat::shell::adSE3Basis()[static_cast<std::size_t>(c)]; });
 	}
 
-	ZetaSecond zetaTaylor1SecondLocalAtX(const SectionStrains &q,
-										 const unsigned int rod,
-										 const double x,
-										 const std::vector<int> &activePos,
-										 const Eigen::Index m,
-										 const SecondTrace &trace) const
+	ZetaSecond zetaTaylor1SecondLocalAtX(const unsigned int rod,
+													 const double x,
+													 const SecondTrace &trace,
+											 const AdCache &adCache) const
 	{
-		const auto basis = adBasis();
-		SOFA_UNUSED(m);
 		const auto [sec, s] = sectionAndSFromX(rod, x);
-		const Mat6d A = adSE3(q[rod][sec]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
+		const auto secLocal = localSectionIndices(sec);
+		const Mat6d A = adCache[rod][sec];
 		const Mat6d M = Mat6d::Identity() - s * A;
 		const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
 
 		ZetaSecond out;
-		out.zetaStart = trace.zetaStarts[sec];
-		out.zeta = out.zetaStart * M.transpose();
+		const MatX6d &zetaStart = trace.zetaStarts[sec];
+		out.zeta = zetaStart * M.transpose();
 		addLocalDxiNT(out.zeta, secLocal, N);
 		out.Z = matmulLast6(trace.ZStarts[sec], M.transpose());
 
@@ -459,27 +385,23 @@ private:
 			const int loc = secLocal[static_cast<std::size_t>(c)];
 			if (loc < 0)
 				continue;
-			const Mat6d dAj = basis[static_cast<std::size_t>(c)];
+			const Mat6d &dAj = Cosserat::shell::adSE3Basis()[static_cast<std::size_t>(c)];
 			const Mat6d dM = -s * dAj;
 			const Mat6d dN = -0.5 * s * s * dAj;
-			MatX6d addZ = out.zetaStart * dM.transpose();
+			MatX6d addZ = zetaStart * dM.transpose();
 			addLocalDxiNT(addZ, secLocal, dN);
 			addMatrixToTensorColumn(out.Z, loc, addZ);
 		}
 		return out;
 	}
 
-	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
-	zetaTraceExactLocal(const SectionStrains &q,
-						const unsigned int rod,
-						const std::vector<int> &activePos,
-						const Eigen::Index m) const
+	std::vector<MatX6d> zetaTraceExactLocal(const SectionStrains &q,
+										  const unsigned int rod,
+										  const Eigen::Index m) const
 	{
 		MatX6d zetaStart = MatX6d::Zero(m, 6);
 		std::vector<MatX6d> starts;
-		std::vector<MatX6d> ends;
 		starts.reserve(nSections);
-		ends.reserve(nSections);
 
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
 			starts.push_back(zetaStart);
@@ -487,34 +409,30 @@ private:
 			const Vec6d integratedXi = q[rod][sec] * Lk;
 			const Mat6d P = adjointExpSE3(integratedXi, -1.0);
 			const Mat6d Jr = rightJacobianSE3(integratedXi);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
+			const auto secLocal = localSectionIndices(sec);
 			MatX6d zetaEnd = zetaStart * P.transpose();
 			addLocalDxiNT(zetaEnd, secLocal, Lk * Jr);
-			ends.push_back(zetaEnd);
 			zetaStart = zetaEnd;
 		}
-		return {starts, ends};
+		return starts;
 	}
 
-	ZetaFirst zetaExactLocalAtX(const SectionStrains &q,
-								const unsigned int rod,
-								const double x,
-								const std::vector<int> &activePos,
-								const Eigen::Index m,
-								const std::vector<MatX6d> &traceStarts) const
+	MatX6d zetaExactLocalAtX(const SectionStrains &q,
+								   const unsigned int rod,
+								   const double x,
+								   const Eigen::Index m,
+							   const std::vector<MatX6d> &traceStarts) const
 	{
 		SOFA_UNUSED(m);
 		const auto [sec, s] = sectionAndSFromX(rod, x);
 		const Vec6d integratedXi = q[rod][sec] * s;
 		const Mat6d P = adjointExpSE3(integratedXi, -1.0);
 		const Mat6d Jr = rightJacobianSE3(integratedXi);
-		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
+		const auto secLocal = localSectionIndices(sec);
 
-		ZetaFirst out;
-		out.zetaStart = traceStarts[sec];
-		out.zeta = out.zetaStart * P.transpose();
-		addLocalDxiNT(out.zeta, secLocal, s * Jr);
-		return out;
+		MatX6d zeta = traceStarts[sec] * P.transpose();
+		addLocalDxiNT(zeta, secLocal, s * Jr);
+		return zeta;
 	}
 
 	Vec6d wrenchInRodBase(const SectionStrains &q,
@@ -640,50 +558,47 @@ private:
 	void addLoadContribution(AssemblyResult &result,
 							 const SectionStrains &q,
 							 const std::vector<std::vector<Transform>> &starts,
+							 const AdCache &adCache,
 							 const LoadSpec &load,
 							 const bool needTangent) const
 	{
-		const std::vector<int> active = activeDofs(nSections, load.rod);
-		const Eigen::Index m = static_cast<Eigen::Index>(active.size());
-		const std::vector<int> activePos = activePositions(qSize(), active);
+		const Eigen::Index m = rodDofCount();
+		const Eigen::Index offset = static_cast<Eigen::Index>(load.rod) * m;
 		const double xLoad = loadX(load);
 
 		if (needTangent) {
-			const SecondTrace trace = zetaTraceTaylor1SecondLocal(q, load.rod, activePos, m);
-			const ZetaSecond data = zetaTaylor1SecondLocalAtX(q, load.rod, xLoad, activePos, m, trace);
-			const auto exactTrace = zetaTraceExactLocal(q, load.rod, activePos, m);
-			const ZetaFirst poseData = zetaExactLocalAtX(q, load.rod, xLoad, activePos, m, exactTrace.first);
-			const WrenchDerivative wd = endpointBodyWrenchAndDerivativeRows(q, starts, load, poseData.zeta);
+			const SecondTrace trace = zetaTraceTaylor1SecondLocal(load.rod, m, adCache);
+			const ZetaSecond data = zetaTaylor1SecondLocalAtX(load.rod, xLoad, trace, adCache);
+			const auto exactTrace = zetaTraceExactLocal(q, load.rod, m);
+			const MatX6d poseZeta = zetaExactLocalAtX(q, load.rod, xLoad, m, exactTrace);
+			const WrenchDerivative wd = endpointBodyWrenchAndDerivativeRows(q, starts, load, poseZeta);
 
 			const Eigen::VectorXd fLocal = data.zeta * wd.wrench;
-			for (Eigen::Index i = 0; i < fLocal.size(); ++i)
-				result.force[active[static_cast<std::size_t>(i)]] += fLocal[i];
+			result.force.segment(offset, m).noalias() += fLocal;
 
 			MatXd Klocal = MatXd::Zero(m, m);
 			for (int c = 0; c < 6; ++c)
 				Klocal.noalias() += wd.wrench[c] * data.Z.a[static_cast<std::size_t>(c)];
 			Klocal.noalias() += data.zeta * wd.dWRows.transpose();
-			for (Eigen::Index i = 0; i < Klocal.rows(); ++i)
-				for (Eigen::Index j = 0; j < Klocal.cols(); ++j)
-					result.tangent(active[static_cast<std::size_t>(i)], active[static_cast<std::size_t>(j)]) += Klocal(i, j);
+			result.tangent.block(offset, offset, m, m).noalias() += Klocal;
 		} else {
-			const auto trace = zetaTraceTaylor1Local(q, load.rod, activePos, m);
-			const ZetaFirst data = zetaTaylor1LocalAtX(q, load.rod, xLoad, activePos, m, trace.first);
+			const auto trace = zetaTraceTaylor1Local(q, load.rod, m, adCache);
+			const MatX6d zeta = zetaTaylor1LocalAtX(load.rod, xLoad, trace.first, adCache);
 			const Vec6d wrench = endpointBodyWrenchViaRodBase(q, starts, load);
-			const Eigen::VectorXd fLocal = data.zeta * wrench;
-			for (Eigen::Index i = 0; i < fLocal.size(); ++i)
-				result.force[active[static_cast<std::size_t>(i)]] += fLocal[i];
+			const Eigen::VectorXd fLocal = zeta * wrench;
+			result.force.segment(offset, m).noalias() += fLocal;
 		}
 	}
 
 	void addCentralForceCoupleContributions(AssemblyResult &result,
 											const SectionStrains &q,
 											const std::vector<std::vector<Transform>> &starts,
+											const AdCache &adCache,
 											const bool needTangent) const
 	{
 		const auto dynamicLoads = centralForceCoupleLoads(q, starts);
 		for (const auto &load : dynamicLoads)
-			addLoadContribution(result, q, starts, load, needTangent);
+			addLoadContribution(result, q, starts, adCache, load, needTangent);
 	}
 
 };
@@ -748,20 +663,7 @@ void ShellPointWrenchForceField<DataTypes>::init()
 	const auto &pos = state->read(sofa::core::vec_id::read_access::position)->getValue();
 	const std::size_t expected = m_impl->stateEntryCount();
 	m_impl->buildDeadForce(rest.size() == expected ? rest : pos);
-	if (d_enableDiagnostics.getValue() && pos.size() == expected) {
-		const double scale = static_cast<double>(d_scale.getValue());
-		if (m_impl->mode == LoadMode::Follower) {
-			const AssemblyResult &assembled = m_impl->assembleCached(pos, true);
-			d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
-			writeVectorData(d_lastExternalForce, assembled.force, scale);
-			writeMatrixData(d_lastExternalTangent, assembled.tangent, scale);
-		}
-		else {
-			d_lastDofCount.setValue(static_cast<unsigned int>(m_impl->deadForce.size()));
-			writeVectorData(d_lastExternalForce, m_impl->deadForce, scale);
-			writeMatrixData(d_lastExternalTangent, MatXd::Zero(m_impl->deadForce.size(), m_impl->deadForce.size()));
-		}
-	}
+	m_impl->recordInitialDiagnostics(*this, pos);
 }
 
 template<typename DataTypes>
@@ -775,20 +677,7 @@ void ShellPointWrenchForceField<DataTypes>::reinit()
 	const auto &pos = state->read(sofa::core::vec_id::read_access::position)->getValue();
 	const std::size_t expected = m_impl->stateEntryCount();
 	m_impl->buildDeadForce(rest.size() == expected ? rest : pos);
-	if (d_enableDiagnostics.getValue() && pos.size() == expected) {
-		const double scale = static_cast<double>(d_scale.getValue());
-		if (m_impl->mode == LoadMode::Follower) {
-			const AssemblyResult &assembled = m_impl->assembleCached(pos, true);
-			d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
-			writeVectorData(d_lastExternalForce, assembled.force, scale);
-			writeMatrixData(d_lastExternalTangent, assembled.tangent, scale);
-		}
-		else {
-			d_lastDofCount.setValue(static_cast<unsigned int>(m_impl->deadForce.size()));
-			writeVectorData(d_lastExternalForce, m_impl->deadForce, scale);
-			writeMatrixData(d_lastExternalTangent, MatXd::Zero(m_impl->deadForce.size(), m_impl->deadForce.size()));
-		}
-	}
+	m_impl->recordInitialDiagnostics(*this, pos);
 }
 
 template<typename DataTypes>
@@ -812,10 +701,7 @@ void ShellPointWrenchForceField<DataTypes>::addForce(const sofa::core::Mechanica
 									 ? m_impl->assembleCached(x, precomputeTangent).force
 									 : m_impl->deadForce;
 	const double scale = static_cast<double>(d_scale.getValue());
-	if (d_enableDiagnostics.getValue()) {
-		d_lastDofCount.setValue(static_cast<unsigned int>(fext.size()));
-		writeVectorData(d_lastExternalForce, fext, scale);
-	}
+	m_impl->recordForceDiagnostic(*this, fext, scale);
 
 	VecDeriv &f = *d_f.beginEdit();
 	f.resize(x.size());
@@ -843,11 +729,7 @@ void ShellPointWrenchForceField<DataTypes>::addDForce(const sofa::core::Mechanic
 
 	const AssemblyResult &assembled = m_impl->assembleCached(x, true);
 	const double scale = static_cast<double>(d_scale.getValue());
-	if (d_enableDiagnostics.getValue()) {
-		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
-		writeVectorData(d_lastExternalForce, assembled.force, scale);
-		writeMatrixData(d_lastExternalTangent, assembled.tangent, scale);
-	}
+	m_impl->recordTangentDiagnostic(*this, assembled, scale);
 	Eigen::VectorXd dx = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
 	const VecDeriv &sofaDx = d_dx.getValue();
 	for (std::size_t i = 0; i < sofaDx.size() && i < x.size(); ++i)
@@ -881,11 +763,7 @@ void ShellPointWrenchForceField<DataTypes>::addKToMatrix(
 
 	const AssemblyResult &assembled = m_impl->assembleCached(x, true);
 	const double scale = static_cast<double>(d_scale.getValue());
-	if (d_enableDiagnostics.getValue()) {
-		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
-		writeVectorData(d_lastExternalForce, assembled.force, scale);
-		writeMatrixData(d_lastExternalTangent, assembled.tangent, scale);
-	}
+	m_impl->recordTangentDiagnostic(*this, assembled, scale);
 
 	const auto mref = matrix->getMatrix(this->mstate);
 	sofa::linearalgebra::BaseMatrix *mat = mref.matrix;

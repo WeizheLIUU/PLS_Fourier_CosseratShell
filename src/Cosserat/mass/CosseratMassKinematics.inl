@@ -8,14 +8,16 @@
 			const double h = stripWidth(strip);
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
 				const double Lk = 0.5 * (sectionLength(left, sec) + sectionLength(right, sec));
-				for (const double sh : abscissae) {
-					for (const double th : abscissae) {
+			for (unsigned int axial = 0; axial < abscissae.size(); ++axial) {
+				const double sh = abscissae[axial];
+				for (const double th : abscissae) {
 						const double alpha = 0.5 * (1.0 + sh);
 						const double s = alpha * Lk;
 						const double y = 0.5 * h * (1.0 + th);
 						GaussPoint gp;
-						gp.strip = strip;
-						gp.section = sec;
+					gp.strip = strip;
+					gp.section = sec;
+					gp.axialPoint = 2 * sec + axial;
 						gp.x = (static_cast<double>(sec) + alpha) / static_cast<double>(nSections);
 						gp.s = s;
 						gp.alpha = alpha;
@@ -85,15 +87,6 @@
 		return out;
 	}
 
-	Eigen::VectorXd gather(const Eigen::VectorXd &global, const std::vector<int> &active) const
-	{
-		Eigen::VectorXd out = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(active.size()));
-		for (std::size_t i = 0; i < active.size(); ++i)
-			if (active[i] >= 0 && active[i] < global.size())
-				out[static_cast<Eigen::Index>(i)] = global[active[i]];
-		return out;
-	}
-
 	Eigen::VectorXd rodSegment(const Eigen::VectorXd &global, const unsigned int rod) const
 	{
 		const Eigen::Index r = rodDofCount();
@@ -102,33 +95,6 @@
 		if (base >= 0 && base + r <= global.size())
 			out = global.segment(base, r);
 		return out;
-	}
-
-		const std::array<Mat6d, 6> &adBasis() const
-		{
-			static const std::array<Mat6d, 6> basis = [] {
-				std::array<Mat6d, 6> out{};
-				for (int c = 0; c < 6; ++c) {
-					Vec6d e = Vec6d::Zero();
-					e[c] = 1.0;
-					out[static_cast<std::size_t>(c)] = adSE3(e);
-				}
-				return out;
-			}();
-			return basis;
-		}
-
-	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
-	zetaTraceTaylor1Local(const std::vector<std::vector<Vec6d>> &q,
-						  const unsigned int rod,
-						  const std::vector<int> &activePos,
-						  const Eigen::Index m,
-						  const AdCache &adCache) const
-	{
-		return Cosserat::shell::buildTaylor1LocalTrace(
-				q, rod, m, adCache,
-				[this](const unsigned int r, const unsigned int s) { return sectionLength(r, s); },
-				[this, &activePos, rod](const unsigned int s) { return sectionLocalIndices(nSections, rod, s, activePos); });
 	}
 
 	std::vector<MatX6d> zetaTraceTaylor1Rod(const std::vector<std::vector<Vec6d>> &q,
@@ -166,68 +132,29 @@
 		template<typename SectionStrains>
 	RodFirstTraceCache buildRodFirstTraceCache(const SectionStrains &q) const
 	{
-		const AdCache adCache = buildAdCache(q);
+		const AdCache adCache = Cosserat::shell::buildAdCache(q);
 		RodFirstTraceCache cache(nRods);
-		for (unsigned int rod = 0; rod < nRods; ++rod)
+		for (unsigned int rod = 0; rod < nRods; ++rod) {
 			cache[rod].starts = exactRecursiveKinematics
 				? zetaTraceExactRod(q, rod)
 				: zetaTraceTaylor1Rod(q, rod, adCache);
+			if (exactRecursiveKinematics) {
+				cache[rod].gaussZeta.resize(2 * nSections);
+				cache[rod].gaussSteps.resize(2 * nSections);
+				for (unsigned int sec = 0; sec < nSections; ++sec) {
+					for (unsigned int axial = 0; axial < 2; ++axial) {
+						const double alpha = 0.5 * (1.0 + (axial == 0 ? -0.57735026918962576451 : 0.57735026918962576451));
+						const auto [A, B] = exactSectionOperators(q[rod][sec], alpha * sectionLength(rod, sec));
+						MatX6d zeta = cache[rod].starts[sec] * A.transpose();
+						addSectionDxiNT(zeta, sec, B, rodDofCount());
+						cache[rod].gaussZeta[2 * sec + axial] = std::move(zeta);
+						cache[rod].gaussSteps[2 * sec + axial] = ExactGaussStep{A, B};
+					}
+				}
+			}
+		}
 		return cache;
 	}
-
-		RodSecondTrace zetaTraceTaylor1SecondRod(const std::vector<std::vector<Vec6d>> &q,
-													const unsigned int rod,
-													const AdCache &adCache) const
-		{
-			SOFA_UNUSED(q);
-			return Cosserat::shell::buildTaylor1SecondRodTrace(
-					rod, rodDofCount(), adCache,
-					[this](const unsigned int r, const unsigned int s) { return sectionLength(r, s); },
-					[this](const int c) { return adBasis()[static_cast<std::size_t>(c)]; }, false);
-		}
-
-		template<typename SectionStrains>
-		RodSecondTraceCache buildRodSecondTraceCache(const SectionStrains &q) const
-		{
-			const AdCache adCache = buildAdCache(q);
-			RodSecondTraceCache cache(nRods);
-			for (unsigned int rod = 0; rod < nRods; ++rod)
-				cache[rod] = zetaTraceTaylor1SecondRod(q, rod, adCache);
-			return cache;
-		}
-
-	std::vector<MatX6d>
-	zetaTraceTaylor1DirectionalLocal(const std::vector<std::vector<Vec6d>> &q,
-									 const Eigen::VectorXd &qdotActive,
-									 const unsigned int rod,
-									 const std::vector<int> &activePos,
-									 const Eigen::Index m,
-									 const std::vector<MatX6d> &traceStarts) const
-	{
-		MatX6d zetaDotStart = MatX6d::Zero(m, 6);
-		std::vector<MatX6d> starts;
-		starts.reserve(nSections);
-		if (traceStarts.size() < nSections) {
-			for (unsigned int sec = 0; sec < nSections; ++sec)
-				starts.push_back(zetaDotStart);
-			return starts;
-		}
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts.push_back(zetaDotStart);
-			const double Lk = sectionLength(rod, sec);
-			const Mat6d A = adSE3(q[rod][sec]);
-			const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
-			const Vec6d dq = localDirection(secLocal, qdotActive);
-			const Mat6d dA = adSE3(dq);
-			const Mat6d M = Mat6d::Identity() - Lk * A;
-			const Mat6d dM = -Lk * dA;
-			const Mat6d dN = -0.5 * Lk * Lk * dA;
-			MatX6d zetaDotEnd = zetaDotStart * M.transpose() + traceStarts[sec] * dM.transpose();
-			addLocalDxiNT(zetaDotEnd, secLocal, dN);
-			zetaDotStart = zetaDotEnd;
-			}
-			return starts;
-		}
 
 		std::vector<MatX6d>
 		zetaTraceTaylor1DirectionalRod(const std::vector<std::vector<Vec6d>> &q,
@@ -280,29 +207,13 @@
 			const Vec6d Omega = span * q[rod][sec];
 			const Vec6d OmegaDot = span * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
 			const auto [A, B] = exactSectionOperators(q[rod][sec], span);
-			const Vec6d relativeVelocity = rightJacobianSE3(Omega) * OmegaDot;
+			const Vec6d relativeVelocity = B * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
 			const Mat6d ADot = -adSE3(relativeVelocity) * A;
 			const Mat6d BDot = span * rightJacobianDirectionalSE3(Omega, OmegaDot);
 			zetaDotStart = zetaDotStart * A.transpose() + traceStarts[sec] * ADot.transpose();
 			addSectionDxiNT(zetaDotStart, sec, BDot, r);
 		}
 		return starts;
-	}
-
-			ZetaFirst zetaTaylor1LocalAtX(const std::vector<std::vector<Vec6d>> &q,
-										  const unsigned int rod,
-										  const double x,
-								  const std::vector<int> &activePos,
-								  const Eigen::Index,
-								  const std::vector<MatX6d> &traceStarts) const
-	{
-		const auto [sec, s] = sectionAndSFromUnitX(rod, x);
-		const Mat6d A = adSE3(q[rod][sec]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
-		ZetaFirst out;
-		out.zetaStart = traceStarts[sec];
-		out.zeta = Cosserat::shell::evaluateTaylor1Local(out.zetaStart, A, s, secLocal);
-		return out;
 	}
 
 	ZetaFirst zetaTaylor1RodAtGauss(const std::vector<std::vector<Vec6d>> &q,
@@ -350,6 +261,16 @@
 			: zetaTaylor1RodAtGauss(q, rod, gp, traceStarts);
 	}
 
+	MatX6d zetaRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
+							const unsigned int rod,
+							const GaussPoint &gp,
+							const RodFirstTrace &trace) const
+	{
+		if (exactRecursiveKinematics && gp.axialPoint < trace.gaussZeta.size())
+			return trace.gaussZeta[gp.axialPoint];
+		return zetaRodAtGauss(q, rod, gp, trace.starts).zeta;
+	}
+
 		ZetaDirectional zetaTaylor1DirectionalRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
 														 const Eigen::VectorXd &qdotRod,
 														 const unsigned int rod,
@@ -388,7 +309,8 @@
 			const unsigned int rod,
 			const GaussPoint &gp,
 			const std::vector<MatX6d> &traceStarts,
-			const std::vector<MatX6d> &zetaDotTraceStarts) const
+			const std::vector<MatX6d> &zetaDotTraceStarts,
+			const ExactGaussStep *cachedStep = nullptr) const
 	{
 		const unsigned int sec = gp.section;
 		const Eigen::Index r = rodDofCount();
@@ -401,8 +323,9 @@
 		const double span = localS(gp, rod);
 		const Vec6d Omega = span * q[rod][sec];
 		const Vec6d OmegaDot = span * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
-		const auto [A, B] = exactSectionOperators(q[rod][sec], span);
-		const Vec6d relativeVelocity = rightJacobianSE3(Omega) * OmegaDot;
+			const Mat6d A = cachedStep ? cachedStep->A : exactSectionOperators(q[rod][sec], span).first;
+			const Mat6d B = cachedStep ? cachedStep->B : exactSectionOperators(q[rod][sec], span).second;
+			const Vec6d relativeVelocity = B * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
 		const Mat6d ADot = -adSE3(relativeVelocity) * A;
 		const Mat6d BDot = span * rightJacobianDirectionalSE3(Omega, OmegaDot);
 		out.zeta = traceStarts[sec] * A.transpose();
@@ -425,57 +348,20 @@
 			: zetaTaylor1DirectionalRodAtGauss(q, qdotRod, rod, gp, traceStarts, zetaDotTraceStarts);
 	}
 
-		ZetaDirectional zetaTaylor1DirectionalLocalAtGauss(const std::vector<std::vector<Vec6d>> &q,
-														   const Eigen::VectorXd &qdotActive,
-														   const unsigned int rod,
-													   const GaussPoint &gp,
-													   const std::vector<int> &activePos,
-													   const std::vector<MatX6d> &traceStarts,
-													   const std::vector<MatX6d> &zetaDotTraceStarts) const
+	ZetaDirectional zetaDirectionalRodAtGauss(
+			const std::vector<std::vector<Vec6d>> &q,
+			const Eigen::VectorXd &qdotRod,
+			const unsigned int rod,
+			const GaussPoint &gp,
+			const RodFirstTrace &trace,
+			const std::vector<MatX6d> &zetaDotTraceStarts) const
 	{
-		const unsigned int sec = gp.section;
-		const double s = localS(gp, rod);
-		const Mat6d A = adSE3(q[rod][sec]);
-		const auto secLocal = sectionLocalIndices(nSections, rod, sec, activePos);
-		const Vec6d dq = localDirection(secLocal, qdotActive);
-		const Mat6d dA = adSE3(dq);
-		const Mat6d M = Mat6d::Identity() - s * A;
-		const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
-		const Mat6d dM = -s * dA;
-		const Mat6d dN = -0.5 * s * s * dA;
-
-		ZetaDirectional out;
-		if (traceStarts.size() <= sec || zetaDotTraceStarts.size() <= sec) {
-			out.zeta = MatX6d::Zero(qdotActive.size(), 6);
-			out.zetaDot = MatX6d::Zero(qdotActive.size(), 6);
-			return out;
-		}
-		out.zeta = traceStarts[sec] * M.transpose();
-		addLocalDxiNT(out.zeta, secLocal, N);
-		out.zetaDot = zetaDotTraceStarts[sec] * M.transpose() + traceStarts[sec] * dM.transpose();
-		addLocalDxiNT(out.zetaDot, secLocal, dN);
-		return out;
-	}
-
-	SecondTrace zetaTraceTaylor1SecondLocal(const std::vector<std::vector<Vec6d>> &q,
-											const unsigned int rod,
-											const std::vector<int> &activePos,
-											const Eigen::Index m,
-											const AdCache &adCache) const
-	{
-		SOFA_UNUSED(q);
-		return Cosserat::shell::buildTaylor1SecondLocalTrace(
-				rod, m, adCache,
-				[this](const unsigned int r, const unsigned int s) { return sectionLength(r, s); },
-				[this, &activePos, rod](const unsigned int s) { return sectionLocalIndices(nSections, rod, s, activePos); },
-				[this](const int c) { return adBasis()[static_cast<std::size_t>(c)]; });
-	}
-
-	Tensor6 tensorAffine(const Tensor6 &a, const Tensor6 &b, const double lambda) const
-	{
-		const Eigen::Index n = a.a[0].rows();
-		Tensor6 out(n);
-		for (int i = 0; i < 6; ++i)
-			out.a[i] = (1.0 - lambda) * a.a[i] + lambda * b.a[i];
+		if (!exactRecursiveKinematics)
+			return zetaTaylor1DirectionalRodAtGauss(q, qdotRod, rod, gp, trace.starts, zetaDotTraceStarts);
+		const ExactGaussStep *step = gp.axialPoint < trace.gaussSteps.size()
+			? &trace.gaussSteps[gp.axialPoint] : nullptr;
+		ZetaDirectional out = zetaExactDirectionalRodAtGauss(q, qdotRod, rod, gp, trace.starts, zetaDotTraceStarts, step);
+		if (gp.axialPoint < trace.gaussZeta.size())
+			out.zeta = trace.gaussZeta[gp.axialPoint];
 		return out;
 	}

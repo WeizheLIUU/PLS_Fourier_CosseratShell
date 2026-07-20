@@ -23,33 +23,31 @@
 	{
 		std::vector<StripVelocityContext> contexts;
 		contexts.reserve(stripCount());
-		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			const auto [left, right] = stripPair(strip);
-			const StripAssemblyContext &stripContext = stripContexts[strip];
-				StripVelocityContext velocityContext;
-				velocityContext.qdotActive = gather(qdot, stripContext.active);
-				if (stripContext.firstCompactLeft && stripContext.firstCompactRight) {
-					velocityContext.qdotLeft = rodSegment(qdot, left);
-					velocityContext.qdotRight = rodSegment(qdot, right);
-					if (includeZDot) {
-						velocityContext.zetaDotLeftRodStarts = exactRecursiveKinematics ? zetaTraceExactDirectionalRod(
-								q, velocityContext.qdotLeft, left, stripContext.firstCompactLeft->starts) : zetaTraceTaylor1DirectionalRod(
-								q, velocityContext.qdotLeft, left, stripContext.firstCompactLeft->starts);
-						velocityContext.zetaDotRightRodStarts = exactRecursiveKinematics ? zetaTraceExactDirectionalRod(
-								q, velocityContext.qdotRight, right, stripContext.firstCompactRight->starts) : zetaTraceTaylor1DirectionalRod(
-								q, velocityContext.qdotRight, right, stripContext.firstCompactRight->starts);
-					}
-				} else if (includeZDot) {
-						velocityContext.zetaDotLeftStarts = zetaTraceTaylor1DirectionalLocal(
-								q, velocityContext.qdotActive, left, stripContext.activePos,
-								stripContext.m, stripContext.firstLeft.first);
-						velocityContext.zetaDotRightStarts = zetaTraceTaylor1DirectionalLocal(
-								q, velocityContext.qdotActive, right, stripContext.activePos,
-								stripContext.m, stripContext.firstRight.first);
-				}
-				contexts.push_back(std::move(velocityContext));
+		auto rodVelocities = std::make_shared<RodVelocityCache>(nRods);
+		for (unsigned int rod = 0; rod < nRods; ++rod)
+			(*rodVelocities)[rod] = rodSegment(qdot, rod);
+
+		std::shared_ptr<RodDirectionalTraceCache> zetaDotRodStarts;
+		if (includeZDot && firstRodTraceCache.size() == nRods) {
+			zetaDotRodStarts = std::make_shared<RodDirectionalTraceCache>(nRods);
+			for (unsigned int rod = 0; rod < nRods; ++rod) {
+				const auto &trace = firstRodTraceCache[rod].starts;
+				(*zetaDotRodStarts)[rod] = exactRecursiveKinematics
+					? zetaTraceExactDirectionalRod(q, (*rodVelocities)[rod], rod, trace)
+					: zetaTraceTaylor1DirectionalRod(q, (*rodVelocities)[rod], rod, trace);
 			}
-			return contexts;
+		}
+		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
+			const StripAssemblyContext &stripContext = stripContexts[strip];
+			if (!stripContext.firstCompactLeft || !stripContext.firstCompactRight)
+				continue;
+
+			StripVelocityContext velocityContext;
+			velocityContext.rodVelocities = rodVelocities;
+			velocityContext.zetaDotRodStarts = zetaDotRodStarts;
+			contexts.push_back(std::move(velocityContext));
+		}
+		return contexts;
 	}
 
 	template<typename SectionStrains>
@@ -66,87 +64,47 @@
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
 			const StripVelocityContext &velocityContext = velocityContexts[gp.strip];
-				if (context.firstCompactLeft && context.firstCompactRight
-					&& context.firstCompactLeft->starts.size() == nSections
-					&& context.firstCompactRight->starts.size() == nSections
-						&& velocityContext.qdotLeft.size() == rodDofCount()
-						&& velocityContext.qdotRight.size() == rodDofCount()
-						&& (!includeZDot
-							|| (velocityContext.zetaDotLeftRodStarts.size() == nSections
-								&& velocityContext.zetaDotRightRodStarts.size() == nSections))) {
-						MatX6d zLeft;
-						MatX6d zRight;
-						MatX6d zLeftDot;
-						MatX6d zRightDot;
-						if (includeZDot) {
-							const ZetaDirectional z0 = zetaDirectionalRodAtGauss(
-									q, velocityContext.qdotLeft, left, gp,
-									context.firstCompactLeft->starts,
-									velocityContext.zetaDotLeftRodStarts);
-							const ZetaDirectional z1 = zetaDirectionalRodAtGauss(
-									q, velocityContext.qdotRight, right, gp,
-									context.firstCompactRight->starts,
-									velocityContext.zetaDotRightRodStarts);
-							zLeft = (1.0 - gp.lambda) * z0.zeta;
-							zRight = gp.lambda * z1.zeta;
-							zLeftDot = (1.0 - gp.lambda) * z0.zetaDot;
-							zRightDot = gp.lambda * z1.zetaDot;
-						} else {
-							const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-							const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
-							zLeft = (1.0 - gp.lambda) * z0.zeta;
-							zRight = gp.lambda * z1.zeta;
-						}
-
-						const Vec6d eta = zLeft.transpose() * velocityContext.qdotLeft
-										+ zRight.transpose() * velocityContext.qdotRight;
-						Vec6d generalized = Vec6d::Zero();
-						if (includeZDot) {
-							const Vec6d aZ = zLeftDot.transpose() * velocityContext.qdotLeft
-										  + zRightDot.transpose() * velocityContext.qdotRight;
-							generalized.noalias() += M6 * aZ;
-						}
-						if (includeAd)
-							generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
-
-				const Eigen::Index r = rodDofCount();
-				const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
-				const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
-				result.segment(leftBase, r).noalias() += gp.weight * (zLeft * generalized);
-				result.segment(rightBase, r).noalias() += gp.weight * (zRight * generalized);
+			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
-			}
-			const Eigen::VectorXd &qdotActive = velocityContext.qdotActive;
+			if (!velocityContext.rodVelocities)
+				continue;
+			const auto &qdotLeft = (*velocityContext.rodVelocities)[left];
+			const auto &qdotRight = (*velocityContext.rodVelocities)[right];
 
-			MatX6d zeta;
-			MatX6d zetaDot;
+			MatX6d zLeft;
+			MatX6d zRight;
+			MatX6d zLeftDot;
+			MatX6d zRightDot;
 			if (includeZDot) {
-				const ZetaDirectional z0 = zetaTaylor1DirectionalLocalAtGauss(
-						q, qdotActive, left, gp, context.activePos,
-						context.firstLeft.first, velocityContext.zetaDotLeftStarts);
-				const ZetaDirectional z1 = zetaTaylor1DirectionalLocalAtGauss(
-						q, qdotActive, right, gp, context.activePos,
-						context.firstRight.first, velocityContext.zetaDotRightStarts);
-				zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
-				zetaDot = (1.0 - gp.lambda) * z0.zetaDot + gp.lambda * z1.zetaDot;
+				if (!velocityContext.zetaDotRodStarts)
+					continue;
+				const auto &zetaDotLeft = (*velocityContext.zetaDotRodStarts)[left];
+				const auto &zetaDotRight = (*velocityContext.zetaDotRodStarts)[right];
+				const ZetaDirectional z0 = zetaDirectionalRodAtGauss(
+					q, qdotLeft, left, gp, *context.firstCompactLeft, zetaDotLeft);
+				const ZetaDirectional z1 = zetaDirectionalRodAtGauss(
+					q, qdotRight, right, gp, *context.firstCompactRight, zetaDotRight);
+				zLeft = (1.0 - gp.lambda) * z0.zeta;
+				zRight = gp.lambda * z1.zeta;
+				zLeftDot = (1.0 - gp.lambda) * z0.zetaDot;
+				zRightDot = gp.lambda * z1.zetaDot;
 			} else {
-				const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
-				const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
-				zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+				zLeft = (1.0 - gp.lambda) * zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
+				zRight = gp.lambda * zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
 			}
 
-			const Vec6d eta = zeta.transpose() * qdotActive;
-			Eigen::VectorXd local = Eigen::VectorXd::Zero(context.m);
+			const Vec6d eta = zLeft.transpose() * qdotLeft + zRight.transpose() * qdotRight;
+			Vec6d generalized = Vec6d::Zero();
 			if (includeZDot) {
-				const Vec6d aZ = zetaDot.transpose() * qdotActive;
-				local.noalias() += zeta * (M6 * aZ);
+				const Vec6d aZ = zLeftDot.transpose() * qdotLeft + zRightDot.transpose() * qdotRight;
+				generalized.noalias() += M6 * aZ;
 			}
 			if (includeAd)
-				local.noalias() -= zeta * (adSE3(eta).transpose() * (M6 * eta));
+				generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
 
-			local *= gp.weight;
-			for (Eigen::Index i = 0; i < local.size(); ++i)
-				result[context.active[static_cast<std::size_t>(i)]] += local[i];
+			const Eigen::Index r = rodDofCount();
+			result.segment(static_cast<Eigen::Index>(left) * r, r).noalias() += gp.weight * (zLeft * generalized);
+			result.segment(static_cast<Eigen::Index>(right) * r, r).noalias() += gp.weight * (zRight * generalized);
 		}
 	}
 
@@ -192,32 +150,18 @@
 			const auto &gp = gaussPoints[gpIndex];
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
-			if (context.firstCompactLeft && context.firstCompactRight) {
-				const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-				const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
-				const MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
-				const MatX6d zRight = gp.lambda * z1.zeta;
-				const Transform pose = shellPose(q, starts, gp);
-				Vec6d bodyAcceleration = Vec6d::Zero();
-				bodyAcceleration.template segment<3>(3) = pose.R.transpose() * spatialGravity;
-				const Vec6d bodyWrench = massDiag.asDiagonal() * bodyAcceleration;
-				const Eigen::Index r = rodDofCount();
-				result.segment(static_cast<Eigen::Index>(left) * r, r).noalias() += gp.weight * (zLeft * bodyWrench);
-				result.segment(static_cast<Eigen::Index>(right) * r, r).noalias() += gp.weight * (zRight * bodyWrench);
+			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
-			}
-			const ZetaFirst z0 = zetaTaylor1LocalAtX(
-					q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
-			const ZetaFirst z1 = zetaTaylor1LocalAtX(
-					q, right, gp.x, context.activePos, context.m, context.firstRight.first);
-			const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
+			const MatX6d zLeft = (1.0 - gp.lambda) * zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
+			const MatX6d zRight = gp.lambda * zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
 
 			const Transform pose = shellPose(q, starts, gp);
 			Vec6d bodyAcceleration = Vec6d::Zero();
 			bodyAcceleration.template segment<3>(3) = pose.R.transpose() * spatialGravity;
-			const Eigen::VectorXd local = gp.weight * (zeta * (massDiag.asDiagonal() * bodyAcceleration));
-			for (Eigen::Index i = 0; i < local.size(); ++i)
-				result[context.active[static_cast<std::size_t>(i)]] += local[i];
+			const Vec6d bodyWrench = massDiag.asDiagonal() * bodyAcceleration;
+			const Eigen::Index r = rodDofCount();
+			result.segment(static_cast<Eigen::Index>(left) * r, r).noalias() += gp.weight * (zLeft * bodyWrench);
+			result.segment(static_cast<Eigen::Index>(right) * r, r).noalias() += gp.weight * (zRight * bodyWrench);
 		}
 	}
 
@@ -256,7 +200,7 @@
 			return result;
 		const auto q = toSectionStrains(x, nRods, nSections);
 		const StartPoses starts = rodStartPoses(q, rodBases, rodXNodes);
-		const auto &stripContexts = stripContextsCached(x, q, false);
+		const auto &stripContexts = stripContextsCached(x, q);
 		if (shouldUseParallelAssembly())
 			return assembleGravityParallel(q, starts, stripContexts, spatialGravity);
 		addGravityRange(result, q, starts, stripContexts, spatialGravity, 0, gaussPoints.size());
@@ -282,61 +226,6 @@
 		return MatXd::Zero(n, n);
 	}
 
-	template<typename SectionStrains>
-	void addMassRange(MatXd &M,
-					  const SectionStrains &q,
-					  const std::vector<StripAssemblyContext> &stripContexts,
-					  const Vec6d &massDiag,
-					  const std::size_t begin,
-					  const std::size_t end) const
-	{
-		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
-			const auto &gp = gaussPoints[gpIndex];
-			const auto [left, right] = stripPair(gp.strip);
-			const StripAssemblyContext &context = stripContexts[gp.strip];
-			const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
-			const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
-			const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
-
-			for (Eigen::Index i = 0; i < context.m; ++i) {
-				const int gi = context.active[static_cast<std::size_t>(i)];
-				for (Eigen::Index j = 0; j < context.m; ++j) {
-					double value = 0.0;
-					for (int c = 0; c < 6; ++c)
-						value += massDiag[c] * zeta(i, c) * zeta(j, c);
-					M(gi, context.active[static_cast<std::size_t>(j)]) += gp.weight * value;
-				}
-			}
-		}
-	}
-
-	template<typename SectionStrains>
-	MatXd assembleMassParallel(const SectionStrains &q,
-							   const std::vector<StripAssemblyContext> &stripContexts,
-							   const Vec6d &massDiag) const
-	{
-		const unsigned int threadCount = assemblyThreadCount();
-		const std::size_t n = gaussPoints.size();
-		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
-		std::vector<std::future<MatXd>> futures;
-		futures.reserve(threadCount);
-
-		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
-			const std::size_t end = std::min(n, begin + chunkSize);
-			futures.emplace_back(std::async(std::launch::async,
-											[this, &q, &stripContexts, &massDiag, begin, end]() {
-												MatXd local = makeEmptyMassMatrix();
-												addMassRange(local, q, stripContexts, massDiag, begin, end);
-												return local;
-											}));
-		}
-
-		MatXd M = makeEmptyMassMatrix();
-		for (auto &future : futures)
-			M.noalias() += future.get();
-		return M;
-	}
-
 	MassBlocks makeEmptyMassBlocks() const
 	{
 		const Eigen::Index r = rodDofCount();
@@ -358,39 +247,21 @@
 								 const std::size_t begin,
 								 const std::size_t end) const
 	{
-		const Eigen::Index r = rodDofCount();
 		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
 			const auto &gp = gaussPoints[gpIndex];
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
-			if (context.firstCompactLeft && context.firstCompactRight) {
-				const ZetaFirst z0 = zetaRodAtGauss(q, left, gp, context.firstCompactLeft->starts);
-				const ZetaFirst z1 = zetaRodAtGauss(q, right, gp, context.firstCompactRight->starts);
-				MatX6d zLeft = (1.0 - gp.lambda) * z0.zeta;
-				MatX6d zRight = gp.lambda * z1.zeta;
-				MatX6d wLeft = zLeft;
-				MatX6d wRight = zRight;
-				for (int c = 0; c < 6; ++c) {
-					const double scale = gp.weight * massDiag[c];
-					wLeft.col(c) *= scale;
-					wRight.col(c) *= scale;
-				}
-				blocks.self[left].noalias() += zLeft * wLeft.transpose();
-				blocks.self[right].noalias() += zRight * wRight.transpose();
-				blocks.cross[gp.strip].noalias() += zLeft * wRight.transpose();
+			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
+			MatX6d zLeft = (1.0 - gp.lambda) * zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
+			MatX6d zRight = gp.lambda * zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
+			MatX6d wLeft = zLeft;
+			MatX6d wRight = zRight;
+			for (int c = 0; c < 6; ++c) {
+				const double scale = gp.weight * massDiag[c];
+				wLeft.col(c) *= scale;
+				wRight.col(c) *= scale;
 			}
-			const ZetaFirst z0 = zetaTaylor1LocalAtX(q, left, gp.x, context.activePos, context.m, context.firstLeft.first);
-			const ZetaFirst z1 = zetaTaylor1LocalAtX(q, right, gp.x, context.activePos, context.m, context.firstRight.first);
-			const MatX6d zeta = (1.0 - gp.lambda) * z0.zeta + gp.lambda * z1.zeta;
-			MatX6d weighted = zeta;
-			for (int c = 0; c < 6; ++c)
-				weighted.col(c) *= gp.weight * massDiag[c];
-
-			const auto zLeft = zeta.topRows(r);
-			const auto zRight = zeta.bottomRows(r);
-			const auto wLeft = weighted.topRows(r);
-			const auto wRight = weighted.bottomRows(r);
 			blocks.self[left].noalias() += zLeft * wLeft.transpose();
 			blocks.self[right].noalias() += zRight * wRight.transpose();
 			blocks.cross[gp.strip].noalias() += zLeft * wRight.transpose();
@@ -443,7 +314,7 @@
 
 		const Vec6d massDiag = areaInertiaDiagonal();
 		const auto q = toSectionStrains(x, nRods, nSections);
-		const auto &stripContexts = stripContextsCached(x, q, false);
+		const auto &stripContexts = stripContextsCached(x, q);
 		if (shouldUseParallelAssembly())
 			blocks = assembleMassBlocksParallel(q, stripContexts, massDiag);
 		else
@@ -454,7 +325,7 @@
 
 	const MassBlocks &assembleFullMassBlocksCached(const VecCoord &x)
 	{
-		if (!massBlocksCacheValid || !sameCoords(massBlocksCacheX, x)) {
+		if (!massBlocksCacheValid || !Cosserat::shell::sameVec6Coordinates(massBlocksCacheX, x)) {
 			massBlocksCache = assembleProjectedMassBlocks(x);
 			massBlocksCacheX = x;
 			massBlocksCacheValid = true;

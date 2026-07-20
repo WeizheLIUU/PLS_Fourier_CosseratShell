@@ -18,7 +18,7 @@ from shell_scene.parameters import (
 )
 
 GEOMETRY = ShellGeometry(GeometryParameters(
-    rods=8, sections=3, transverse_refinement=1, radius=0.05, rod_radius=0.005,
+    rods=8, sections=10, transverse_refinement=1, radius=0.05, rod_radius=0.005,
     mode="cylinder", closed=True, width=0.10, length=1.0, samples_per_strip=2, samples_per_section=2,
 ))
 DYNAMICS = DynamicsParameters(
@@ -46,7 +46,7 @@ def createScene(root):
     add_required_plugins(root)
     root.gravity = DYNAMICS.gravity
     root.dt = DYNAMICS.time_step
-    root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    root.addObject("BackgroundSetting", color="1 1 1 0")
     root.addObject(
         "AttachBodyButtonSetting",
         button=BOUNDARY.mouse_button,

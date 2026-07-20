@@ -27,23 +27,24 @@ def _env_float(name, default):
     return float(value)
 
 
-N_RODS = 6
+N_RODS = 16
 N_SECTIONS = 10
 TRANSVERSE_REFINEMENT = 1
 
-RADIUS = 0.4
-RADIUS_rod=0.005
+# SI example: a 0.30 m x 0.12 m silicone sheet, 1 mm thick.
+RADIUS = 0.2
+RADIUS_rod = 0.001
 SHELL_GEOMETRY = "plate"
 SHELL_CLOSED = False
 SHELL_WIDTH = 2.0 * RADIUS
 CUSTOM_BASE_POSITIONS = []
-LENGTH = 1
+LENGTH = 0.5
 
 TIME_STEP = 0.01
 FIRST_ORDER_RELAXATION = False  # True: stable implicit relaxation; False: second-order dynamics
-RAYLEIGH_MASS = _env_float("COS_SHELL_RAYLEIGH_MASS", 0.15)
-RAYLEIGH_STIFFNESS = _env_float("COS_SHELL_RAYLEIGH_STIFFNESS", 0.15)
-SHOW_RIGID_FRAMES = True
+RAYLEIGH_MASS = _env_float("COS_SHELL_RAYLEIGH_MASS", 0.02)
+RAYLEIGH_STIFFNESS = _env_float("COS_SHELL_RAYLEIGH_STIFFNESS", 0.02)
+SHOW_RIGID_FRAMES = False
 SHOW_ROD_CENTERLINES = True
 RIGID_FRAME_SCALE = 0.01
 ROD_VISUAL_LINE_WIDTH = 0.01
@@ -59,9 +60,9 @@ SHELL_LINE_COLLISION = _env_bool("COS_SHELL_LINE_COLLISION", False)
 SHELL_POINT_COLLISION = _env_bool("COS_SHELL_POINT_COLLISION", False)
 SHELL_DOUBLE_SIDED_TRIANGLES = _env_bool("COS_SHELL_DOUBLE_SIDED_TRIANGLES", False)
 SHELL_COLLISION_GROUP = ROD_COLLISION_GROUP
-COLLISION_ALARM_DISTANCE = _env_float("COS_SHELL_ALARM_DISTANCE", 0.02)
-COLLISION_CONTACT_DISTANCE = _env_float("COS_SHELL_CONTACT_DISTANCE", 0.003)
-COLLISION_FRICTION_COEFFICIENT = _env_float("COS_SHELL_COLLISION_MU", 0.8)
+COLLISION_ALARM_DISTANCE = _env_float("COS_SHELL_ALARM_DISTANCE", 0.004)
+COLLISION_CONTACT_DISTANCE = _env_float("COS_SHELL_CONTACT_DISTANCE", 0.001)
+COLLISION_FRICTION_COEFFICIENT = _env_float("COS_SHELL_COLLISION_MU", 0.0)
 FLOOR_ENABLED = False
 FLOOR_COLLISION_ENABLED = True
 FLOOR_LINE_COLLISION = False
@@ -69,20 +70,20 @@ FLOOR_POINT_COLLISION = False
 FLOOR_Z = -0.1
 FLOOR_SIZE = 0.8
 FLOOR_COLOR = [0.25, 0.27, 0.30, 1.0]
-SPHERE_POSITION = [0.75, 0.0, -0.22]
-SPHERE_RADIUS = 0.1
+SPHERE_POSITION = [_env_float("COS_SHELL_SPHERE_X", 0.35), 0.0, -0.055]
+SPHERE_RADIUS = 0.04
 SPHERE_VISUAL_RINGS = 12
 SPHERE_VISUAL_SEGMENTS = 24
 SPHERE_VISUAL_COLOR = [0.95, 0.38, 0.18, 1.0]
 SPHERE_FIXED = True
 SAMPLES_PER_STRIP = 2
-SAMPLES_PER_SECTION = 2
-CLAMP_BASE = _env_bool("COS_SHELL_CLAMP_BASE", True)
+SAMPLES_PER_SECTION = 1
+CLAMP_BASE = _env_bool("COS_SHELL_CLAMP_BASE",  False)
 CLAMP_TIP = _env_bool("COS_SHELL_CLAMP_TIP", False)
-# Default to the physical free-base topology: each rod gets a separate base_mo.
-# A common shell base is a rigid boundary and suppresses relative base motion.
-# Reusing frame[0] as base also duplicates the same state in the mapping graph,
-# so keep both legacy modes opt-in for debugging/comparison only.
+if CLAMP_BASE and CLAMP_TIP:
+    raise RuntimeError(
+        "Choose one end condition: set COS_SHELL_CLAMP_BASE=0 for a tip-only clamp."
+    )
 USE_COMMON_SHELL_BASE = _env_bool("COS_SHELL_USE_COMMON_BASE", False)
 USE_FRAME0_AS_BASE = _env_bool("COS_SHELL_USE_FRAME0_AS_BASE", False)
 USE_SHARED_BASE_STATE = _env_bool(
@@ -90,9 +91,13 @@ USE_SHARED_BASE_STATE = _env_bool(
     False,
 )
 USE_MAPPED_COMMON_BASES = True
-USE_EXPLICIT_BASE_FRAME = _env_bool("COS_SHELL_USE_EXPLICIT_BASE_FRAME", USE_FRAME0_AS_BASE)
+USE_EXPLICIT_BASE_FRAME = _env_bool("COS_SHELL_USE_EXPLICIT_BASE_FRAME", True)
+# collision2 exercises free-base contact, so its physical coordinates are the
+# shell strain q plus one independent Rigid3d base G_a per rod. Frames remain
+# mapped output states for SOFA interaction and collision.
+STRAIN_PRIMARY = _env_bool("COS_SHELL_STRAIN_PRIMARY", True)
 SHELL_BASE_STATES_ARE_INDEPENDENT = USE_FRAME0_AS_BASE or not USE_COMMON_SHELL_BASE
-CLAMP_STIFFNESS = 1.0e10
+CLAMP_STIFFNESS = _env_float("COS_SHELL_CLAMP_STIFFNESS", 1.0e10)
 MOUSE_ATTACH_ENABLED = True
 MOUSE_ATTACH_BUTTON = "Left"
 MOUSE_ATTACH_STIFFNESS = 300.0
@@ -112,48 +117,60 @@ LOAD_RAMP_STEPS = 200
 LOAD_RAMP_PROFILE = "linear"
 
 GRAVITY_ENABLED = _env_bool("COS_SHELL_GRAVITY_ENABLED", True)
-GRAVITY = [0.0, 0.0, -29.8]
+GRAVITY = [0.0, 0.0, _env_float("COS_SHELL_GRAVITY_Z", -9.81)]
 
-MASS_DENSITY = 1.0
-MASS_THICKNESS = 0.01
+MASS_DENSITY = 1100.0
+MASS_THICKNESS = 0.001
 MASS_DRILLING_ALPHA = 1
 MASS_SCALE = 1.0
 PLATE_MASS_SCALE = 1.0
 FRAME_INTERACTION_RIGID_INERTIA = _env_bool("COS_FRAME_INTERACTION_RIGID_INERTIA", False)
 
-SHELL_YOUNG_MODULUS = 2.0e5
-PLATE_YOUNG_MODULUS = 2.0e3
-SHELL_POISSON_RATIO = 0.3
-SHELL_THICKNESS = 0.01
+SHELL_YOUNG_MODULUS = 1.0e6
+PLATE_YOUNG_MODULUS = 1.0e6
+SHELL_POISSON_RATIO = 0.49
+SHELL_THICKNESS = 0.001
 SHELL_SHEAR_CORRECTION = 5.0 / 6.0
 SHELL_DRILLING_CORRECTION = 0.7
 SHELL_CONSTITUTIVE_MODEL = "six_parameter"  # options: "six_parameter", "legacy"
-SHELL_CONSISTENT_GRAVITY = True  # options: True = shell Gauss gravity; False = disabled
+SHELL_CONSISTENT_GRAVITY = _env_bool(
+    "COS_SHELL_CONSISTENT_GRAVITY",
+    True,
+)  # True: shell Gauss gravity; False: no shell gravity
 
-SHELL_DYNAMIC_BASE_STATES = _env_bool("COS_SHELL_DYNAMIC_BASE_STATES", True)
+SHELL_DYNAMIC_BASE_STATES = _env_bool("COS_SHELL_DYNAMIC_BASE_STATES", not CLAMP_BASE)
 SHELL_USE_BASE_STATES_IN_ASSEMBLY = _env_bool(
     "COS_SHELL_USE_BASE_STATES_IN_ASSEMBLY",
-    SHELL_BASE_STATES_ARE_INDEPENDENT,
+    SHELL_BASE_STATES_ARE_INDEPENDENT and not CLAMP_BASE,
 )
 SHELL_ASSEMBLE_BASE_FRAME_FORCES = _env_bool(
     "COS_SHELL_ASSEMBLE_BASE_FORCES",
-    False,
+    SHELL_BASE_STATES_ARE_INDEPENDENT and not USE_FRAME0_AS_BASE and not CLAMP_BASE,
 )
 SHELL_ASSEMBLE_BASE_FRAME_TANGENT = _env_bool(
     "COS_SHELL_ASSEMBLE_BASE_TANGENT",
-    False,
+    SHELL_BASE_STATES_ARE_INDEPENDENT and not USE_FRAME0_AS_BASE and not CLAMP_BASE,
 )
 SHELL_ASSEMBLE_BASE_FRAME_MASS = _env_bool(
     "COS_SHELL_ASSEMBLE_BASE_MASS",
-    False,
+    SHELL_BASE_STATES_ARE_INDEPENDENT and not USE_FRAME0_AS_BASE and not CLAMP_BASE,
 )
 LOAD_TANGENT = True
-MODEL_DIAGNOSTICS_ENABLED = _env_bool("COS_SHELL_MODEL_DIAGNOSTICS", False)
-MODEL_DIAGNOSTICS_EVERY = int(os.environ.get("COS_SHELL_MODEL_DIAGNOSTICS_EVERY", "50"))
-MODEL_DIAGNOSTICS_GAUSS_SURFACE = _env_bool("COS_SHELL_MODEL_DIAGNOSTICS_GAUSS_SURFACE", True)
-MODEL_DIAGNOSTICS_MAX_BASE_FRAME_GAP = 5.0e-2
-MODEL_DIAGNOSTICS_MAX_COLLISION_GAP = 1.0e-8
-MODEL_DIAGNOSTICS_MAX_SPHERE_PENETRATION = 5.0e-2
+AXIAL_KINEMATIC_SCALE = _env_float("COS_SHELL_AXIAL_KINEMATIC_SCALE", 1.0)
+TRANSVERSE_KINEMATIC_SCALE = _env_float("COS_SHELL_TRANSVERSE_KINEMATIC_SCALE", 0.6)
+BOUNDARY_DIAGNOSTICS_ENABLED = _env_bool("COS_SHELL_BOUNDARY_DIAGNOSTICS", False)
+BOUNDARY_DIAGNOSTICS_EVERY = int(os.environ.get("COS_SHELL_BOUNDARY_DIAGNOSTICS_EVERY", "50"))
+BOUNDARY_DIAGNOSTICS_TRACE = _env_bool("COS_SHELL_BOUNDARY_DIAGNOSTICS_TRACE", False)
+CONTACT_SYMMETRY_DIAGNOSTICS = _env_bool("COS_SHELL_CONTACT_SYMMETRY_DIAGNOSTICS", False)
+CONTACT_SYMMETRY_EVERY = int(os.environ.get("COS_SHELL_CONTACT_SYMMETRY_EVERY", "100"))
+DIRECT_FRAME_TEST_FORCE_Z = _env_float("COS_SHELL_DIRECT_FRAME_TEST_FORCE_Z", 0.0)
+DIRECT_FRAME_TEST_MODE = os.environ.get(
+    "COS_SHELL_DIRECT_FRAME_TEST_MODE", "balanced"
+).strip().lower()
+DIRECT_FRAME_TEST_SIGMA = _env_float("COS_SHELL_DIRECT_FRAME_TEST_SIGMA", 0.08)
+DIRECT_FRAME_TEST_RING_RADIUS = _env_float("COS_SHELL_DIRECT_FRAME_TEST_RING_RADIUS", 0.35)
+DIRECT_FRAME_TEST_RING_WIDTH = _env_float("COS_SHELL_DIRECT_FRAME_TEST_RING_WIDTH", 0.08)
+SURFACE_MAPPING_TEST_FORCE_Z = _env_float("COS_SHELL_SURFACE_MAPPING_TEST_FORCE_Z", 0.0)
 
 
 def _n_rods():
@@ -330,6 +347,16 @@ def _frame_interaction_vertex_mass():
         0.0, iyy_over_m, 0.0,
         0.0, 0.0, izz_over_m,
     ]
+
+
+def _add_frame_clamp(frame_node, index, name):
+    """Apply an exact rigid clamp to one frame of the physical frame state."""
+    frame_node.addObject(
+        "FixedProjectiveConstraint",
+        name=name,
+        template="Rigid3d",
+        indices=[index],
+    )
 
 
 def _needs_frame_mass():
@@ -547,17 +574,19 @@ def _add_rod_collision(frame_node, frames_mo, rod_index):
     return collision_node
 
 
-def _shell_positions():
+def _shell_positions(samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SAMPLES_PER_SECTION):
+    samples_per_strip = max(1, int(samples_per_strip))
+    samples_per_section = max(1, int(samples_per_section))
     points = []
-    axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
+    axial_count = N_SECTIONS * samples_per_section + 1
     for strip in range(_strip_count()):
         left = _rod_frame_positions(strip)
         right = _rod_frame_positions((strip + 1) % _n_rods() if _effective_shell_closed() else strip + 1)
         for axial_sample in range(axial_count):
-            section = min(axial_sample // SAMPLES_PER_SECTION, N_SECTIONS - 1)
-            alpha = 1.0 if axial_sample == axial_count - 1 else (axial_sample % SAMPLES_PER_SECTION) / SAMPLES_PER_SECTION
-            for j in range(SAMPLES_PER_STRIP + 1):
-                lam = j / SAMPLES_PER_STRIP
+            section = min(axial_sample // samples_per_section, N_SECTIONS - 1)
+            alpha = 1.0 if axial_sample == axial_count - 1 else (axial_sample % samples_per_section) / samples_per_section
+            for j in range(samples_per_strip + 1):
+                lam = j / samples_per_strip
                 p0a = left[section]
                 p0b = left[section + 1]
                 p1a = right[section]
@@ -572,50 +601,70 @@ def _shell_positions():
     return points
 
 
-def _shell_quads():
+def _shell_quads(samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SAMPLES_PER_SECTION):
+    samples_per_strip = max(1, int(samples_per_strip))
+    samples_per_section = max(1, int(samples_per_section))
     quads = []
-    cross_count = SAMPLES_PER_STRIP + 1
-    axial_count = N_SECTIONS * SAMPLES_PER_SECTION + 1
+    cross_count = samples_per_strip + 1
+    axial_count = N_SECTIONS * samples_per_section + 1
     strip_block = axial_count * cross_count
     for strip in range(_strip_count()):
         base = strip * strip_block
         for axial in range(axial_count - 1):
-            for j in range(SAMPLES_PER_STRIP):
+            for j in range(samples_per_strip):
                 a = base + axial * cross_count + j
                 quads.append([a, a + 1, base + (axial + 1) * cross_count + j + 1, base + (axial + 1) * cross_count + j])
     return quads
 
 
-def _shell_triangles():
+def _shell_triangles(samples_per_strip=SAMPLES_PER_STRIP, samples_per_section=SAMPLES_PER_SECTION):
+    samples_per_strip = max(1, int(samples_per_strip))
+    samples_per_section = max(1, int(samples_per_section))
     triangles = []
-    for a, b, c, d in _shell_quads():
-        triangles.append([a, b, c])
-        triangles.append([a, c, d])
-        if SHELL_DOUBLE_SIDED_TRIANGLES:
-            triangles.append([c, b, a])
-            triangles.append([d, c, a])
-
+    cross_count = samples_per_strip + 1
+    axial_count = N_SECTIONS * samples_per_section + 1
+    strip_block = axial_count * cross_count
+    for strip in range(_strip_count()):
+        base = strip * strip_block
+        for axial in range(axial_count - 1):
+            for transverse in range(samples_per_strip):
+                a = base + axial * cross_count + transverse
+                b = a + 1
+                c = base + (axial + 1) * cross_count + transverse + 1
+                d = base + (axial + 1) * cross_count + transverse
+                # Checkerboard diagonal pattern.  Use the actual patch index
+                # so the pattern remains alternating for every mesh size.
+                if (strip + axial + transverse) % 2 == 0:
+                    cell_triangles = ([a, b, c], [a, c, d])
+                else:
+                    cell_triangles = ([a, b, d], [b, c, d])
+                triangles.extend(cell_triangles)
+                if SHELL_DOUBLE_SIDED_TRIANGLES:
+                    triangles.extend([triangle[::-1] for triangle in cell_triangles])
     return triangles
 
 
-def _add_shell_collision(shell_node, shell_mo):
+def _add_shell_collision(shell_node, frame_mapping_kwargs):
     if not SHELL_COLLISION_ENABLED:
         return None
     if not SHELL_TRIANGLE_COLLISION and not SHELL_LINE_COLLISION and not SHELL_POINT_COLLISION:
         return None
 
+    collision_points = _shell_positions(samples_per_strip=1, samples_per_section=1)
     collision_node = shell_node.addChild("collision")
     collision_node.addObject(
         "MeshTopology",
         name="shell_collision_topology",
-        position=_shell_positions(),
-        triangles=_shell_triangles(),
+        position=collision_points,
+        # Keep only the explicit triangles. Passing quads as well would make
+        # SOFA split them a second time with its own diagonal convention.
+        triangles=_shell_triangles(samples_per_strip=1, samples_per_section=1),
     )
     collision_mo = collision_node.addObject(
         "MechanicalObject",
         template="Vec3d",
         name="shell_collision_points",
-        position=_shell_positions(),
+        position=collision_points,
         showObject=False,
         showIndices=False,
     )
@@ -640,12 +689,14 @@ def _add_shell_collision(shell_node, shell_mo):
             group=SHELL_COLLISION_GROUP,
             selfCollision=False,
         )
-    collision_node.addObject(
-        "IdentityMapping",
-        name="shell_collision_mapping",
-        input=shell_mo.getLinkPath(),
+    collision_mapping_kwargs = dict(frame_mapping_kwargs)
+    collision_mapping_kwargs.update(
+        name="shell_frame_collision_mapping",
         output=collision_mo.getLinkPath(),
+        samplesPerStrip=1,
+        samplesPerSection=1,
     )
+    collision_node.addObject("ShellFrameMapping", **collision_mapping_kwargs)
     return collision_node
 
 
@@ -707,6 +758,236 @@ def _add_shell_frame_collision(parent_node, frame_state_paths):
     return collision_node
 
 
+class BoundaryDiagnostics(Sofa.Core.Controller):
+    """Report physical boundary and mapped-shell states without changing mechanics."""
+
+    def __init__(self, base_frame_pairs, frame_mos, shell_q_mo, shell_mass, shell_mo, every, trace=False):
+        super().__init__()
+        self.base_frame_pairs = base_frame_pairs
+        self.frame_mos = frame_mos
+        self.shell_q_mo = shell_q_mo
+        self.shell_mass = shell_mass
+        self.shell_mo = shell_mo
+        self.every = max(1, int(every))
+        self.trace = bool(trace)
+        self.step = 0
+
+    @staticmethod
+    def _center(pose):
+        # SofaPython3 exposes a Rigid3d pose as [x, y, z, qx, qy, qz, qw].
+        return [float(pose[i]) for i in range(3)]
+
+    @staticmethod
+    def _mean(points):
+        count = max(1, len(points))
+        return [sum(point[c] for point in points) / count for c in range(3)]
+
+    def onAnimateEndEvent(self, _event):
+        self.step += 1
+        if self.step % self.every != 0:
+            return
+        bases = [self._center(base.position.value[index]) for base, _frames, index in self.base_frame_pairs]
+        tips = [self._center(frames.position.value[-1]) for frames in self.frame_mos]
+        base_mean = self._mean(bases)
+        tip_mean = self._mean(tips)
+        base_spread = max(
+            (sum((point[c] - base_mean[c]) ** 2 for c in range(3)) ** 0.5 for point in bases),
+            default=0.0,
+        )
+        relative_tip = [tip_mean[c] - base_mean[c] for c in range(3)]
+        mapped_mid = [float("nan")] * 3
+        if self.shell_mo is not None and len(self.shell_mo.position.value) > 0:
+            # The first strip's midpoint is an actual ShellFrameMapping output.
+            points = self.shell_mo.position.value
+            axial_mid = (N_SECTIONS * SAMPLES_PER_SECTION) // 2
+            cross_count = SAMPLES_PER_STRIP + 1
+            index = min(len(points) - 1, axial_mid * cross_count + SAMPLES_PER_STRIP // 2)
+            mapped_mid = [float(points[index][c]) for c in range(3)]
+        q0 = [float("nan")] * 6
+        q_last = [float("nan")] * 6
+        if self.shell_q_mo is not None and len(self.shell_q_mo.position.value) > 0:
+            q0 = [float(value) for value in self.shell_q_mo.position.value[0]]
+            q_last = [float(value) for value in self.shell_q_mo.position.value[N_SECTIONS - 1]]
+        gravity_norm = float("nan")
+        if self.shell_mass is not None and hasattr(self.shell_mass, "lastGravityForce"):
+            gravity = self.shell_mass.lastGravityForce.value
+            gravity_norm = math.sqrt(sum(float(value) ** 2 for value in gravity))
+        # Compare every axial frame with its reflected counterpart.  Removing
+        # the instantaneous mean axial translation keeps a free-free test
+        # meaningful even when a native external force gives the shell a
+        # rigid-body acceleration.
+        axial_mid = 0.5 * (base_mean[0] + tip_mean[0])
+        mirror_errors = []
+        for frames in self.frame_mos:
+            poses = frames.position.value
+            for frame in range(len(poses) // 2):
+                left = self._center(poses[frame])
+                right = self._center(poses[-1 - frame])
+                mirror_errors.append(
+                    math.sqrt(
+                        (left[0] + right[0] - 2.0 * axial_mid) ** 2
+                        + (left[1] - right[1]) ** 2
+                        + (left[2] - right[2]) ** 2
+                    )
+                )
+        axial_mirror_max = max(mirror_errors, default=0.0)
+        axial_mirror_rms = math.sqrt(
+            sum(error * error for error in mirror_errors) / max(1, len(mirror_errors))
+        )
+        print(
+            "[BoundaryDiagnostics] step=%d base=(%.8g,%.8g,%.8g) "
+            "tip=(%.8g,%.8g,%.8g) relativeTip=(%.8g,%.8g,%.8g) "
+            "baseSpread=%.8g axialMirrorRms=%.8g axialMirrorMax=%.8g mappedMid=(%.8g,%.8g,%.8g) q0=(%.8g,%.8g,%.8g,%.8g,%.8g,%.8g) qLast=(%.8g,%.8g,%.8g,%.8g,%.8g,%.8g) gravityNorm=%.8g"
+            % (
+                self.step,
+                *base_mean,
+                *tip_mean,
+                *relative_tip,
+                base_spread,
+                axial_mirror_rms,
+                axial_mirror_max,
+                *mapped_mid,
+                *q0,
+                *q_last,
+                gravity_norm,
+            )
+        )
+        if self.trace:
+            centers = [
+                [self._center(pose) for pose in frames.position.value]
+                for frames in self.frame_mos
+            ]
+            print("[BoundaryFrameTrace] step=%d bases=%r centers=%r" % (self.step, bases, centers))
+
+
+class ContactSymmetryDiagnostics(Sofa.Core.Controller):
+    """Measure center deflection relative to the two material directions."""
+
+    def __init__(self, frame_mos, every):
+        super().__init__()
+        self.frame_mos = frame_mos
+        self.every = max(1, int(every))
+        self.step = 0
+
+    @staticmethod
+    def _z(pose):
+        return float(pose[2])
+
+    def onAnimateEndEvent(self, _event):
+        self.step += 1
+        if self.step % self.every != 0 or len(self.frame_mos) < 2:
+            return
+
+        rod_count = len(self.frame_mos)
+        center_rods = [max(0, (rod_count - 1) // 2), min(rod_count - 1, rod_count // 2)]
+        center_frame = N_SECTIONS // 2
+        z_center = sum(self._z(self.frame_mos[rod].position.value[center_frame]) for rod in center_rods) / len(center_rods)
+        z_x_edges = sum(
+            self._z(self.frame_mos[rod].position.value[0])
+            + self._z(self.frame_mos[rod].position.value[-1])
+            for rod in center_rods
+        ) / (2.0 * len(center_rods))
+        z_y_edges = 0.5 * (
+            self._z(self.frame_mos[0].position.value[center_frame])
+            + self._z(self.frame_mos[-1].position.value[center_frame])
+        )
+        wx = z_center - z_x_edges
+        wy = z_center - z_y_edges
+        ratio = abs(wx) / max(abs(wy), 1.0e-12)
+        print(
+            "[ContactSymmetry] step=%d axialScale=%.6g transverseScale=%.6g wx=%.8g wy=%.8g absRatio=%.8g"
+            % (self.step, AXIAL_KINEMATIC_SCALE, TRANSVERSE_KINEMATIC_SCALE, wx, wy, ratio)
+        )
+
+
+def _add_balanced_direct_frame_loads(frame_nodes, frame_mos):
+    """Apply a native, axially mirror-symmetric verification load to FramesMO."""
+    if DIRECT_FRAME_TEST_FORCE_Z == 0.0:
+        return
+
+    if DIRECT_FRAME_TEST_MODE == "center":
+        center_frame = N_SECTIONS // 2
+        total_force_per_frame = DIRECT_FRAME_TEST_FORCE_Z / _n_rods()
+        for frame_node in frame_nodes:
+            frame_node.addObject(
+                "ConstantForceField",
+                template="Rigid3d",
+                name="center_direct_frame_load",
+                indices=[center_frame],
+                forces=[[0.0, 0.0, total_force_per_frame, 0.0, 0.0, 0.0]],
+                showArrowSize=0.0,
+            )
+        return
+
+    if DIRECT_FRAME_TEST_MODE != "balanced":
+        raise ValueError(
+            "COS_SHELL_DIRECT_FRAME_TEST_MODE must be 'balanced' or 'center'."
+        )
+
+    sigma = max(DIRECT_FRAME_TEST_SIGMA, 1.0e-14)
+    ring_radius = max(DIRECT_FRAME_TEST_RING_RADIUS, 0.0)
+    ring_width = max(DIRECT_FRAME_TEST_RING_WIDTH, 1.0e-14)
+    samples = []
+    for rod in range(_n_rods()):
+        y = _rod_base_position(rod)[1]
+        # FramesMO now explicitly contains both physical boundaries.  Omitting
+        # index 0 while retaining index N biases this supposedly symmetric
+        # verification load towards the tip.
+        first_frame = 0 if USE_EXPLICIT_BASE_FRAME else 1
+        for physical_frame in range(first_frame, N_SECTIONS + 1):
+            x = LENGTH * physical_frame / N_SECTIONS
+            radius = math.sqrt((x - 0.5 * LENGTH) ** 2 + y * y)
+            center = math.exp(-0.5 * (radius / sigma) ** 2)
+            ring = math.exp(-0.5 * ((radius - ring_radius) / ring_width) ** 2)
+            frame_index = physical_frame if USE_EXPLICIT_BASE_FRAME else physical_frame - 1
+            samples.append((rod, frame_index, center, ring))
+
+    center_sum = sum(sample[2] for sample in samples)
+    ring_sum = sum(sample[3] for sample in samples)
+    if center_sum <= 0.0 or ring_sum <= 0.0:
+        return
+
+    per_rod = [[] for _ in range(_n_rods())]
+    for rod, frame, center, ring in samples:
+        force_z = DIRECT_FRAME_TEST_FORCE_Z * (center / center_sum - ring / ring_sum)
+        per_rod[rod].append((frame, [0.0, 0.0, force_z, 0.0, 0.0, 0.0]))
+    for rod, loads in enumerate(per_rod):
+        frame_nodes[rod].addObject(
+            "ConstantForceField",
+            template="Rigid3d",
+            name="balanced_direct_frame_load",
+            indices=[frame for frame, _force in loads],
+            forces=[force for _frame, force in loads],
+            showArrowSize=0.0,
+        )
+
+
+def _add_center_surface_mapping_load(shell_node):
+    """Test ShellFrameMapping force transfer without collision constraints."""
+    if SURFACE_MAPPING_TEST_FORCE_Z == 0.0:
+        return
+
+    axial = (N_SECTIONS * SAMPLES_PER_SECTION) // 2
+    cross_count = SAMPLES_PER_STRIP + 1
+    strip_block = (N_SECTIONS * SAMPLES_PER_SECTION + 1) * cross_count
+    indices = [
+        strip * strip_block + axial * cross_count + transverse
+        for strip in range(_strip_count())
+        for transverse in range(cross_count)
+    ]
+    if not indices:
+        return
+    force_z = SURFACE_MAPPING_TEST_FORCE_Z / len(indices)
+    shell_node.addObject(
+        "ConstantForceField",
+        template="Vec3d",
+        name="center_surface_mapping_load",
+        indices=indices,
+        forces=[[0.0, 0.0, force_z] for _ in indices],
+        showArrowSize=0.0,
+    )
+
+
 def add_required_plugins(root):
     for plugin in [
         "Sofa.Component.AnimationLoop",
@@ -758,14 +1039,10 @@ def _add_shell_base(solver_node, shared=False):
     )
     if CLAMP_BASE:
         base_node.addObject(
-            "RestShapeSpringsForceField",
-            name="shell_base_spring",
-            stiffness=CLAMP_STIFFNESS,
-            angularStiffness=CLAMP_STIFFNESS,
-            external_points=base_indices,
-            mstate="@shell_base_mo",
-            points=base_indices,
+            "FixedLagrangianConstraint",
+            name="shell_base_clamp",
             template="Rigid3d",
+            indices=base_indices,
         )
     elif _needs_frame_mass():
         base_node.addObject(
@@ -801,13 +1078,13 @@ def _add_rod_base(rod_node, rod_index, common_base_mo=None):
     if CLAMP_BASE and common_base_mo is None:
         base_node.addObject(
             "RestShapeSpringsForceField",
-            name="base_spring",
+            name="base_fixed_constraint",
+            template="Rigid3d",
             stiffness=CLAMP_STIFFNESS,
             angularStiffness=CLAMP_STIFFNESS,
             external_points=[0],
             mstate="@base_mo",
             points=[0],
-            template="Rigid3d",
         )
     elif _needs_frame_mass():
         base_node.addObject(
@@ -818,6 +1095,51 @@ def _add_rod_base(rod_node, rod_index, common_base_mo=None):
             showAxisSizeFactor=0.0,
         )
     return base_mo
+
+
+def _add_strain_primary_base(rod_node, rod_index):
+    """Create the independent G_a state used by the strain-primary topology."""
+    base_node = rod_node.addChild("base")
+    base_mo = base_node.addObject(
+        "MechanicalObject",
+        template="Rigid3d",
+        name="base_mo",
+        position=[_rod_base_pose(rod_index)],
+        showObject="1" if SHOW_RIGID_FRAMES else "0",
+        showIndices=False,
+        showObjectScale=RIGID_FRAME_SCALE,
+    )
+    if CLAMP_BASE:
+        base_node.addObject(
+            "FixedProjectiveConstraint",
+            name="base_spring",
+            template="Rigid3d",
+            indices=[0],
+        )
+    return base_node, base_mo
+
+
+def _add_strain_primary_bases(parent_node):
+    """Create one Rigid3d state containing one independent base pose per rod."""
+    base_node = parent_node.addChild("shell_bases")
+    base_mo = base_node.addObject(
+        "MechanicalObject",
+        template="Rigid3d",
+        name="base_mo",
+        position=[_rod_base_pose(rod) for rod in range(_n_rods())],
+        showObject="1" if SHOW_RIGID_FRAMES else "0",
+        showIndices=False,
+        showObjectScale=RIGID_FRAME_SCALE,
+        tags="NoPicking",
+    )
+    if CLAMP_BASE:
+        base_node.addObject(
+            "FixedProjectiveConstraint",
+            template="Rigid3d",
+            name="base_constraint",
+            indices=list(range(_n_rods())),
+        )
+    return base_node, base_mo
 
 
 def _add_floor(root):
@@ -868,7 +1190,7 @@ def createScene(root):
     root.gravity = GRAVITY if _use_sofa_frame_gravity() else [0.0, 0.0, 0.0]
     root.dt = TIME_STEP
     # root.addObject("ViewerSetting", objectPickingMethod="Ray casting")
-    root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    root.addObject("BackgroundSetting", color="1 1 1 0")
     if MOUSE_ATTACH_ENABLED:
         root.addObject(
             "AttachBodyButtonSetting",
@@ -915,41 +1237,83 @@ def createScene(root):
     base_frame_pairs = []
     frame_loads = []
     frame_mos = []
+    frame_nodes = []
     common_base_mo = None
     shared_base_mo = None
     if USE_COMMON_SHELL_BASE and not USE_FRAME0_AS_BASE:
         common_base_mo = _add_shell_base(solver, shared=False)
     elif USE_SHARED_BASE_STATE and not USE_FRAME0_AS_BASE:
         shared_base_mo = _add_shell_base(solver, shared=True)
+    shell_q = None
+    shell_q_mo = None
+    if STRAIN_PRIMARY:
+        shell_q = solver.addChild("shell_q")
+        shell_q_mo = shell_q.addObject(
+            "MechanicalObject",
+            template="Vec6d",
+            name="q",
+            position=_shell_q_rest_positions(),
+            tags="NoPicking",
+        )
     for rod in range(_n_rods()):
         rod_node = solver.addChild(f"rod_{rod}_strain")
-        frame_node = rod_node.addChild("frames")
-        frames_mo = frame_node.addObject(
-            "MechanicalObject",
-            template="Rigid3d",
-            name="FramesMO",
-            position=_rod_dynamic_frame_positions(rod),
-            showObject="1" if SHOW_RIGID_FRAMES else "0",
-            showIndices=False,
-            showObjectScale=RIGID_FRAME_SCALE,
-            )
-        frame_mos.append(frames_mo)
-        base_index = 0
-        if USE_FRAME0_AS_BASE:
-            base_mo = frames_mo
-            if CLAMP_BASE:
-                frame_node.addObject(
-                    "RestShapeSpringsForceField",
-                    name="frame_base_spring",
-                    stiffness=CLAMP_STIFFNESS,
-                    angularStiffness=CLAMP_STIFFNESS,
-                    external_points=[0],
-                    mstate="@FramesMO",
-                    points=[0],
-                        template="Rigid3d",
+        if STRAIN_PRIMARY:
+            if USE_FRAME0_AS_BASE or common_base_mo is not None or shared_base_mo is not None:
+                raise RuntimeError(
+                    "COS_SHELL_STRAIN_PRIMARY requires independent per-rod bases; "
+                    "disable COS_SHELL_USE_COMMON_BASE and COS_SHELL_USE_SHARED_BASE_STATE"
                 )
+            base_node, base_mo = _add_strain_primary_base(rod_node, rod)
+            base_index = 0
+            # The output frame state has the same two parents as in the
+            # Cosserat rod tutorials: base supplies G_a and the global shell q
+            # supplies this rod's contiguous strain section range.
+            frame_node = base_node.addChild("frames")
+            frames_mo = frame_node.addObject(
+                "MechanicalObject",
+                template="Rigid3d",
+                name="FramesMO",
+                position=_rod_dynamic_frame_positions(rod),
+                showObject="1" if SHOW_RIGID_FRAMES else "0",
+                showIndices=False,
+                showObjectScale=RIGID_FRAME_SCALE,
+            )
+            frame_node.addObject("UniformMass", template="Rigid3d", totalMass=0.0)
+            frame_node.addObject(
+                "Strain2RigidCosseratMapping",
+                curv_abs_input=_curv_abs(),
+                curv_abs_output=_curv_abs_frames(),
+                name="strain_to_frames_mapping",
+                input1=shell_q_mo.getLinkPath(),
+                input2=base_mo.getLinkPath(),
+                baseIndex=base_index,
+                strainIndexOffset=rod * N_SECTIONS,
+                inputUsesPhysicalStrain=True,
+                mapConstraints=True,
+                output=frames_mo.getLinkPath(),
+                debug=0,
+                radius=RADIUS_rod,
+            )
+            base_frame_pairs.append((base_mo, frames_mo, base_index))
+            base_state_paths.append(base_mo.getLinkPath())
+            frame_state_paths.append(frames_mo.getLinkPath())
         else:
-            if shared_base_mo is not None:
+            frame_node = rod_node.addChild("frames")
+            frames_mo = frame_node.addObject(
+                "MechanicalObject",
+                template="Rigid3d",
+                name="FramesMO",
+                position=_rod_dynamic_frame_positions(rod),
+                showObject="1" if SHOW_RIGID_FRAMES else "0",
+                showIndices=False,
+                showObjectScale=RIGID_FRAME_SCALE,
+            )
+            base_index = 0
+            if USE_FRAME0_AS_BASE:
+                base_mo = frames_mo
+                if CLAMP_BASE:
+                    _add_frame_clamp(frame_node, 0, "frame_base_clamp")
+            elif shared_base_mo is not None:
                 base_mo = shared_base_mo
                 base_index = rod
             elif common_base_mo is not None and USE_MAPPED_COMMON_BASES:
@@ -957,20 +1321,54 @@ def createScene(root):
             else:
                 base_mo = common_base_mo if common_base_mo is not None else _add_rod_base(rod_node, rod)
             base_frame_pairs.append((base_mo, frames_mo, base_index))
-        base_state_paths.append(base_mo.getLinkPath())
-        frame_state_paths.append(frames_mo.getLinkPath())
-        if CLAMP_TIP:
+            base_state_paths.append(base_mo.getLinkPath())
+            frame_state_paths.append(frames_mo.getLinkPath())
+            strain_node = frame_node.addChild("strain")
+            rod_mo = strain_node.addObject(
+                "MechanicalObject",
+                template="Vec6d",
+                name="cosserat_state",
+                position=[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(N_SECTIONS)],
+                tags="NoPicking",
+            )
+            rod_state_paths.append(rod_mo.getLinkPath())
+            frames_to_strain_kwargs = dict(
+                curv_abs_input=_curv_abs(),
+                curv_abs_output=_curv_abs_frames(),
+                name="frames_to_strain_mapping",
+                input1=frames_mo.getLinkPath(),
+                input2=base_mo.getLinkPath(),
+                baseIndex=base_index,
+                output=rod_mo.getLinkPath(),
+                useExplicitBaseFrame=USE_EXPLICIT_BASE_FRAME,
+                debug=0,
+                radius=RADIUS_rod,
+                color=[0.0, 0.8, 0.25, 0.8],
+            )
+            if common_base_mo is not None and not USE_FRAME0_AS_BASE and not USE_MAPPED_COMMON_BASES:
+                frames_to_strain_kwargs["baseLocalPose"] = _rod_base_pose(rod)
+            strain_node.addObject("Frames2StrainCosseratMapping", **frames_to_strain_kwargs)
+        frame_mos.append(frames_mo)
+        frame_nodes.append(frame_node)
+        if CLAMP_TIP and STRAIN_PRIMARY:
+            frame_node.addObject(
+                "FixedLagrangianConstraint",
+                template="Rigid3d",
+                name="frame_tip_constraint",
+                indices=[_tip_frame_index()],
+            )
+        elif CLAMP_TIP:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_tip_spring",
+                template="Rigid3d",
                 stiffness=CLAMP_STIFFNESS,
                 angularStiffness=CLAMP_STIFFNESS,
                 external_points=[_tip_frame_index()],
                 mstate="@FramesMO",
                 points=[_tip_frame_index()],
-                template="Rigid3d",
             )
-        if _needs_frame_mass():
+        if _needs_frame_mass() and not STRAIN_PRIMARY:
             mass_kwargs = {
                 "template": "Rigid3d",
                 "name": "frame_interaction_mass",
@@ -982,35 +1380,6 @@ def createScene(root):
                 mass_kwargs["totalMass"] = _frame_interaction_mass_per_rod()
             frame_node.addObject("UniformMass", **mass_kwargs)
         _add_rod_collision(frame_node, frames_mo, rod)
-
-        strain_node = frame_node.addChild("strain")
-        rod_mo = strain_node.addObject(
-            "MechanicalObject",
-            template="Vec6d",
-            name="cosserat_state",
-            position=[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(N_SECTIONS)],
-            tags="NoPicking",
-        )
-        rod_state_paths.append(rod_mo.getLinkPath())
-        frames_to_strain_kwargs = dict(
-            curv_abs_input=_curv_abs(),
-            curv_abs_output=_curv_abs_frames(),
-            name="frames_to_strain_mapping",
-            input1=frames_mo.getLinkPath(),
-            input2=base_mo.getLinkPath(),
-            baseIndex=base_index,
-            output=rod_mo.getLinkPath(),
-            useExplicitBaseFrame=USE_EXPLICIT_BASE_FRAME,
-            debug=0,
-            radius=RADIUS_rod,
-            color=[0.0, 0.8, 0.25, 0.8],
-        )
-        if common_base_mo is not None and not USE_FRAME0_AS_BASE and not USE_MAPPED_COMMON_BASES:
-            frames_to_strain_kwargs["baseLocalPose"] = _rod_base_pose(rod)
-        strain_node.addObject(
-            "Frames2StrainCosseratMapping",
-            **frames_to_strain_kwargs,
-        )
         if _use_native_frame_load():
             target = _frame_load_wrench(rod)
             tip_frame_load = frame_node.addObject(
@@ -1023,19 +1392,22 @@ def createScene(root):
             )
             frame_loads.append((tip_frame_load, target))
 
-    shell_q = solver.addChild("shell_q")
-    shell_q_mo = shell_q.addObject(
-        "MechanicalObject",
-        template="Vec6d",
-        name="q",
-        position=_shell_q_rest_positions(),
-        tags="NoPicking",
-    )
-    shell_q.addObject(
-        "StrainAssemblyMapping",
-        input=" ".join(rod_state_paths),
-        output=shell_q_mo.getLinkPath(),
-    )
+    _add_balanced_direct_frame_loads(frame_nodes, frame_mos)
+
+    if not STRAIN_PRIMARY:
+        shell_q = solver.addChild("shell_q")
+        shell_q_mo = shell_q.addObject(
+            "MechanicalObject",
+            template="Vec6d",
+            name="q",
+            position=_shell_q_rest_positions(),
+            tags="NoPicking",
+        )
+        shell_q.addObject(
+            "StrainAssemblyMapping",
+            input=" ".join(rod_state_paths),
+            output=shell_q_mo.getLinkPath(),
+        )
     dynamic_base_state_paths = (
         [shared_base_mo.getLinkPath()] if shared_base_mo is not None else base_state_paths
     )
@@ -1060,13 +1432,18 @@ def createScene(root):
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
         assembleBaseFrameForces=SHELL_ASSEMBLE_BASE_FRAME_FORCES,
         assembleBaseFrameTangent=SHELL_ASSEMBLE_BASE_FRAME_TANGENT,
-        enableDiagnostics=MODEL_DIAGNOSTICS_ENABLED,
+        tipClampStiffness=0.0,
+        tipClampAngularStiffness=0.0,
     )
     if SHELL_DYNAMIC_BASE_STATES:
         if common_base_mo is not None and not USE_FRAME0_AS_BASE and not USE_MAPPED_COMMON_BASES:
             shell_force_kwargs["baseFrameStates"] = common_base_mo.getLinkPath()
         else:
             shell_force_kwargs["baseFrameStates"] = " ".join(dynamic_base_state_paths)
+    if AXIAL_KINEMATIC_SCALE != 1.0:
+        shell_force_kwargs["axialKinematicScale"] = AXIAL_KINEMATIC_SCALE
+    if TRANSVERSE_KINEMATIC_SCALE != 1.0:
+        shell_force_kwargs["transverseKinematicScale"] = TRANSVERSE_KINEMATIC_SCALE
 
     shell_force = shell_q.addObject("ShellHookeLawForceField", **shell_force_kwargs)
 
@@ -1085,6 +1462,7 @@ def createScene(root):
         shellThickness=MASS_THICKNESS,
         drillingAlpha=MASS_DRILLING_ALPHA,
         massScale=_mass_scale(),
+        enableDiagnostics=BOUNDARY_DIAGNOSTICS_ENABLED,
         enableConsistentGravity=SHELL_CONSISTENT_GRAVITY,
         useBaseFrameStatesInAssembly=SHELL_USE_BASE_STATES_IN_ASSEMBLY,
         baseFrameStatesAreIndependent=SHELL_BASE_STATES_ARE_INDEPENDENT,
@@ -1095,7 +1473,7 @@ def createScene(root):
             shell_mass_kwargs["baseFrameStates"] = common_base_mo.getLinkPath()
         else:
             shell_mass_kwargs["baseFrameStates"] = " ".join(dynamic_base_state_paths)
-    shell_q.addObject("CosseratMass", **shell_mass_kwargs)
+    shell_mass = shell_q.addObject("CosseratMass", **shell_mass_kwargs)
 
     shell_point_wrench = None
     if _use_shell_point_wrench():
@@ -1155,12 +1533,16 @@ def createScene(root):
             name="shell_surface_frame_mapping",
             input=" ".join(frame_state_paths),
             output=shell_mo.getLinkPath(),
+            # The surface MechanicalObject and MeshTopology above are built
+            # with the visual sampling resolution.  Keep this mapping at the
+            # same resolution; the collision child below intentionally uses
+            # one sample per frame patch (two triangles per patch).
             samplesPerStrip=SAMPLES_PER_STRIP,
             samplesPerSection=SAMPLES_PER_SECTION,
             useExplicitBaseFrame=USE_EXPLICIT_BASE_FRAME,
             closed=_effective_shell_closed(),
         )
-        if not USE_FRAME0_AS_BASE:
+        if not USE_FRAME0_AS_BASE and not USE_EXPLICIT_BASE_FRAME:
             if common_base_mo is not None and not USE_MAPPED_COMMON_BASES:
                 shell_mapping_kwargs["input"] = " ".join(frame_state_paths + [common_base_mo.getLinkPath()])
                 shell_mapping_kwargs["baseLocalPoses"] = _base_local_poses()
@@ -1168,7 +1550,8 @@ def createScene(root):
                 shell_mapping_kwargs["input"] = " ".join(frame_state_paths + dynamic_base_state_paths)
             shell_mapping_kwargs["baseInputOffset"] = _n_rods()
         shell.addObject("ShellFrameMapping", **shell_mapping_kwargs)
-        shell_collision = _add_shell_collision(shell, shell_mo)
+        _add_center_surface_mapping_load(shell)
+        shell_collision = _add_shell_collision(shell, shell_mapping_kwargs)
         shell_collision_mo = shell_collision.shell_collision_points if shell_collision is not None else None
 
         shell_visual = shell.addChild("visual")
@@ -1186,42 +1569,6 @@ def createScene(root):
             ),
         )
         shell_visual.addObject("IdentityMapping", input="@..", output="@.")
-
-    shell_gauss_mo = None
-    if MODEL_DIAGNOSTICS_ENABLED and MODEL_DIAGNOSTICS_GAUSS_SURFACE:
-        shell_gauss_diag = solver.addChild("shell_gauss_diagnostics")
-        shell_gauss_mo = shell_gauss_diag.addObject(
-            "MechanicalObject",
-            template="Vec3d",
-            name="gauss_points",
-            position=_shell_positions(),
-            showObject=False,
-            showObjectScale=0.1,
-            tags="NoPicking",
-        )
-        gauss_mapping_kwargs = dict(
-            template="Vec6d,Vec3d",
-            name="gauss_surface_mapping",
-            input=shell_q_mo.getLinkPath(),
-            output=shell_gauss_mo.getLinkPath(),
-            nRods=_n_rods(),
-            nSections=N_SECTIONS,
-            length=LENGTH,
-            radius=RADIUS,
-            geometryMode=SHELL_GEOMETRY,
-            width=SHELL_WIDTH,
-            basePositions=CUSTOM_BASE_POSITIONS,
-            samplesPerStrip=SAMPLES_PER_STRIP,
-            samplesPerSection=SAMPLES_PER_SECTION,
-            closed=_effective_shell_closed(),
-            drawPoints=False,
-        )
-        if SHELL_DYNAMIC_BASE_STATES:
-            if common_base_mo is not None and not USE_FRAME0_AS_BASE and not USE_MAPPED_COMMON_BASES:
-                gauss_mapping_kwargs["baseFrameStates"] = common_base_mo.getLinkPath()
-            else:
-                gauss_mapping_kwargs["baseFrameStates"] = " ".join(dynamic_base_state_paths)
-        shell_gauss_diag.addObject("ShellGaussPointMapping", **gauss_mapping_kwargs)
 
     # _add_floor(root)
 
@@ -1272,47 +1619,47 @@ def createScene(root):
 
     sphere.addObject('GenericConstraintCorrection')
 
-    sphere_visual = sphere.addChild("visual")
-    sphere_visual.addObject(
-        "MeshTopology",
-        name="sphere_visual_topology",
-        position=_sphere_visual_offsets(),
-        triangles=_sphere_visual_triangles(),
-    )
-    sphere_visual.addObject(
-        "OglModel",
-        template="Vec3d",
-        name="Visual",
-        position=_sphere_visual_offsets(),
-        triangles="@sphere_visual_topology.triangles",
-        color=SPHERE_VISUAL_COLOR,
-        material=(
-            "Default Diffuse 1 0.95 0.38 0.18 1 "
-            "Ambient 1 0.18 0.06 0.03 1 "
-            "Specular 1 0.9 0.55 0.35 1 "
-            "Emissive 0 0 0 0 1 Shininess 0 45"
-        ),
-    )
-    sphere_visual.addObject(
-        "RigidMapping",
-        name="sphere_visual_mapping",
-        input=sphereMO.getLinkPath(),
-        output="@Visual",
-    )
+    # sphere_visual = sphere.addChild("visual")
+    # sphere_visual.addObject(
+    #     "MeshTopology",
+    #     name="sphere_visual_topology",
+    #     position=_sphere_visual_offsets(),
+    #     triangles=_sphere_visual_triangles(),
+    # )
+    # sphere_visual.addObject(
+    #     "OglModel",
+    #     template="Vec3d",
+    #     name="Visual",
+    #     position=_sphere_visual_offsets(),
+    #     triangles="@sphere_visual_topology.triangles",
+    #     color=SPHERE_VISUAL_COLOR,
+    #     material=(
+    #         "Default Diffuse 1 0.95 0.38 0.18 1 "
+    #         "Ambient 1 0.18 0.06 0.03 1 "
+    #         "Specular 1 0.9 0.55 0.35 1 "
+    #         "Emissive 0 0 0 0 1 Shininess 0 45"
+    #     ),
+    # )
+    # sphere_visual.addObject(
+    #     "RigidMapping",
+    #     name="sphere_visual_mapping",
+    #     input=sphereMO.getLinkPath(),
+    #     output="@Visual",
+    # )
 
-    if MODEL_DIAGNOSTICS_ENABLED:
+    if BOUNDARY_DIAGNOSTICS_ENABLED:
         solver.addObject(
-            ShellModelDiagnosticsController(
-                name="shell_model_diagnostics",
-                baseFramePairs=base_frame_pairs,
-                shellMO=shell_mo,
-                shellCollisionMO=shell_collision_mo,
-                shellGaussMO=shell_gauss_mo,
-                frameMOs=frame_mos,
-                sphereMO=sphereMO,
-                shellForce=shell_force,
-                every=MODEL_DIAGNOSTICS_EVERY,
+            BoundaryDiagnostics(
+                base_frame_pairs=base_frame_pairs,
+                frame_mos=frame_mos,
+                shell_q_mo=shell_q_mo,
+                shell_mass=shell_mass,
+                shell_mo=shell_mo,
+                every=BOUNDARY_DIAGNOSTICS_EVERY,
+                trace=BOUNDARY_DIAGNOSTICS_TRACE,
             )
         )
+    if CONTACT_SYMMETRY_DIAGNOSTICS:
+        solver.addObject(ContactSymmetryDiagnostics(frame_mos=frame_mos, every=CONTACT_SYMMETRY_EVERY))
 
     return root

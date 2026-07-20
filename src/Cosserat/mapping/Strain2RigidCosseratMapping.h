@@ -21,6 +21,8 @@
 #include <Cosserat/mapping/CosseratGeometryMapping.h>
 #include <sofa/helper/ColorMap.h>
 
+#include <vector>
+
 namespace Cosserat::mapping {
 	namespace{
 		using Mat3x6 = sofa::type::Mat<3, 6, SReal>;
@@ -53,6 +55,8 @@ namespace Cosserat::mapping {
 		// Type aliases from base classes
 		using Coord1 = sofa::Coord_t<In1>;
 		using Deriv1 = sofa::Deriv_t<In1>;
+		using Coord2 = sofa::Coord_t<In2>;
+		using Deriv2 = sofa::Deriv_t<In2>;
 		using OutCoord = sofa::Coord_t<Out>;
 		using OutDeriv = sofa::Deriv_t<Out>;
 
@@ -84,6 +88,8 @@ namespace Cosserat::mapping {
 		sofa::Data<sofa::type::RGBAColor> d_color;
 		sofa::Data<sofa::type::vector<int>> d_index;
 		sofa::Data<unsigned int> d_baseIndex;
+		sofa::Data<unsigned int> d_strainIndexOffset;
+		sofa::Data<bool> d_inputUsesPhysicalStrain;
 		/// @}
 		//////////////////////////////////////////////////////////////////////
 
@@ -155,6 +161,26 @@ namespace Cosserat::mapping {
 		 * @param vec_of_strains Current strain values
 		 */
 		void updateFrameTransformations(const sofa::type::vector<Coord1> &vec_of_strains);
+		sofa::type::vector<Coord1> localStrainState(const sofa::type::vector<Coord1> &state) const;
+		sofa::type::vector<Deriv1> localStrainVelocity(const sofa::type::vector<Deriv1> &state) const;
+		sofa::type::vector<OutCoord> physicalFrameCoordinates(
+				const sofa::type::vector<Coord1> &strainState,
+				const sofa::type::vector<Coord2> &rigidBase) const;
+		void physicalApplyJ(sofa::VecDeriv_t<Out> &frameVelocity,
+				const sofa::type::vector<Coord1> &strainState,
+				const sofa::type::vector<Coord2> &rigidBase,
+				const sofa::type::vector<Deriv1> &strainVelocity,
+				const sofa::type::vector<Deriv2> &baseVelocity) const;
+		void physicalFrameDerivative(sofa::type::vector<OutDeriv> &derivative,
+				const sofa::type::vector<Coord1> &strainState,
+				const sofa::type::vector<Coord2> &rigidBase,
+				const int strainDof,
+				const int baseDof) const;
+		void physicalFrameJacobian(
+				std::vector<std::vector<OutDeriv>> &strainJacobian,
+				std::vector<std::vector<OutDeriv>> &baseJacobian,
+				const sofa::type::vector<Coord1> &strainState,
+				const sofa::type::vector<Coord2> &rigidBase) const;
 
 
 		// Debug display functions

@@ -25,6 +25,16 @@ struct Transform {
 	Vec3d r = Vec3d::Zero();
 };
 
+inline bool sameTransforms(const std::vector<Transform> &a, const std::vector<Transform> &b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (std::size_t i = 0; i < a.size(); ++i)
+		if (!a[i].R.isApprox(b[i].R, 0.0) || !a[i].r.isApprox(b[i].r, 0.0))
+			return false;
+	return true;
+}
+
 inline std::string normalizedGeometryMode(std::string mode)
 {
 	std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
@@ -109,6 +119,53 @@ inline std::vector<Mat3d> makeRodBaseRotations(const std::vector<Vec3d> &positio
 		rotations[rod].col(2) = normal;
 	}
 	return rotations;
+}
+
+struct RodAxialDiscretization {
+	std::vector<double> lengths;
+	std::vector<std::vector<double>> nodes;
+};
+
+template<class Values>
+inline RodAxialDiscretization makeRodAxialDiscretization(const unsigned int nRods,
+															const unsigned int nSections,
+															const double defaultLength,
+															const Values &requestedLengths)
+{
+	const unsigned int rodCount = std::max(1u, nRods);
+	const unsigned int sectionCount = std::max(1u, nSections);
+	RodAxialDiscretization result;
+	result.lengths.assign(rodCount, defaultLength);
+	if (requestedLengths.size() == rodCount) {
+		for (unsigned int rod = 0; rod < rodCount; ++rod) {
+			const double value = static_cast<double>(requestedLengths[rod]);
+			result.lengths[rod] = value > 1.0e-12 ? value : defaultLength;
+		}
+	}
+	result.nodes.assign(rodCount, std::vector<double>(static_cast<std::size_t>(sectionCount) + 1, 0.0));
+	for (unsigned int rod = 0; rod < rodCount; ++rod)
+		for (unsigned int section = 0; section <= sectionCount; ++section)
+			result.nodes[rod][section] = result.lengths[rod] * static_cast<double>(section)
+				/ static_cast<double>(sectionCount);
+	return result;
+}
+
+template<class Values>
+inline std::vector<Transform> makeRodReferenceBases(const unsigned int nRods,
+															 const double radius,
+															 const double width,
+															 const Values &flatPositions,
+															 const std::string &geometryMode,
+															 const bool closed)
+{
+	const auto positions = makeRodBasePositions(nRods, radius, width, flatPositions, geometryMode);
+	const auto rotations = makeRodBaseRotations(positions, geometryMode, closed);
+	std::vector<Transform> bases(positions.size());
+	for (std::size_t rod = 0; rod < bases.size(); ++rod) {
+		bases[rod].R = rotations[rod];
+		bases[rod].r = positions[rod];
+	}
+	return bases;
 }
 
 inline Mat3d hat3(const Vec3d &v)

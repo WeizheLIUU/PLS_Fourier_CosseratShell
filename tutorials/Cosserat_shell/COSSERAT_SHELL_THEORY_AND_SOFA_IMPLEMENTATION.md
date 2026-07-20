@@ -665,19 +665,54 @@ $$
 
 ## 10. Base state
 
-对于固定 base，$g_a(0)$ 是预定义参考 pose，因此
+对于固定 base，$g_a(0)=G_a^0$ 是预定义参考 pose，因此
 
 $$
 \zeta_a(0)=0.
 $$
 
-默认 shell 模型采用这种只在 strain 空间求解的形式。若需要每根 rod 都有独立 base pose，可启用额外的 `Rigid3d` base state：
+这时 $G_a$ 不是未知量；应从广义坐标中消去，而不是再向系统装配它的质量、重力或弹性 block。固定 base 的约化未知量就是 $q$，因此
+
+$$
+R(q)=\frac{\partial E(q,G^0)}{\partial q},
+\qquad
+M(q)=\sum_g w_g Z_g(q)^T\mathcal M_AZ_g(q).
+$$
+
+若 base 不固定，每根 rod 的独立 pose $G_a\in SE(3)$ 必须成为额外的 `Rigid3d` 自由度：
 
 $$
 g_a(X^1)=G_aF_a(X^1;q_a).
 $$
 
-这时 base 的虚扭转会成为额外变量。只有当下面这些开关同时为真时，组件才会组装直接的 base 残差和质量块：
+令 $\beta_a=(G_a^{-1}\delta G_a)^\vee$。Gauss 点的虚 twist 和速度变为
+
+$$
+\zeta_g=Z_g\,\delta q+J_{G,g}\,\beta,
+\qquad
+\eta_g=Z_g\dot q+J_{G,g}\nu_G.
+$$
+
+因此完整自由度 $Q=(G_0,\ldots,G_{N_r-1},q)$ 的残差和质量矩阵必须为
+
+$$
+R_Q=
+\begin{bmatrix}R_G\\R_q\end{bmatrix}
+=
+\sum_g w_g
+\begin{bmatrix}J_{G,g}^T\\Z_g^T\end{bmatrix}
+S_g,
+$$
+
+$$
+M_Q=
+\sum_g w_g
+\begin{bmatrix}J_{G,g}^T\\Z_g^T\end{bmatrix}
+\mathcal M_A
+\begin{bmatrix}J_{G,g}&Z_g\end{bmatrix}.
+$$
+
+所以只有在 base 不固定且每根 rod 都有独立 state 时，组件才会组装直接的 base 残差和质量块：
 
 ```text
 useBaseFrameStatesInAssembly = true
@@ -687,21 +722,58 @@ assembleBaseFrameForces / assembleBaseFrameMass = true
 
 公共 base 是一个刚体模态。它不应该从 shell strain 能量里得到弹性 base residual，因为公共左乘不会改变 $g^{-1}\partial_\alpha g$。
 
+在 `Example_plate_sphere_with_collision2.py` 中，`CLAMP_BASE=True` 时每个 $G_a$ 是主 `Rigid3d` state，可以直接使用 `FixedProjectiveConstraint` 消去；因此没有弹簧罚函数，也不会向固定 base 装配独立的质量或弹性未知量。`CLAMP_BASE=False` 时则保留完整 $(G,q)$ block。
+
+不能把 `FixedProjectiveConstraint` 直接放到 mapped `FramesMO`：SOFA 的全局矩阵只对主状态建块，projective constraint 会忽略这个 mapped state 并报告 `MappingGraph ... mapped or unknown`。但 Lagrange constraint 的 Jacobian 可以经过 mapping 回传。因此 tip-only 使用 `FixedLagrangianConstraint` 放在 mapped 的最后一个 `FramesMO` 上；`Strain2RigidCosseratMapping::applyJT(const ConstraintParams*)` 将该 Jacobian 回传到主变量 $(G,q)$。
+
+令每根 rod 的 tip pose 为 $g_a(L)$，参考 tip 为 $g_a^0(L)$，其 six-dimensional 约束为
+
+$$
+c_a(Q)=
+\begin{bmatrix}
+r_a(L)-r_a^0(L)\\
+\log\!\left(R_a(L)R_a^0(L)^T\right)
+\end{bmatrix}.
+$$
+
+令
+
+$$
+J_{c,a}=\frac{\partial c_a}{\partial Q}.
+$$
+
+动力学平衡改为带反力 $\lambda$ 的形式：
+
+$$
+M_Q\ddot Q+C_Q(Q,\dot Q)+R_Q(Q)=F_{\mathrm{ext}}+J_c^T\lambda,
+\qquad c(Q)=0.
+$$
+
+在线性化约束求解中，SOFA 处理
+
+$$
+J_c\,\delta Q=0,
+$$
+
+并由 `NNCGConstraintSolver` 与 `GenericConstraintCorrection` 求出 $\lambda$。所以 tip 边界不依赖 `CLAMP_STIFFNESS`，也不会通过冻结 $M(q)$、对角质量或改变本构来获得稳定性。
+
+这条链路的低重力回归使用 6 rods、10 sections、关闭碰撞；将 tip-only 形状沿 $x=L/2$ 反射后与 base-only 的 66 个 rod-frame 点逐点比较，得到 RMS $8.58\times10^{-6}$，最大误差 $2.16\times10^{-5}$。两端均自由时，同一测试中的 $q$ 保持参考值，整个 shell 仅作刚体下落。
+
+不要把 `FramesMO[0]` 同时作为 rod frame 和 `base_mo`：它会让一个 `Multi2Mapping` 的两个输入别名为同一个 state，tip 边界的投影会错误地锁住 strain。
+
 ## 11. SOFA 组件图
 
-标准机械图如下：
+当前 shell 的标准机械图如下：
 
 ```text
-Rigid3d rod frames + Rigid3d base
-  -> Frames2StrainCosseratMapping
-Vec6d strain state of each rod
-  -> StrainAssemblyMapping
+global Vec6d shell state q + independent Rigid3d bases G_a
+  -> Strain2RigidCosseratMapping (physical PCS mode)
+mapped Rigid3d rod frames
+  -> ShellFrameMapping -> collision / sampled surface
+
 global Vec6d shell state q
   -> ShellHookeLawForceField
   -> CosseratMass
-
-Rigid3d rod frames
-  -> ShellFrameMapping -> collision / interactive sampled surface
 
 global Vec6d shell state q
   -> ShellGaussPointMapping -> diagnostic sampled surface only
@@ -711,12 +783,12 @@ global Vec6d shell state q
 
 | 组件 | 方向 | 作用 |
 | --- | --- | --- |
-| `Frames2StrainCosseratMapping` | frames -> rod strain | 机械交互桥梁 |
-| `StrainAssemblyMapping` | rod strains -> global $q$ | 拼接与转置拆分 |
-| `ShellFrameMapping` | frames -> surface points | 碰撞/交互表面；有 `applyJ` 和 `applyJT` |
+| `Strain2RigidCosseratMapping` | $(G_a,q_a)$ -> frames | 物理 PCS 构型和 frame 交互桥梁；`applyJT` 将 frame 力回传到 $(G,q)$ |
+| `Frames2StrainCosseratMapping` | frames -> rod strain | 旧的 frame-primary 交互拓扑；不用于 free-base shell 主求解 |
+| `ShellFrameMapping` | frames -> surface points | 碰撞/交互采样表面 |
 | `ShellGaussPointMapping` | $q$ -> surface points | 仅诊断几何；当前 `applyJ=0`，`applyJT=0` |
 
-`Frames2StrainCosseratMapping::applyJ` 把 frame 速度映射到 strain 速度；`applyJT` 把 shell/strain 力返回到 frame。因此，鼠标或 SOFA 力只要施加在有效的 rod frame 上，就会进入同一套广义方程。
+当前 `Strain2RigidCosseratMapping` 的 physical PCS mode 使用同一 $g_a(X)=G_aF_a(X;q_a)$ 计算 position、`applyJ`、force `applyJT` 和 constraint `applyJT`。因此鼠标或 SOFA 力施加到有效 rod frame 时，都会以 $J^T f_{\mathrm{frame}}$ 进入同一套 $(G,q)$ 平衡方程。
 
 ## 12. `ShellHookeLawForceField` 的 SOFA 调用
 
@@ -1414,3 +1486,813 @@ $$
 * frame 可视化一定与 Gauss 点 shell state 完全一致。
 
 这些都需要前面的单独检查。
+
+## 23. `axialKinematicScale` 与 `transverseKinematicScale`：从公式到代码
+
+这一节专门说明 `ShellHookeLawForceField` 的两个 identification 参数：
+
+```text
+axialKinematicScale
+transverseKinematicScale
+```
+
+名称中虽然包含 `Kinematic`，但**当前实现不修改运动学**。它不改变 rod frame、PCS 插值、`Frames2StrainCosseratMapping`、`ShellFrameMapping`、Gauss 点位置、质量矩阵、convective 项或重力。它只在弹性力场初始化时变换本构矩阵 $H$。因此更准确的物理描述是：
+
+> 它是按壳参数方向分块的本构标定/各向异性缩放，而不是一套新的运动学插值。
+
+除非正在做实验辨识，推荐保持：
+
+$$
+\boxed{s_1=s_2=1.}
+$$
+
+其中：
+
+$$
+s_1=\texttt{axialKinematicScale},
+\qquad
+s_2=\texttt{transverseKinematicScale}.
+$$
+
+### 23.1 从 surface kinematics 开始
+
+在一个 shell Gauss 点，构型为：
+
+$$
+g(X^1,X^2)=
+\begin{bmatrix}
+R(X^1,X^2)&r(X^1,X^2)\\
+0&1
+\end{bmatrix}\in SE(3).
+$$
+
+两个参数方向的 Cosserat strain 为：
+
+$$
+\xi_\alpha=
+\left(g^{-1}\partial_\alpha g\right)^\vee
+=
+\begin{bmatrix}
+\kappa_\alpha\\
+\Gamma_\alpha
+\end{bmatrix},
+\qquad \alpha\in\{1,2\},
+$$
+
+其中：
+
+$$
+\kappa_\alpha\in\mathbb{R}^3,
+\qquad
+\Gamma_\alpha\in\mathbb{R}^3.
+$$
+
+$\kappa_\alpha$ 表示 director 的曲率/转动率，$\Gamma_\alpha$ 同时携带中面膜应变与 transverse shear 信息。当前组件把两个方向拼接为 12 维量：
+
+$$
+\Xi=
+\begin{bmatrix}
+\xi_1\\
+\xi_2
+\end{bmatrix}
+=
+\begin{bmatrix}
+\kappa_1\\
+\Gamma_1\\
+\kappa_2\\
+\Gamma_2
+\end{bmatrix}
+\in\mathbb{R}^{12}.
+$$
+
+这里的方向含义固定为：
+
+$$
+\underbrace{\xi_1}_{\text{前 6 个分量}}
+: \text{沿单根 rod 的轴向 }X^1,
+$$
+
+$$
+\underbrace{\xi_2}_{\text{后 6 个分量}}
+: \text{跨相邻 rod 的横向 }X^2.
+$$
+
+对于参考构型 $g_0$，同样计算 $\Xi_0$，并定义客观应变增量：
+
+$$
+\Delta\Xi=\Xi-\Xi_0
+=
+\begin{bmatrix}
+\Delta\Xi_1\\
+\Delta\Xi_2
+\end{bmatrix}.
+$$
+
+因此刚体平移或整体刚体旋转不会改变 $\Delta\Xi$，不会产生弹性能。
+
+### 23.2 原始六参数壳本构
+
+在没有 scale 时，每个 Gauss 点的能量密度为：
+
+$$
+W(\Delta\Xi)=\frac12\Delta\Xi^T H\Delta\Xi.
+$$
+
+总能量为：
+
+$$
+E(q)=\frac12\sum_g w_g\Delta\Xi_g(q)^T H\Delta\Xi_g(q).
+$$
+
+这里 $H\in\mathbb{R}^{12\times12}$ 由：
+
+$$
+E,\quad \nu,\quad t,\quad k_s,\quad \alpha_t
+$$
+
+构造。其膜刚度与弯曲刚度的尺度分别为：
+
+$$
+C=\frac{Et}{1-\nu^2},
+\qquad
+D=\frac{Et^3}{12(1-\nu^2)}.
+$$
+
+将矩阵按两个参数方向分块：
+
+$$
+H=
+\begin{bmatrix}
+H_{11}&H_{12}\\
+H_{21}&H_{22}
+\end{bmatrix},
+\qquad H_{ij}\in\mathbb{R}^{6\times6}.
+$$
+
+于是：
+
+$$
+2W=
+\Delta\Xi_1^TH_{11}\Delta\Xi_1
++2\Delta\Xi_1^TH_{12}\Delta\Xi_2
++\Delta\Xi_2^TH_{22}\Delta\Xi_2.
+$$
+
+其中 $H_{12}$、$H_{21}$ 不是多余项。它们代表同一块材料中轴向和横向应变之间的耦合；泊松效应正是通过这些耦合以及 $H$ 内部的 membrane 子块体现出来。
+
+### 23.3 scale 的严格定义
+
+代码构造对角分块矩阵：
+
+$$
+D_s=
+\begin{bmatrix}
+s_1I_6&0\\
+0&s_2I_6
+\end{bmatrix}.
+$$
+
+它没有把 $\Xi$ 存回 state，也没有改写 $\Xi$ 的计算函数。它只构造：
+
+$$
+\boxed{
+H_s=D_s^THD_s.
+}
+$$
+
+然后用 $H_s$ 代替 $H$ 参与所有弹性计算：
+
+$$
+\boxed{
+W_s(\Delta\Xi)
+=\frac12\Delta\Xi^TH_s\Delta\Xi
+=\frac12(D_s\Delta\Xi)^TH(D_s\Delta\Xi).
+}
+$$
+
+最后一个式子只是能量上的等价写法。它解释了为什么实现变量叫 scale：可以把它理解为在送入原始本构前，使用了“标定应变”
+
+$$
+\widetilde{\Delta\Xi}=D_s\Delta\Xi.
+$$
+
+但请注意，代码并没有真正修改运动学计算得到的 $\Delta\Xi$；`Frames2Strain` 和 shell Gauss strain 仍然返回原值。
+
+### 23.4 分块后的精确效果
+
+由 $H_s=D_s^THD_s$ 可得：
+
+$$
+H_s=
+\begin{bmatrix}
+s_1^2H_{11}&s_1s_2H_{12}\\
+s_1s_2H_{21}&s_2^2H_{22}
+\end{bmatrix}.
+$$
+
+因此：
+
+$$
+2W_s=
+s_1^2\Delta\Xi_1^TH_{11}\Delta\Xi_1
++2s_1s_2\Delta\Xi_1^TH_{12}\Delta\Xi_2
++s_2^2\Delta\Xi_2^TH_{22}\Delta\Xi_2.
+$$
+
+特别地，若：
+
+$$
+s_1=1,
+\qquad s_2=0.6,
+$$
+
+则：
+
+$$
+H_{11}^s=H_{11},
+$$
+
+$$
+H_{12}^s=0.6H_{12},
+\qquad H_{21}^s=0.6H_{21},
+$$
+
+$$
+H_{22}^s=0.36H_{22}.
+$$
+
+这表示横向纯变形的二次刚度降为 $36\%$，轴向--横向耦合降为 $60\%$。它同时作用于：
+
+$$
+\kappa_2,
+\quad \Gamma_2,
+$$
+
+而不只是横向膜应变某一个分量。换言之，它同时改变横向弯曲、横向剪切、横向 membrane 和轴横耦合。
+
+### 23.5 内力推导
+
+令 shell Gauss 点应变 Jacobian 为：
+
+$$
+B_g(q)=\frac{\partial\Xi_g}{\partial q}.
+$$
+
+变分满足：
+
+$$
+\delta\Xi_g=B_g\delta q.
+$$
+
+对缩放能量求一阶变分：
+
+$$
+\delta E_s
+=\sum_gw_g\delta\Xi_g^TH_s\Delta\Xi_g
+=\delta q^T\sum_gw_gB_g^TH_s\Delta\Xi_g.
+$$
+
+因此广义内力 residual 为：
+
+$$
+\boxed{
+r_{\mathrm{int},s}(q)
+=\sum_gw_gB_g(q)^TH_s\Delta\Xi_g(q).
+}
+$$
+
+SOFA force vector 使用恢复力符号，因此 `ShellHookeLawForceField::addForce()` 写入：
+
+$$
+f_{\mathrm{SOFA}}=-r_{\mathrm{int},s}.
+$$
+
+这也说明 scale 不会绕开 `Frames2Strain` 的虚功一致性。力仍按：
+
+$$
+f_{\mathrm{frame}}
+=J_{\mathrm{F2S}}^TJ_{\mathrm{assembly}}^T f_{\mathrm{SOFA}}
+$$
+
+回传至 `Rigid3d` frame。
+
+### 23.6 切线推导
+
+对内力再求导：
+
+$$
+K_s=\frac{\partial r_{\mathrm{int},s}}{\partial q}.
+$$
+
+可分为 material 部分和由 $B_g(q)$ 随构型变化带来的几何部分：
+
+$$
+\boxed{
+K_s
+=\sum_gw_gB_g^TH_sB_g
++\sum_gw_g\left[\frac{\partial B_g^T}{\partial q}\right]H_s\Delta\Xi_g.
+}
+$$
+
+第一个项是：
+
+$$
+K_{\mathrm{mat},s}=\sum_gw_gB_g^TH_sB_g.
+$$
+
+第二项在 $Δ\Xi=0$ 时为零，在大变形或预应力状态可能重要。无论某个 scene 选择何种切线近似，只要 residual 和使用的切线来自同一个 $H_s$，scale 本身不会引入“残差缩放而切线忘记缩放”的不一致。
+
+### 23.7 它没有改变的方程
+
+scale 只属于 `ShellHookeLawForceField`。以下量不读取它：
+
+$$
+\xi_{a,k}=\frac{1}{L_k}\log(g_{a,k}^{-1}g_{a,k+1})^\vee,
+$$
+
+$$
+\eta_g=Z_g(q)\dot q,
+$$
+
+$$
+M(q)=\sum_gw_gZ_g^T\mathcal{M}_gZ_g,
+$$
+
+$$
+c(q,\dot q)=c_Z(q,\dot q)+c_{ad}(q,\dot q),
+$$
+
+$$
+f_g(q)=\sum_gw_gZ_g^Tf_g^{\mathrm{spatial}}.
+$$
+
+因此使用 scale 后的动力学方程是：
+
+$$
+M(q)\ddot q+c(q,\dot q)+D\dot q+r_{\mathrm{int},s}(q)=f_g(q)+f_{\mathrm{ext}}.
+$$
+
+也就是说，惯性、convective 项和一致重力仍对应原始几何与质量分布；被标定的只有弹性势能。
+
+### 23.8 C++ 与 Python 的准确调用路径
+
+C++ 数据在 `ShellHookeLawForceField` 构造函数中声明，默认值均为 $1$：
+
+```cpp
+d_axialKinematicScale(... Real(1.0), "axialKinematicScale", ...)
+d_transverseKinematicScale(... Real(1.0), "transverseKinematicScale", ...)
+```
+
+位置：
+
+```text
+src/Cosserat/forcefield/standard/ShellHookeLawForceField.cpp
+```
+
+初始化阶段，`ShellHookeLawForceFieldAssembly.inl` 执行：
+
+```cpp
+Mat12d D = Mat12d::Identity();
+D.block<6, 6>(0, 0) *= axialScale;
+D.block<6, 6>(6, 6) *= transverseScale;
+H = D.transpose() * H * D;
+```
+
+在 Python 中，只有显式传参时才覆盖默认值。例如 `Example_plate_sphere_with_collision2.py`：
+
+```python
+TRANSVERSE_KINEMATIC_SCALE = 0.6
+...
+shell_force_kwargs["transverseKinematicScale"] = TRANSVERSE_KINEMATIC_SCALE
+```
+
+因此：
+
+* 修改 Python 数值：下次加载 scene 即生效，不需要编译；
+* 修改 $D_s$ 的结构、作用分量或 C++ 默认值：必须重新编译 `Cosserat`；
+* 未设置参数的所有 scene：保持 $s_1=s_2=1$，不受影响。
+
+为避免奇异矩阵，C++ 对输入使用：
+
+$$
+s_\alpha\leftarrow\max(10^{-8},s_\alpha).
+$$
+
+这不是物理正则化模型，只是防止用户传入零或负得过小的 scale 后完全消除一个本构 block。
+
+### 23.9 何时可以使用它
+
+可以使用的情况是实验标定。例如真实样件在跨 rod 方向确实因织物、接缝、制造层合或离散建模误差表现出不同有效刚度，且实验同时提供轴向与横向载荷--位移数据。此时可把 $(s_1,s_2)$ 当作低维辨识参数：
+
+$$
+\min_{s_1,s_2}\sum_j\left\|u_{\mathrm{sim}}^{(j)}(s_1,s_2)-u_{\mathrm{exp}}^{(j)}\right\|^2.
+$$
+
+不应使用的情况包括：
+
+* 仅为了让某个接触案例“看起来对称”；
+* 用它掩盖 base 约束、collision mesh、seam 方向或 mapping 的错误；
+* 把它称为原始各向同性材料的物理预测；
+* 只用一个载荷案例拟合后，声称对其他加载方向仍有预测能力。
+
+如果目标是标准各向同性 six-parameter shell 的验证或 benchmark，应固定：
+
+$$
+\boxed{s_1=s_2=1.}
+$$
+
+### 23.10 最小数值检查
+
+对纯横向测试，取：
+
+$$
+\Delta\Xi=
+\begin{bmatrix}0\\d_2\end{bmatrix}.
+$$
+
+则：
+
+$$
+W_s=\frac12s_2^2d_2^TH_{22}d_2.
+$$
+
+因此在相同构型上，比较 $s_2=0.6$ 与 $s_2=1$，应得到：
+
+$$
+\frac{W_{0.6}}{W_1}=0.36.
+$$
+
+对纯轴向测试，取：
+
+$$
+\Delta\Xi=
+\begin{bmatrix}d_1\\0\end{bmatrix},
+$$
+
+若 $s_1=1$，则：
+
+$$
+\frac{W_{0.6}}{W_1}=1.
+$$
+
+最后可用方向导数验证内力：
+
+$$
+\frac{E_s(q+\epsilon\delta q)-E_s(q-\epsilon\delta q)}{2\epsilon}
+\approx
+\delta q^Tr_{\mathrm{int},s}(q).
+$$
+
+该检查同时验证 $H_s$、residual 和 mapping Jacobian 的符号是否一致。
+
+## 24. 碰撞、`ShellFrameMapping` 与约束力的完整推导
+
+本节说明 shell collision 的力学路径。最重要的原则是：**碰撞三角形不是独立的弹性体，也没有自己的质量。它只是 frame 主自由度的一个映射表面。**
+
+因此接触不会向 $E_{\rm elastic}$ 人为加入 penalty 弹簧；SOFA 的接触求解器在 collision surface 上建立约束，再通过 mapping 的转置把约束力回传到实际 shell frame 和 shell strain 自由度。
+
+### 24.1 为什么不能直接把 visual mesh 当作力学 shell
+
+当前 shell 的主力学自由度链路是：
+
+```text
+Rigid3d FramesMO
+  -> Frames2StrainCosseratMapping
+  -> rod Vec6d strain
+  -> StrainAssemblyMapping
+  -> shell Vec6d q
+  -> ShellHookeLawForceField + CosseratMass
+```
+
+而 visual/collision surface 的链路是：
+
+```text
+Rigid3d FramesMO
+  -> ShellFrameMapping
+  -> Vec3d sampled surface points
+  -> MeshTopology + TriangleCollisionModel
+```
+
+`OglModel` 只负责显示，不能承受机械力。collision 的 `MechanicalObject<Vec3d>` 也不应添加 `UniformMass`、`ShellHookeLawForceField` 或独立弹簧，否则会创造第二个、不受 shell 能量控制的模型。
+
+### 24.2 surface point 的参数化
+
+取一个开放 shell strip $a$，它由 rod $a$ 和 rod $a+1$ 构成。令：
+
+$$
+x\in[0,L],\qquad \lambda\in[0,1]
+$$
+
+分别为轴向位置与横向 strip 参数。
+
+设 $x$ 位于 section $k$ 内：
+
+$$
+x=X_k+\alpha L_k,
+\qquad 0\leq\alpha\leq1.
+$$
+
+两根 rod 的 section 端点 frame 为：
+
+$$
+g_{a,k},\quad g_{a,k+1},\quad
+g_{a+1,k},\quad g_{a+1,k+1}.
+$$
+
+`ShellFrameMapping` 先沿轴向做 $SE(3)$ 插值：
+
+$$
+g_a(x)=g_{a,k}
+\exp\left[
+\alpha\log\left(g_{a,k}^{-1}g_{a,k+1}\right)
+\right],
+$$
+
+$$
+g_{a+1}(x)=g_{a+1,k}
+\exp\left[
+\alpha\log\left(g_{a+1,k}^{-1}g_{a+1,k+1}\right)
+\right].
+$$
+
+这不是重新积分一套 shell PCS strain；它是从已有 `Rigid3d` frame pose 沿两个端点进行有限位姿插值。取其平移部分：
+
+$$
+r_a(x)=\operatorname{trans}\bigl(g_a(x)\bigr),
+\qquad
+r_{a+1}(x)=\operatorname{trans}\bigl(g_{a+1}(x)\bigr).
+$$
+
+最后，surface point 是横向线性组合：
+
+$$
+\boxed{
+p_{a}(x,\lambda)
+=(1-\lambda)r_a(x)+\lambda r_{a+1}(x).
+}
+$$
+
+对闭合圆柱，最后一个 strip 使用：
+
+$$
+(a,a+1)=(N_r-1,0).
+$$
+
+因此闭合 seam 的方向和两个 rod 的 frame 排列必须连续；否则碰撞网格本身会在 seam 处折叠或反向。
+
+### 24.3 位置 mapping 与 frame 旋转为什么有关
+
+若只沿世界坐标直接线性插值中心位置，frame 的转动不会影响中间采样点。当前实现采用上面的 $SE(3)$ geodesic interpolation：
+
+$$
+g(\alpha)=g_0\exp\left(\alpha\log(g_0^{-1}g_1)\right).
+$$
+
+故中间平移一般依赖端点姿态。特别是在有限旋转下，改变 $R_{a,k}$ 或 $R_{a,k+1}$ 会改变中间点 $p_a(x,\lambda)$。这正是接触力必须回传为 frame 的**力和力矩**，而不能仅分配为四个端点的平移力。
+
+### 24.4 `applyJ`：从 frame twist 到碰撞点速度
+
+每个 `Rigid3d` frame 的速度是 spatial twist：
+
+$$
+v_i=
+\begin{bmatrix}
+u_i\\\omega_i
+\end{bmatrix}\in\mathbb{R}^6.
+$$
+
+对单个 surface point，定义 mapping Jacobian：
+
+$$
+\dot p=J_p(q_{\rm frame})\,v_{\rm frame}.
+$$
+
+`ShellFrameMapping::applyJ` 通过对 $SE(3)$ 插值函数做中心差分计算该导数。对任一端点 twist $v$，取很小的：
+
+$$
+\epsilon=10^{-7},
+$$
+
+并计算：
+
+$$
+\frac{\partial p}{\partial v}v
+\approx
+\frac{p\bigl(g^+(\epsilon)\bigr)-p\bigl(g^-(\epsilon)\bigr)}{2\epsilon}.
+$$
+
+其中位置和转动扰动为：
+
+$$
+r^\pm=r\pm\epsilon u,
+$$
+
+$$
+R^\pm=\exp(\pm\epsilon\widehat\omega)R.
+$$
+
+随后再沿横向按 $(1-\lambda,\lambda)$ 组合左右两根 rod 的点速度：
+
+$$
+\dot p_a(x,\lambda)
+=(1-\lambda)\dot r_a(x)+\lambda\dot r_{a+1}(x).
+$$
+
+这就是 collision detector 和 contact solver 所看到的 surface point 速度。
+
+### 24.5 `applyJT`：从接触点力回传 frame wrench
+
+若 contact solver 在一个 surface point 产生世界坐标力 $f_p\in\mathbb{R}^3$，虚功必须满足：
+
+$$
+f_p^T\delta p
+=w_{\rm frame}^T\delta q_{\rm frame}.
+$$
+
+由于：
+
+$$
+\delta p=J_p\delta q_{\rm frame},
+$$
+
+所以：
+
+$$
+\boxed{
+w_{\rm frame}=J_p^Tf_p.
+}
+$$
+
+这正是 `ShellFrameMapping::applyJT`。
+
+对于横向参数 $\lambda$，同一个 point force 先按：
+
+$$
+w_{\rm left}=(1-\lambda)J_{\rm left}^Tf_p,
+$$
+
+$$
+w_{\rm right}=\lambda J_{\rm right}^Tf_p
+$$
+
+分给左右 rod。对每根 rod 的轴向 section，又按 $SE(3)$ 插值 Jacobian 分给两个相邻 frame：
+
+$$
+w_k=J_k^Tf_p,
+\qquad
+w_{k+1}=J_{k+1}^Tf_p.
+$$
+
+由于 $J_k$、$J_{k+1}$ 有角速度列，得到的每个 frame generalized force 是：
+
+$$
+w_i=
+\begin{bmatrix}
+f_i\\m_i
+\end{bmatrix},
+$$
+
+其中 $m_i$ 是接触点相对于 frame center 的有限旋转力矩贡献。当前 `addPCSPointForce` 同样用中心差分计算 $J_i^Tf_p$，而不是简单地把 $f_p$ 按四个标量权重拆分。
+
+所以这里严格保持：
+
+$$
+\boxed{
+\delta W_{\rm point}
+=f_p^T\delta p
+=\sum_i\left(f_i^T\delta r_i+m_i^T\delta\theta_i\right).
+}
+$$
+
+### 24.6 接触约束而不是 penalty 弹簧
+
+对两个接触物体 $A,B$ 的候选接触点，设法向间隙为：
+
+$$
+\phi_n(q)=n^T\left(p_B(q)-p_A(q)\right)-d_0.
+$$
+
+$d_0$ 是接触距离。非穿透条件是：
+
+$$
+\phi_n\geq0,
+\qquad
+\lambda_n\geq0,
+\qquad
+\lambda_n\phi_n=0.
+$$
+
+速度级约束写为：
+
+$$
+J_n\dot q\geq0.
+$$
+
+其中：
+
+$$
+J_n=
+\frac{\partial\phi_n}{\partial q}
+=n^T\left(J_B-J_A\right).
+$$
+
+SOFA 的 collision pipeline 通过 `ShellFrameMapping` 的 constraint 版本 `applyJT` 将 collision point 的约束 Jacobian 转置投影到 frame；后续再经过：
+
+```text
+ShellFrameMapping constraint applyJT
+ -> frame constraint rows
+ -> Frames2StrainCosseratMapping constraint applyJT
+ -> rod-strain constraint rows
+ -> StrainAssemblyMapping constraint applyJT
+ -> shell q constraint rows
+```
+
+`NNCGConstraintSolver` 与 `GenericConstraintCorrection` 再求解接触乘子 $\lambda$。因此碰撞反力不是用户人为施加的额外弹簧，而是满足不穿透条件的约束反力。
+
+若启用摩擦，切向速度满足库仑锥：
+
+$$
+\|\lambda_t\|\leq\mu\lambda_n.
+$$
+
+当存在滑动时，切向乘子方向与相对切向速度相反。
+
+### 24.7 triangle mesh 的作用与分辨率
+
+collision point 的位置由 `ShellFrameMapping` 生成，`MeshTopology` 将这些点连接为 quad 或 triangle。`TriangleCollisionModel` 只使用三角形面片做：
+
+1. broad phase 的包围盒；
+2. narrow phase 的三角形几何测试；
+3. 接触点、法向和约束的生成。
+
+碰撞网格分辨率由：
+
+```python
+samplesPerSection
+samplesPerStrip
+```
+
+决定。它们增加的是接触/显示采样点：
+
+$$
+N_{\rm surface}
+\sim N_{\rm strips}
+(N_s\,n_{\rm axial}+1)
+(n_{\rm transverse}+1).
+$$
+
+它们不增加：
+
+$$
+N_{\rm rod},\qquad N_{\rm sections},\qquad \dim q.
+$$
+
+所以加密 triangle mesh 能改善接触几何的近似，但不能提高 PCS shell 本身的轴向或横向力学阶次。若接触下的变形误差来自力学离散，应增加 rod/section 数，而不是无限加密 collision triangle。
+
+### 24.8 self-collision
+
+开启 self-collision 后，shell 的同一 `TriangleCollisionModel` 会与自身的非相邻三角形对建立候选接触。应避免把共享边、共享顶点或同一局部 patch 的三角形当成物理自接触，否则初始光滑表面会产生大量自约束。
+
+实用配置原则：
+
+* 先用粗 mesh 验证 mapping 和接触方向；
+* 仅对需要相互接触的 triangle model 开启 self-collision；
+* `alarmDistance` 应大于 `contactDistance`；
+* collision radius/contact distance 不应大于相邻 triangle 尺寸的同一量级；
+* base clamp、frame 初始 pose、visual surface 和 collision surface 必须来自同一组 frame state。
+
+### 24.9 `ShellGaussPointMapping` 为什么不能作为碰撞 mapping
+
+`ShellGaussPointMapping` 的正向作用是从 shell strain $q$ 计算 Gauss/采样位置，适合显示或诊断：
+
+$$
+q\mapsto p_g(q).
+$$
+
+但当前它没有实现可用于接触的非零 `applyJT`。若把 triangle collision model 放在该 mapping 下，contact force 无法可靠地从 $p_g$ 回传到 $q$。因此：
+
+$$
+\boxed{
+\text{碰撞和鼠标交互使用 ShellFrameMapping；}
+\quad
+\text{ShellGaussPointMapping 仅用于显示/诊断。}
+}
+$$
+
+这不是因为 Gauss 插值在几何上“错误”，而是因为接触需要完整的虚功一致的正向/转置 mapping 对。
+
+### 24.10 调试接触问题的顺序
+
+发生“visual 看起来对、碰撞不动”“能显示绿色交互箭头但没有力学反应”“接触后局部被异常拉长”等问题时，按下面顺序检查：
+
+1. `ShellFrameMapping` 输入是否是当前真实的 `FramesMO`；
+2. collision `MechanicalObject<Vec3d>` 是否由该 mapping 输出；
+3. `MeshTopology` 的 point ordering 是否匹配 mapping 输出；
+4. `TriangleCollisionModel` 是否实际挂在 collision node；
+5. collision pipeline、broad phase、narrow phase、contact manager 和 constraint correction 是否同时存在；
+6. `ShellFrameMapping` 是否仍保留 `applyJ` 和两种 `applyJT`；
+7. 碰撞点是否通过 `Frames2StrainCosseratMapping` 回传到同一个 shell force field；
+8. 先关闭 self-collision，用一个外部球和低速加载确认法向方向；
+9. 再提高 triangle sampling、开启摩擦和 self-collision。
+
+只有第 1--7 项都正确时，接触得到的形变才可以用于判断壳本构、base 条件或 PCS 离散是否合理。

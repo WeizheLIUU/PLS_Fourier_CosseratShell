@@ -26,7 +26,7 @@ def createScene(root):
     add_required_plugins(root)
     root.gravity = DYNAMICS.gravity
     root.dt = DYNAMICS.time_step
-    root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    root.addObject("BackgroundSetting", color="1 1 1 0")
     root.addObject(
         "AttachBodyButtonSetting",
         button=BOUNDARY.mouse_button,

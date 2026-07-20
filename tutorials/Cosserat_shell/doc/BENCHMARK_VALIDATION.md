@@ -430,3 +430,64 @@ python3 external/Cosserat/tutorials/Cosserat_shell/example/plot_benchmark_figure
 > 当前 rod-based Cosserat shell 对左端固支开放悬臂条带的几何非线性端力矩和端剪力响应，与经典解析解及 Sze-Liu-Lo S4R 参考数据具有良好一致性。
 
 不应仅凭这两个算例宣称所有平板、圆柱壳、碰撞和动力学问题均已验证。
+
+## 10. 纯静力多步测试
+
+下面三个场景完全使用 `StaticSolver + NewtonRaphsonSolver`。它们不创建
+`CosseratMass`、`UniformMass` 或 Euler 时间积分器，因此没有惯性、速度、
+加速度和动力学回弹。每个 SOFA animation step 只代表一个载荷步：
+
+- [Example_benchmark_cantilever_end_moment_static.py](../example/Example_benchmark_cantilever_end_moment_static.py)
+  ：经典悬臂端力矩；
+- [Example_benchmark_static_cantilever_shear.py](../example/Example_benchmark_static_cantilever_shear.py)
+  ：Sze-Liu-Lo 悬臂端剪力的小变形 Timoshenko 对照；
+- [Example_benchmark_static_twist.py](../example/Example_benchmark_static_twist.py)
+  ：开口矩形薄条 Saint-Venant 纯扭转对照；
+- [Example_benchmark_static_cylinder_compression.py](../example/Example_benchmark_static_cylinder_compression.py)
+  ：闭合圆柱轴向压缩和静力失稳扫描。
+
+例如运行端剪力：
+
+```bash
+cd /home/weizliu/sofa2
+COS_SHEAR_STATIC_LOAD_STEPS=20 \
+build/bin/runSofa -g batch -n 20 \
+external/Cosserat/tutorials/Cosserat_shell/example/Example_benchmark_static_cantilever_shear.py
+```
+
+圆柱压缩默认使用总压缩力 `2`，用于稳定的预屈曲测试：
+
+```bash
+COS_CYL_STATIC_LOAD_STEPS=20 \
+build/bin/runSofa -g batch -n 20 \
+external/Cosserat/tutorials/Cosserat_shell/example/Example_benchmark_static_cylinder_compression.py
+```
+
+原始动态场景中的大载荷可以显式复现：
+
+```bash
+COS_CYL_STATIC_FORCE=100 COS_CYL_STATIC_LOAD_STEPS=20 \
+build/bin/runSofa -g batch -n 20 \
+external/Cosserat/tutorials/Cosserat_shell/example/Example_benchmark_static_cylinder_compression.py
+```
+
+### 10.1 实测结果
+
+当前构建上的结果如下：
+
+| 算例 | 载荷 | 结果 |
+|---|---:|---|
+| 悬臂端剪力 | `0.01` | 每一步 `ConvergedAbsoluteResidual`，中心线相对误差 `7.92e-6` |
+| 开口条带纯扭转 | `0.05 rad` 参考转角 | 数值转角 `0.04520 rad`，相对误差约 `9.59%` |
+| 闭合圆柱压缩 | 总力 `2` | 每一步收敛，tip 轴向位置 `0.993796` |
+| 闭合圆柱压缩 | 总力 `5` | 后半段 Newton 未收敛并进入大变形分支 |
+| 闭合圆柱压缩 | 总力 `10` | 数值发散 |
+
+圆柱的 `5` 和 `10` 载荷结果不能称为“回弹”。纯静力模型没有时间变量，
+所以不存在惯性回弹；这里反映的是静力平衡路径失去收敛，可能对应屈曲/后屈曲
+分支，也可能暴露出圆柱闭合 seam、本构或切线的问题。需要 arc-length 或
+后屈曲专用路径跟踪后，才能判断其物理临界载荷。
+
+扭转结果与薄矩形 Saint-Venant 公式存在约 `9.6%` 差异，说明当前 shell 的
+有效扭转刚度与经典薄壁截面近似并不完全相同。这个算例暂时应作为诊断测试，
+不能用来证明 drilling/扭转刚度已经完全正确。

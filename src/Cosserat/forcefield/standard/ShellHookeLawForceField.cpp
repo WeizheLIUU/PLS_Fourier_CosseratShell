@@ -19,6 +19,7 @@
 #include <sofa/core/visual/VisualParams.h>
 #include <sofa/core/ObjectFactory.h>
 #include <sofa/helper/accessor.h>
+#include <sofa/helper/ScopedAdvancedTimer.h>
 #include <sofa/helper/visual/DrawTool.h>
 #include <sofa/linearalgebra/BaseMatrix.h>
 #include <sofa/type/RGBAColor.h>
@@ -55,22 +56,15 @@ using StartPoses = Cosserat::shell::StartPoses;
 using Transform = Cosserat::shell::Transform;
 using Cosserat::shell::adjointExpSE3;
 using Cosserat::shell::activeDofs;
-using Cosserat::shell::activePositions;
 using Cosserat::shell::addLocalDxiNT;
 using Cosserat::shell::addDenseBlock;
-using Cosserat::shell::addMatrixToTensorColumn;
 using Cosserat::shell::addSectionDxiNT;
-using Cosserat::shell::coordToVec6;
-using Cosserat::shell::findSection;
-using Cosserat::shell::hat3;
 using Cosserat::shell::inverseTransform;
-using Cosserat::shell::matmulLast6;
 using Cosserat::shell::makeShellMaterialMatrix;
 using Cosserat::shell::multiply;
 using Cosserat::shell::rightJacobianSE3;
 using Cosserat::shell::rodStateAtSectionS;
 using Cosserat::shell::se3Exp;
-using Cosserat::shell::sectionLocalIndices;
 using Cosserat::shell::so3Exp;
 using Cosserat::shell::so3Log;
 using Cosserat::shell::SO3RightJacobianDerivativeCache;
@@ -115,14 +109,10 @@ struct ShellState {
 };
 
 struct StripTopologyContext {
-	unsigned int strip = 0;
 	unsigned int leftRod = 0;
 	unsigned int rightRod = 0;
 	std::vector<int> active;
-	std::vector<int> activePos;
 	Eigen::Index m = 0;
-	std::vector<std::array<int, 6>> leftSectionLocals;
-	std::vector<std::array<int, 6>> rightSectionLocals;
 };
 
 struct ZetaFirst {
@@ -219,6 +209,10 @@ template<typename DataTypes>
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_shearCorrection(initData(&d_shearCorrection, Real(5.0 / 6.0), "shearCorrection", "Transverse shear correction alpha_s."))
 	, d_drillingCorrection(initData(&d_drillingCorrection, Real(0.70), "drillingCorrection", "Drilling correction alpha_t."))
+	, d_axialKinematicScale(initData(&d_axialKinematicScale, Real(1.0), "axialKinematicScale",
+									 "Identification scale for the x/rod strain block; 1 keeps the physical isotropic constitutive law."))
+	, d_transverseKinematicScale(initData(&d_transverseKinematicScale, Real(1.0), "transverseKinematicScale",
+									 "Identification scale for the y/inter-rod strain block; 1 keeps the physical isotropic constitutive law."))
 	, d_constitutiveModel(initData(&d_constitutiveModel, std::string("six_parameter"), "constitutiveModel",
 									 "Constitutive matrix: 'legacy' or Python-compatible 'six_parameter'."))
 	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, true, "cacheTangentOnForce",
@@ -259,9 +253,14 @@ template<typename DataTypes>
 											 "Also assemble the shell energy residual on per-rod Rigid3d baseFrameStates. "
 											 "Direct base tangent blocks are controlled separately by assembleBaseFrameTangent."))
 		, d_assembleBaseFrameTangent(initData(&d_assembleBaseFrameTangent, false,
-											  "assembleBaseFrameTangent",
-											  "Also assemble the direct q-base and base-base tangent blocks for assembleBaseFrameForces. "
-											  "This is experimental with mapped parent states; the residual remains active when this is false."))
+										  "assembleBaseFrameTangent",
+										  "Also assemble the direct q-base and base-base tangent blocks for assembleBaseFrameForces. "
+										  "This is experimental with mapped parent states; the residual remains active when this is false."))
+		, d_tipClampStiffness(initData(&d_tipClampStiffness, Real(0.0), "tipClampStiffness",
+									 "Optional rest-shape stiffness applied directly to every rod tip in the shell "
+									 "(0 disables it). This is assembled on the shell q/base coordinates, not on a mapped frame."))
+		, d_tipClampAngularStiffness(initData(&d_tipClampAngularStiffness, Real(0.0), "tipClampAngularStiffness",
+											"Rotational stiffness paired with tipClampStiffness; 0 uses tipClampStiffness."))
 		, l_drawFrameState(initLink("drawFrameState",
 									"Optional Rigid3d state used to place the forcefield overlay in world coordinates."))
 		, l_baseFrameStates(initLink("baseFrameStates",
@@ -276,9 +275,9 @@ template<typename DataTypes>
 										   "Cell-averaged shell strain energy density from the Gauss integration loop."))
 	, d_visualStrainNorm(initData(&d_visualStrainNorm, "visualStrainNorm",
 								  "Cell-averaged norm of Xi-Xi0 from the Gauss integration loop."))
-	, d_lastInternalResidual(initData(&d_lastInternalResidual, "lastInternalResidual",
-									  "Last positive Python-sign internal residual f_int before SOFA force sign conversion."))
-	, d_lastTangentMatrix(initData(&d_lastTangentMatrix, "lastTangentMatrix",
+		, d_lastInternalResidual(initData(&d_lastInternalResidual, "lastInternalResidual",
+								  "Last positive Python-sign internal residual f_int before SOFA force sign conversion."))
+		, d_lastTangentMatrix(initData(&d_lastTangentMatrix, "lastTangentMatrix",
 								   "Last positive Python-sign internal tangent flattened row-major."))
 	, m_impl(std::make_unique<Impl>())
 {
@@ -324,7 +323,9 @@ void ShellHookeLawForceField<DataTypes>::init()
 	const auto &pos = state->read(sofa::core::vec_id::read_access::position)->getValue();
 	const std::size_t expectedEntries = static_cast<std::size_t>(d_nRods.getValue())
 									  * d_nSections.getValue();
-	m_impl->buildReference(rest.size() == expectedEntries ? rest : pos);
+	const auto referenceBases = m_impl->currentRodBases(
+			*this, d_useBaseFrameStatesInAssembly.getValue());
+	m_impl->buildReference(rest.size() == expectedEntries ? rest : pos, referenceBases);
 	if (d_enableDiagnostics.getValue() && pos.size() == expectedEntries) {
 		const bool diagnosticTangent = true;
 			const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, *this);
@@ -372,7 +373,9 @@ void ShellHookeLawForceField<DataTypes>::reinit()
 	const auto &pos = state->read(sofa::core::vec_id::read_access::position)->getValue();
 	const std::size_t expectedEntries = static_cast<std::size_t>(d_nRods.getValue())
 									  * d_nSections.getValue();
-	m_impl->buildReference(rest.size() == expectedEntries ? rest : pos);
+	const auto referenceBases = m_impl->currentRodBases(
+			*this, d_useBaseFrameStatesInAssembly.getValue());
+	m_impl->buildReference(rest.size() == expectedEntries ? rest : pos, referenceBases);
 	if (d_enableDiagnostics.getValue() && pos.size() == expectedEntries) {
 		const bool diagnosticTangent = true;
 			const AssemblyResult &assembled = m_impl->assembleCached(pos, diagnosticTangent, *this);
@@ -404,6 +407,7 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 	if (x.size() != expectedEntries)
 		return;
 
+	sofa::helper::ScopedAdvancedTimer timer("ShellHookeLawForceField::addForce");
 	const bool precomputeTangent = d_cacheTangentOnForce.getValue();
 	const AssemblyResult &assembled = m_impl->assembleCached(
 			x, precomputeTangent, *this);
@@ -427,16 +431,17 @@ void ShellHookeLawForceField<DataTypes>::addForce(const sofa::core::MechanicalPa
 		return;
 	}
 
-		const bool precomputeTangent = d_cacheTangentOnForce.getValue();
-		const AssemblyResult &assembled = m_impl->assembleCached(
-				x, precomputeTangent, *this);
+	sofa::helper::ScopedAdvancedTimer timer("ShellHookeLawForceField::addForceData");
+	const bool precomputeTangent = d_cacheTangentOnForce.getValue();
+	const AssemblyResult &assembled = m_impl->assembleCached(
+			x, precomputeTangent, *this);
 	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
 	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
-	if (d_enableDiagnostics.getValue()) {
-		d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
-		d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
-		writeVectorData(d_lastInternalResidual, assembled.force);
-	}
+		if (d_enableDiagnostics.getValue()) {
+			d_lastDofCount.setValue(static_cast<unsigned int>(assembled.force.size()));
+			d_lastEnergy.setValue(static_cast<Real>(assembled.energy));
+			writeVectorData(d_lastInternalResidual, assembled.force);
+		}
 	VecDeriv &f = *d_f.beginEdit();
 	f.resize(x.size());
 	for (std::size_t i = 0; i < x.size(); ++i) {
@@ -462,6 +467,7 @@ void ShellHookeLawForceField<DataTypes>::addDForce(const sofa::core::MechanicalP
 	if (x.size() != expectedEntries)
 		return;
 
+	sofa::helper::ScopedAdvancedTimer timer("ShellHookeLawForceField::addDForce");
 	const AssemblyResult &assembled = m_impl->assembleCached(
 			x, true, *this);
 	if (!assembled.hasBaseTerms
@@ -507,6 +513,7 @@ void ShellHookeLawForceField<DataTypes>::addDForce(const sofa::core::MechanicalP
 	if (x.size() != expectedEntries)
 		return;
 
+	sofa::helper::ScopedAdvancedTimer timer("ShellHookeLawForceField::addDForceData");
 	const AssemblyResult &assembled = m_impl->assembleCached(x, true, *this);
 	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
 	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);
@@ -548,6 +555,7 @@ void ShellHookeLawForceField<DataTypes>::addKToMatrix(
 	if (x.size() != expectedEntries)
 		return;
 
+	sofa::helper::ScopedAdvancedTimer timer("ShellHookeLawForceField::addKToMatrix");
 	const AssemblyResult &assembled = m_impl->assembleCached(x, true, *this);
 	writeWeightedAverageData(d_visualStrainEnergyDensity, assembled.cellEnergyDensity, assembled.cellMeasure);
 	writeWeightedAverageData(d_visualStrainNorm, assembled.cellStrainNorm, assembled.cellMeasure);

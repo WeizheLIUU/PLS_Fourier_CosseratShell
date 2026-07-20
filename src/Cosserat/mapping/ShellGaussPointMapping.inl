@@ -4,15 +4,13 @@
 #pragma once
 
 #include <Cosserat/mapping/ShellGaussPointMapping.h>
-#include <Cosserat/utils/ShellKinematics.h>
+#include <Cosserat/utils/ShellAssemblyCommon.h>
 
 #include <sofa/core/visual/VisualParams.h>
 #include <sofa/helper/logging/Message.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <utility>
 #include <vector>
 
 namespace Cosserat::mapping {
@@ -162,121 +160,40 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 		return;
 	}
 
-	const auto &flatQ = dataInPos.getValue();
-	std::vector<std::vector<Cosserat::shell::Vec6d>> q(
-		nRods, std::vector<Cosserat::shell::Vec6d>(nSections));
-	for (unsigned int rod = 0; rod < nRods; ++rod) {
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			const std::size_t index = static_cast<std::size_t>(rod) * nSections + sec;
-			q[rod][sec] = Cosserat::shell::coordToVec6(flatQ[index]);
-		}
-	}
+	const auto q = Cosserat::shell::toSectionStrains(dataInPos.getValue(), nRods, nSections);
 
 	const double length = static_cast<double>(d_length.getValue());
-	std::vector<double> rodLengths(nRods, length);
-	const auto &rodLengthData = d_rodLengths.getValue();
-	if (rodLengthData.size() == nRods) {
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			const double value = static_cast<double>(rodLengthData[rod]);
-			rodLengths[rod] = value > 1.0e-12 ? value : length;
-		}
-	}
-	const auto sectionLength = [&rodLengths, nSections](const unsigned int rod, const unsigned int sec) {
-		(void)sec;
-		return rodLengths[rod] / static_cast<double>(nSections);
-	};
+	const auto axial = Cosserat::shell::makeRodAxialDiscretization(
+		nRods, nSections, length, d_rodLengths.getValue());
+
 	const double radius = static_cast<double>(d_radius.getValue());
 	const bool closed = d_closed.getValue() && !Cosserat::shell::isPlateGeometry(d_geometryMode.getValue());
-	const auto basePositions = Cosserat::shell::makeRodBasePositions(
-		nRods, radius, static_cast<double>(d_width.getValue()), d_basePositions.getValue(), d_geometryMode.getValue());
-	const auto baseRotations = Cosserat::shell::makeRodBaseRotations(basePositions, d_geometryMode.getValue(), closed);
-	bool useSharedDynamicBase = false;
-	bool useCommonDynamicBase = false;
+	const auto referenceBases = Cosserat::shell::makeRodReferenceBases(
+		nRods, radius, static_cast<double>(d_width.getValue()), d_basePositions.getValue(),
+		d_geometryMode.getValue(), closed);
+
+	bool useDynamicBases = l_baseFrameStates.size() >= nRods;
 	if (l_baseFrameStates.size() == 1 && nRods > 1) {
 		const auto *baseState = l_baseFrameStates[0];
-		const std::size_t baseCount = baseState != nullptr
-			? baseState->read(sofa::core::vec_id::read_access::position)->getValue().size()
-			: 0;
-		useSharedDynamicBase = baseCount >= nRods;
-		useCommonDynamicBase = baseCount == 1;
+		const std::size_t count = baseState == nullptr
+			? 0 : baseState->read(sofa::core::vec_id::read_access::position)->getValue().size();
+		useDynamicBases = count == 1 || count >= nRods;
 	}
-	const bool useDynamicBases = l_baseFrameStates.size() >= nRods || useSharedDynamicBase;
-	Cosserat::shell::Transform commonBase;
-	commonBase.R = Cosserat::shell::Mat3d::Identity();
-	commonBase.r = Cosserat::shell::Vec3d::Zero();
-	if (useCommonDynamicBase) {
-		const auto *baseState = l_baseFrameStates[0];
-		if (baseState != nullptr) {
-			const auto &basePos = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
-			if (!basePos.empty()) {
-				const auto &pose = basePos[0];
-				const auto &p = sofa::defaulttype::Rigid3Types::getCPos(pose);
-				const auto &q = sofa::defaulttype::Rigid3Types::getCRot(pose);
-				commonBase.r = Cosserat::shell::Vec3d(p[0], p[1], p[2]);
-				commonBase.R = Eigen::Quaternion<double>(q[3], q[0], q[1], q[2]).normalized().toRotationMatrix();
-			}
-		}
-	}
-	std::vector<std::vector<Cosserat::shell::Transform>> starts(
-		nRods, std::vector<Cosserat::shell::Transform>(nSections));
-	for (unsigned int rod = 0; rod < nRods; ++rod) {
-		Cosserat::shell::Transform g;
-		g.R = baseRotations[rod];
-		g.r = basePositions[rod];
-		if (useCommonDynamicBase) {
-			g.r = commonBase.r + commonBase.R * basePositions[rod];
-			g.R = commonBase.R * baseRotations[rod];
-		}
-		if (useSharedDynamicBase) {
-			const auto *baseState = l_baseFrameStates[0];
-			if (baseState != nullptr) {
-				const auto &basePos = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
-				if (basePos.size() > rod) {
-					const auto &pose = basePos[rod];
-					const auto &p = sofa::defaulttype::Rigid3Types::getCPos(pose);
-					const auto &q = sofa::defaulttype::Rigid3Types::getCRot(pose);
-					g.r = Cosserat::shell::Vec3d(p[0], p[1], p[2]);
-					g.R = Eigen::Quaternion<double>(q[3], q[0], q[1], q[2]).normalized().toRotationMatrix();
-				}
-			}
-		} else if (useDynamicBases) {
-			const auto *baseState = l_baseFrameStates[rod];
-			if (baseState != nullptr) {
-				const auto &basePos = baseState->read(sofa::core::vec_id::read_access::position)->getValue();
-				if (!basePos.empty()) {
-					const auto &pose = basePos[0];
-					const auto &p = sofa::defaulttype::Rigid3Types::getCPos(pose);
-					const auto &q = sofa::defaulttype::Rigid3Types::getCRot(pose);
-					g.r = Cosserat::shell::Vec3d(p[0], p[1], p[2]);
-					g.R = Eigen::Quaternion<double>(q[3], q[0], q[1], q[2]).normalized().toRotationMatrix();
-				}
-			}
-		}
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts[rod][sec] = g;
-			g = Cosserat::shell::multiply(g, Cosserat::shell::se3Exp(q[rod][sec], sectionLength(rod, sec)));
-		}
-	}
-
-	const auto findSection = [&sectionLength, nSections](const unsigned int rod, const double unitX) {
-		const double scaled = std::clamp(unitX, 0.0, 1.0) * static_cast<double>(nSections);
-		const unsigned int sec = std::min<unsigned int>(nSections - 1, static_cast<unsigned int>(scaled));
-		const double alpha = std::clamp(scaled - static_cast<double>(sec), 0.0, 1.0);
-		return std::make_pair(sec, alpha * sectionLength(rod, sec));
-	};
-
-	const auto rodPoseAtX = [&q, &starts, &findSection](const unsigned int rod, const double unitX) {
-		const auto [sec, s] = findSection(rod, unitX);
-		return Cosserat::shell::multiply(starts[rod][sec], Cosserat::shell::se3Exp(q[rod][sec], s));
-	};
+	const auto bases = Cosserat::shell::readLinkedRodBases(
+		l_baseFrameStates, referenceBases, nRods, useDynamicBases);
+	const auto starts = Cosserat::shell::rodStartPoses(q, bases, axial.nodes);
 
 	out.resize(outputPointCount());
 	for (std::size_t i = 0; i < out.size(); ++i) {
 		const auto sample = decodeSample(i);
 		const unsigned int left = sample.strip;
 		const unsigned int right = (sample.strip + 1 < nRods) ? sample.strip + 1 : 0;
-		const auto g0 = rodPoseAtX(left, sample.x);
-		const auto g1 = rodPoseAtX(right, sample.x);
+		const auto [leftSection, leftS] = Cosserat::shell::findSection(
+			axial.nodes[left], sample.x * axial.lengths[left]);
+		const auto [rightSection, rightS] = Cosserat::shell::findSection(
+			axial.nodes[right], sample.x * axial.lengths[right]);
+		const auto g0 = Cosserat::shell::rodStateAtSectionS(q, starts, left, leftSection, leftS).g;
+		const auto g1 = Cosserat::shell::rodStateAtSectionS(q, starts, right, rightSection, rightS).g;
 		const Cosserat::shell::Vec3d p = (1.0 - sample.lambda) * g0.r + sample.lambda * g1.r;
 		out[i] = Cosserat::shell::vec3ToCoord<OutCoord>(p);
 	}

@@ -1,6 +1,4 @@
-"""Flapping wing-like Cosserat shell scene using frame-to-strain coupling."""
-
-import math
+"""Gravity-only Cosserat shell scene using frame-to-strain coupling."""
 
 import Sofa
 
@@ -13,7 +11,7 @@ from shell_scene.parameters import (
     MaterialParameters,
     VisualParameters,
 )
-from shell_scene.wing import BaseFlapParameters, WingGeometryParameters, WingShellGeometry
+from shell_scene.wing import WingGeometryParameters, WingShellGeometry
 
 
 GEOMETRY = WingShellGeometry(WingGeometryParameters(
@@ -66,136 +64,22 @@ BOUNDARY = BoundaryParameters(
 )
 BASE = {
     "states_are_independent": True,
-    "passive_stiffness": 1.0e9,
-    "passive_angular_stiffness": 1.0,
+    "clamp_stiffness": 1.0e10,
     "assemble_forces": False,
     "assemble_tangent": False,
     "assemble_mass": False,
 }
-FLAP = BaseFlapParameters(
-    enabled=True,
-    axis="y",
-    amplitude_deg=60.0,
-    frequency=0.5,
-    phase_deg=0.0,
-    differential_phase_deg=130.0,
-    interpolate_span=True,
-    rods="ends",
-)
 VISUAL = VisualParameters(
     show_rigid_frames=True,
     show_rod_centerlines=True,
     rigid_frame_scale=0.01,
     rod_line_width=0.01,
 )
-
-
-def _axis_vector(axis):
-    key = str(axis).lower()
-    if key in ("x", "roll"):
-        return [1.0, 0.0, 0.0]
-    if key in ("z", "yaw"):
-        return [0.0, 0.0, 1.0]
-    return [0.0, 1.0, 0.0]
-
-
-def _quat_mul(a, b):
-    ax, ay, az, aw = a
-    bx, by, bz, bw = b
-    return [
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    ]
-
-
-def _quat_from_axis_angle(axis, angle):
-    vx, vy, vz = _axis_vector(axis)
-    half = 0.5 * angle
-    scale = math.sin(half)
-    return [vx * scale, vy * scale, vz * scale, math.cos(half)]
-
-
-def _flapped_pose(rest_pose, angle):
-    rest = [float(value) for value in rest_pose]
-    quat = _quat_mul(_quat_from_axis_angle(FLAP.axis, angle), rest[3:7])
-    return [rest[0], rest[1], rest[2], quat[0], quat[1], quat[2], quat[3]]
-
-
-class BaseFlapController(Sofa.Core.Controller):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.base_controls = kwargs.get("baseControls", [])
-        self.amplitude = math.radians(float(kwargs["amplitudeDeg"]))
-        self.frequency = float(kwargs["frequency"])
-        self.phase = math.radians(float(kwargs["phaseDeg"]))
-        self.dt = float(kwargs["dt"])
-        self.time = 0.0
-        self._apply()
-
-    def _apply(self):
-        axis = _axis_vector(FLAP.axis)
-        omega_t = 2.0 * math.pi * self.frequency * self.time
-        for base_mo, frames_mo, rest_pose, phase_deg in self.base_controls:
-            phase = self.phase + math.radians(float(phase_deg))
-            angle = self.amplitude * math.sin(omega_t + phase)
-            angle_dot = self.amplitude * 2.0 * math.pi * self.frequency * math.cos(omega_t + phase)
-            velocity = [0.0, 0.0, 0.0, axis[0] * angle_dot, axis[1] * angle_dot, axis[2] * angle_dot]
-            pose = _flapped_pose(rest_pose, angle)
-            base_mo.position.value = [pose]
-            base_mo.rest_position.value = [pose]
-            base_mo.velocity.value = [velocity]
-            frame_pos = [list(p) for p in frames_mo.position.value]
-            frame_rest = [list(p) for p in frames_mo.rest_position.value]
-            frame_vel = [list(v) for v in frames_mo.velocity.value]
-            if frame_pos:
-                frame_pos[0] = pose
-                frames_mo.position.value = frame_pos
-            if frame_rest:
-                frame_rest[0] = pose
-                frames_mo.rest_position.value = frame_rest
-            if frame_vel:
-                frame_vel[0] = velocity
-                frames_mo.velocity.value = frame_vel
-
-    def onAnimateBeginEvent(self, event):
-        self.time += self.dt
-        self._apply()
-
-
-class BaseFrameDisplaySyncController(Sofa.Core.Controller):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.frame_pairs = kwargs.get("framePairs", [])
-        self._sync()
-
-    def _sync(self):
-        for base_mo, frames_mo in self.frame_pairs:
-            if not len(frames_mo.position.value):
-                continue
-            base_pose = list(base_mo.position.value[0])
-            frame_pos = [list(p) for p in frames_mo.position.value]
-            frame_rest = [list(p) for p in frames_mo.rest_position.value]
-            frame_vel = [list(v) for v in frames_mo.velocity.value]
-            frame_pos[0] = base_pose
-            frames_mo.position.value = frame_pos
-            if frame_rest:
-                frame_rest[0] = base_pose
-                frames_mo.rest_position.value = frame_rest
-            if frame_vel and len(base_mo.velocity.value):
-                frame_vel[0] = list(base_mo.velocity.value[0])
-                frames_mo.velocity.value = frame_vel
-
-    def onAnimateEndEvent(self, event):
-        self._sync()
-
-
 def createScene(root):
     add_required_plugins(root)
     root.gravity = DYNAMICS.gravity
     root.dt = DYNAMICS.time_step
-    root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    root.addObject("BackgroundSetting", color="1 1 1 0")
     root.addObject(
         "AttachBodyButtonSetting",
         button=BOUNDARY.mouse_button,
@@ -230,14 +114,10 @@ def createScene(root):
 
     rod_state_paths = []
     base_state_paths = []
-    base_flap_controls = []
-    base_frame_display_pairs = []
-    flap_rods = GEOMETRY.base_flap_kinematic_rod_indices(FLAP)
 
     mass_scale = material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale)
 
     for rod in range(GEOMETRY.n_rods):
-        rod_is_flap_driven = FLAP.enabled and rod in flap_rods
         rod_node = solver.addChild(f"rod_{rod}_strain")
 
         base_node = rod_node.addChild("base")
@@ -253,14 +133,12 @@ def createScene(root):
             tags="NoPicking",
         )
         base_state_paths.append(base_mo.getLinkPath())
-        if BOUNDARY.clamp_base and rod_is_flap_driven:
-            base_node.addObject("FixedProjectiveConstraint", template="Rigid3d", indices=[0])
-        elif BOUNDARY.clamp_base:
+        if BOUNDARY.clamp_base:
             base_node.addObject(
                 "RestShapeSpringsForceField",
                 name="base_spring",
-                stiffness=BASE["passive_stiffness"],
-                angularStiffness=BASE["passive_angular_stiffness"],
+                stiffness=BASE["clamp_stiffness"],
+                angularStiffness=BASE["clamp_stiffness"],
                 external_points=[0],
                 mstate="@base_mo",
                 points=[0],
@@ -277,25 +155,12 @@ def createScene(root):
             showIndices=False,
             showObjectScale=VISUAL.rigid_frame_scale,
         )
-        base_frame_display_pairs.append((base_mo, frames_mo))
-        if BOUNDARY.clamp_base and rod_is_flap_driven:
-            frame_node.addObject(
-                "RestShapeSpringsForceField",
-                name="driven_frame_base_spring",
-                stiffness=BOUNDARY.clamp_stiffness,
-                angularStiffness=BOUNDARY.clamp_stiffness,
-                external_points=[0],
-                mstate="@FramesMO",
-                points=[0],
-                template="Rigid3d",
-            )
-            base_flap_controls.append((base_mo, frames_mo, base_rest_pose, GEOMETRY.base_flap_phase_deg(rod, FLAP)))
-        elif BOUNDARY.clamp_base:
+        if BOUNDARY.clamp_base:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_base_spring",
-                stiffness=BASE["passive_stiffness"],
-                angularStiffness=BASE["passive_angular_stiffness"],
+                stiffness=BASE["clamp_stiffness"],
+                angularStiffness=BASE["clamp_stiffness"],
                 external_points=[0],
                 mstate="@FramesMO",
                 points=[0],
@@ -322,20 +187,6 @@ def createScene(root):
             radius=GEOMETRY.rod_radius,
             color=[0.0, 0.8, 0.25, 0.8],
         )
-
-    if FLAP.enabled and BOUNDARY.clamp_base and base_flap_controls:
-        solver.addObject(
-            BaseFlapController(
-                name="base_flap_controller",
-                baseControls=base_flap_controls,
-                amplitudeDeg=FLAP.amplitude_deg,
-                frequency=FLAP.frequency,
-                phaseDeg=FLAP.phase_deg,
-                dt=DYNAMICS.time_step,
-            )
-        )
-
-    solver.addObject(BaseFrameDisplaySyncController(name="base_frame_display_sync", framePairs=base_frame_display_pairs))
 
     shell_q = solver.addChild("shell_q")
     shell_q_mo = shell_q.addObject(

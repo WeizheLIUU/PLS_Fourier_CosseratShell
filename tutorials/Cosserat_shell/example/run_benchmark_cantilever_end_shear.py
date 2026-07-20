@@ -9,6 +9,8 @@ import subprocess
 import matplotlib.pyplot as plt
 import numpy as np
 
+from plot_benchmark_surface_comparisons import plot_shear
+
 
 HERE = Path(__file__).resolve().parent
 SOFA_ROOT = HERE.parents[4]
@@ -22,6 +24,7 @@ S4R_U = (0.026, 0.103, 0.224, 0.381, 0.563, 0.763, 0.971, 1.184, 1.396, 1.604,
 S4R_W = (0.663, 1.309, 1.922, 2.493, 3.015, 3.488, 3.912, 4.292, 4.631, 4.933,
           5.202, 5.444, 5.660, 5.855, 6.031, 6.190, 6.335, 6.467, 6.588, 6.698)
 LENGTH = 10.0
+WIDTH = 1.0
 STEPS = 2000
 RAMP_STEPS = 800
 
@@ -48,6 +51,18 @@ def run_case(sections, factor):
     return result
 
 
+def surface_grid(row):
+    if "numerical_surface_xyz" in row:
+        return np.asarray(row["numerical_surface_xyz"])
+    centerline = np.asarray(row["numerical_centerline_xz"])
+    y = np.linspace(-0.5 * WIDTH, 0.5 * WIDTH, 3)
+    return np.stack((
+        np.tile(centerline[:, 0], (len(y), 1)),
+        np.tile(y[:, None], (1, len(centerline))),
+        np.tile(centerline[:, 1], (len(y), 1)),
+    ), axis=2)
+
+
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     rows = [run_case(8, factor) for factor in LOAD_FACTORS]
@@ -72,44 +87,14 @@ def main():
             })
 
     primary = rows[:len(LOAD_FACTORS)]
+    for row in primary:
+        row.setdefault("tip_u", LENGTH - row["tip_numerical_x"])
+        row.setdefault("tip_w", -row["tip_numerical_z"])
     errors = np.asarray([
         np.hypot(row["tip_u"] - u, row["tip_w"] - w) / np.hypot(u, w)
         for row, u, w in zip(primary, S4R_U, S4R_W)
     ])
-    figure, axes = plt.subplots(2, 2, figsize=(12, 9))
-    for axis, reference_values, key, label in (
-        (axes[0, 0], S4R_U, "tip_u", r"$-U_{tip}$"),
-        (axes[0, 1], S4R_W, "tip_w", r"$W_{tip}$"),
-    ):
-        axis.plot(LOAD_FACTORS, reference_values, "s--", fillstyle="none", label="Sze et al. S4R (16x1)")
-        axis.plot(LOAD_FACTORS, [row[key] for row in primary], "o-", markersize=4,
-                  label="Cosserat shell (8 sections)")
-        axis.set_xlabel(r"$P/P_{max}$")
-        axis.set_ylabel(label)
-        axis.grid(True, alpha=0.3)
-        axis.legend(fontsize=8)
-
-    axes[1, 0].plot(LOAD_FACTORS, 100.0 * errors, "o-")
-    axes[1, 0].set_xlabel(r"$P/P_{max}$")
-    axes[1, 0].set_ylabel("difference from S4R [%]")
-    axes[1, 0].grid(True, alpha=0.3)
-
-    for factor in CHECK_FACTORS:
-        row = primary[LOAD_FACTORS.index(factor)]
-        centerline = np.asarray(row["numerical_centerline_xz"])
-        axes[1, 1].plot(centerline[:, 0], centerline[:, 1], "o-", markersize=3,
-                        label=f"P/Pmax={factor:g}")
-    axes[1, 1].set_aspect("equal", adjustable="box")
-    axes[1, 1].set_xlabel("x")
-    axes[1, 1].set_ylabel("z")
-    axes[1, 1].set_title("Deformed centerlines")
-    axes[1, 1].grid(True, alpha=0.3)
-    axes[1, 1].legend(fontsize=8)
-
-    figure.suptitle("Sze-Liu-Lo cantilever under end shear force")
-    figure.tight_layout()
-    plot_path = OUTPUT_DIR / "cantilever_end_shear_sze_comparison.png"
-    figure.savefig(plot_path, dpi=200)
+    plot_path = plot_shear()
     print(f"CSV: {csv_path}")
     print(f"Plot: {plot_path}")
     print(f"Max/mean difference from S4R: {100*errors.max():.4f}% / {100*errors.mean():.4f}%")

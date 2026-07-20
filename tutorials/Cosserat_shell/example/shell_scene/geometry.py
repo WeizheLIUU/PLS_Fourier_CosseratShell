@@ -126,39 +126,43 @@ class ShellGeometry:
     def shell_q_rest_positions(self):
         return [[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(self.n_rods * self.sections)]
 
-    def surface_positions(self):
+    def surface_positions(self, samples_per_strip=None, samples_per_section=None):
+        samples_per_strip = self.samples_per_strip if samples_per_strip is None else max(1, int(samples_per_strip))
+        samples_per_section = self.samples_per_section if samples_per_section is None else max(1, int(samples_per_section))
         points = []
-        axial_count = self.sections * self.samples_per_section + 1
+        axial_count = self.sections * samples_per_section + 1
         for strip in range(self.strip_count):
             left = self.rod_frame_positions(strip)
             right_index = (strip + 1) % self.n_rods if self.is_closed else strip + 1
             right = self.rod_frame_positions(right_index)
             for axial_sample in range(axial_count):
-                section = min(axial_sample // self.samples_per_section, self.sections - 1)
-                alpha = 1.0 if axial_sample == axial_count - 1 else (axial_sample % self.samples_per_section) / self.samples_per_section
-                for transverse in range(self.samples_per_strip + 1):
-                    lam = transverse / self.samples_per_strip
+                section = min(axial_sample // samples_per_section, self.sections - 1)
+                alpha = 1.0 if axial_sample == axial_count - 1 else (axial_sample % samples_per_section) / samples_per_section
+                for transverse in range(samples_per_strip + 1):
+                    lam = transverse / samples_per_strip
                     p0 = [(1.0 - alpha) * left[section][axis] + alpha * left[section + 1][axis] for axis in range(3)]
                     p1 = [(1.0 - alpha) * right[section][axis] + alpha * right[section + 1][axis] for axis in range(3)]
                     points.append([(1.0 - lam) * p0[axis] + lam * p1[axis] for axis in range(3)])
         return points
 
-    def surface_quads(self):
+    def surface_quads(self, samples_per_strip=None, samples_per_section=None):
+        samples_per_strip = self.samples_per_strip if samples_per_strip is None else max(1, int(samples_per_strip))
+        samples_per_section = self.samples_per_section if samples_per_section is None else max(1, int(samples_per_section))
         quads = []
-        cross_count = self.samples_per_strip + 1
-        axial_count = self.sections * self.samples_per_section + 1
+        cross_count = samples_per_strip + 1
+        axial_count = self.sections * samples_per_section + 1
         strip_block = axial_count * cross_count
         for strip in range(self.strip_count):
             base = strip * strip_block
             for axial in range(axial_count - 1):
-                for transverse in range(self.samples_per_strip):
+                for transverse in range(samples_per_strip):
                     point = base + axial * cross_count + transverse
                     quads.append([point, point + 1, base + (axial + 1) * cross_count + transverse + 1, base + (axial + 1) * cross_count + transverse])
         return quads
 
-    def surface_triangles(self, two_sided=False):
+    def surface_triangles(self, two_sided=False, samples_per_strip=None, samples_per_section=None):
         triangles = []
-        for quad in self.surface_quads():
+        for quad in self.surface_quads(samples_per_strip, samples_per_section):
             front = ([quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]])
             triangles.extend(front)
             if two_sided:

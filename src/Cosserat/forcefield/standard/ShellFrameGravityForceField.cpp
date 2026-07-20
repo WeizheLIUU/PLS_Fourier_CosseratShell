@@ -21,16 +21,12 @@ ShellFrameGravityForceField<DataTypes>::ShellFrameGravityForceField()
 }
 
 template<class DataTypes>
-void ShellFrameGravityForceField<DataTypes>::addForce(const sofa::core::MechanicalParams *mparams,
-												   DataVecDeriv &d_f,
-												   const DataVecCoord &d_x,
-												   const DataVecDeriv &d_v)
+std::vector<typename ShellFrameGravityForceField<DataTypes>::FrameMass>
+ShellFrameGravityForceField<DataTypes>::distributedMasses(const VecCoord &x) const
 {
-	SOFA_UNUSED(mparams);
-	SOFA_UNUSED(d_v);
-	const VecCoord &x = d_x.getValue();
+	std::vector<FrameMass> result;
 	if (x.empty() || d_totalMass.getValue() <= Real(0))
-		return;
+		return result;
 
 	sofa::type::vector<unsigned int> indices = d_indices.getValue();
 	if (indices.empty()) {
@@ -40,29 +36,45 @@ void ShellFrameGravityForceField<DataTypes>::addForce(const sofa::core::Mechanic
 	}
 	const auto &weights = d_massWeights.getValue();
 	Real weightSum = Real(0);
-	if (weights.size() == indices.size()) {
+	if (weights.size() == indices.size())
 		for (const Real weight : weights)
 			weightSum += std::max(Real(0), weight);
-	}
-	const bool useUniformWeights = weightSum <= Real(0);
-	if (useUniformWeights)
+	const bool uniform = weightSum <= Real(0);
+	if (uniform)
 		weightSum = static_cast<Real>(indices.size());
+
+	result.reserve(indices.size());
+	for (std::size_t i = 0; i < indices.size(); ++i) {
+		const std::size_t index = static_cast<std::size_t>(indices[i]);
+		if (index >= x.size())
+			continue;
+		const Real weight = !uniform && weights.size() == indices.size()
+			? std::max(Real(0), weights[i]) : Real(1);
+		result.push_back({index, d_totalMass.getValue() * weight / weightSum});
+	}
+	return result;
+}
+
+template<class DataTypes>
+void ShellFrameGravityForceField<DataTypes>::addForce(const sofa::core::MechanicalParams *mparams,
+												   DataVecDeriv &d_f,
+												   const DataVecCoord &d_x,
+												   const DataVecDeriv &d_v)
+{
+	SOFA_UNUSED(mparams);
+	SOFA_UNUSED(d_v);
+	const VecCoord &x = d_x.getValue();
+	const auto masses = distributedMasses(x);
+	if (masses.empty())
+		return;
 
 	const auto &gravity = this->getContext()->getGravity();
 	const Vec3 gravityForce(gravity[0], gravity[1], gravity[2]);
 	VecDeriv &f = *d_f.beginEdit();
 	if (f.size() < x.size())
 		f.resize(x.size());
-	for (std::size_t i = 0; i < indices.size(); ++i) {
-		const std::size_t index = static_cast<std::size_t>(indices[i]);
-		if (index >= x.size())
-			continue;
-		const Real weight = !useUniformWeights && weights.size() == indices.size()
-			? std::max(Real(0), weights[i])
-			: Real(1);
-		const Real pointMass = d_totalMass.getValue() * weight / weightSum;
-		f[index] += Deriv(pointMass * gravityForce, Vec3(0, 0, 0));
-	}
+	for (const auto &frame : masses)
+		f[frame.index] += Deriv(frame.value * gravityForce, Vec3(0, 0, 0));
 	d_f.endEdit();
 }
 
@@ -93,37 +105,15 @@ double ShellFrameGravityForceField<DataTypes>::getPotentialEnergy(
 {
 	SOFA_UNUSED(mparams);
 	const VecCoord &x = d_x.getValue();
-	if (x.empty() || d_totalMass.getValue() <= Real(0))
+	const auto masses = distributedMasses(x);
+	if (masses.empty())
 		return 0.0;
-
-	sofa::type::vector<unsigned int> indices = d_indices.getValue();
-	if (indices.empty()) {
-		indices.resize(x.size());
-		for (std::size_t i = 0; i < x.size(); ++i)
-			indices[i] = static_cast<unsigned int>(i);
-	}
-	const auto &weights = d_massWeights.getValue();
-	Real weightSum = Real(0);
-	if (weights.size() == indices.size()) {
-		for (const Real weight : weights)
-			weightSum += std::max(Real(0), weight);
-	}
-	const bool useUniformWeights = weightSum <= Real(0);
-	if (useUniformWeights)
-		weightSum = static_cast<Real>(indices.size());
 
 	const auto &gravity = this->getContext()->getGravity();
 	double energy = 0.0;
-	for (std::size_t i = 0; i < indices.size(); ++i) {
-		const std::size_t index = static_cast<std::size_t>(indices[i]);
-		if (index >= x.size())
-			continue;
-		const Real weight = !useUniformWeights && weights.size() == indices.size()
-			? std::max(Real(0), weights[i])
-			: Real(1);
-		const Real pointMass = d_totalMass.getValue() * weight / weightSum;
-		const auto &center = x[index].getCenter();
-		energy -= static_cast<double>(pointMass)
+	for (const auto &frame : masses) {
+		const auto &center = x[frame.index].getCenter();
+		energy -= static_cast<double>(frame.value)
 			* (static_cast<double>(gravity[0]) * center[0]
 			   + static_cast<double>(gravity[1]) * center[1]
 			   + static_cast<double>(gravity[2]) * center[2]);

@@ -8,6 +8,9 @@
 #include <sofa/type/Vec.h>
 #include <sofa/type/vector.h>
 
+#include <cstddef>
+#include <vector>
+
 namespace sofa::component::forcefield {
 
 /**
@@ -49,6 +52,13 @@ public:
 						  const DataVecCoord &x) const override;
 
 protected:
+	struct FrameMass {
+		std::size_t index = 0;
+		Real value = Real(0);
+	};
+
+	std::vector<FrameMass> distributedMasses(const VecCoord &x) const;
+
 	sofa::Data<Real> d_totalMass;
 	sofa::Data<sofa::type::vector<unsigned int>> d_indices;
 	sofa::Data<sofa::type::vector<Real>> d_massWeights;

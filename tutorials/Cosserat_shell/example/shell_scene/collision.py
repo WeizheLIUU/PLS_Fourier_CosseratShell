@@ -44,17 +44,65 @@ def add_static_triangle_floor(root, *, positions, color):
     return floor
 
 
-def add_shell_collision(shell_node, shell_mo, *, points, group, triangle, line, point, self_collision=False):
-    """Map a shell surface MechanicalObject to SOFA collision primitives."""
+def _checkerboard_triangles(quads, *, cells_per_strip, cells_per_axial_row, reverse_winding=False):
+    """Split adjacent quads with a 2-D checkerboard diagonal pattern."""
+    triangles = []
+    for cell, quad in enumerate(quads):
+        a, b, c, d = quad
+        strip = cell // cells_per_strip
+        local = cell % cells_per_strip
+        axial = local // cells_per_axial_row
+        transverse = local % cells_per_axial_row
+        if (strip + axial + transverse) % 2 == 0:
+            triangles.extend(([a, b, c], [a, c, d]))
+        else:
+            triangles.extend(([a, b, d], [b, c, d]))
+    if reverse_winding:
+        return [triangle[::-1] for triangle in triangles]
+    return triangles
+
+
+def add_shell_collision(
+    shell_node,
+    *,
+    geometry,
+    frame_paths,
+    group,
+    triangle,
+    line,
+    point,
+    self_collision=False,
+    reverse_winding=False,
+):
+    """Create two mapped collision triangles per frame patch."""
     if not triangle and not line and not point:
         return None
+
+    # Keep the collision grid on the frame patch corners: four frame points
+    # and two triangles per patch.  Only the diagonal pattern is staggered.
+    samples_per_strip = 1
+    samples_per_section = 1
+    collision_points = geometry.surface_positions(samples_per_strip=1, samples_per_section=1)
+    collision_quads = geometry.surface_quads(samples_per_strip=1, samples_per_section=1)
+    collision_triangles = _checkerboard_triangles(
+        collision_quads,
+        cells_per_strip=max(1, int(geometry.sections)),
+        cells_per_axial_row=1,
+        reverse_winding=reverse_winding,
+    )
     collision = shell_node.addChild("collision")
-    collision.addObject("MeshTopology", name="shell_collision_topology", src="@../shell_topology")
+    collision.addObject(
+        "MeshTopology",
+        name="shell_collision_topology",
+        # Do not also pass quads here. TriangleCollisionModel would split
+        # them again with SOFA's default diagonal and duplicate our pattern.
+        triangles=collision_triangles,
+    )
     collision_mo = collision.addObject(
         "MechanicalObject",
         template="Vec3d",
         name="shell_collision_points",
-        position=points,
+        position=collision_points,
         showObject=False,
         showIndices=False,
     )
@@ -66,5 +114,14 @@ def add_shell_collision(shell_node, shell_mo, *, points, group, triangle, line, 
         collision.addObject("LineCollisionModel", name="shell_line_collision", group=group, selfCollision=self_collision)
     if point:
         collision.addObject("PointCollisionModel", name="shell_point_collision", group=group, selfCollision=self_collision)
-    collision.addObject("IdentityMapping", name="shell_collision_mapping", input=shell_mo.getLinkPath(), output=collision_mo.getLinkPath())
+    collision.addObject(
+        "ShellFrameMapping",
+        template="Rigid3d,Vec3d",
+        name="shell_frame_collision_mapping",
+        input=" ".join(frame_paths),
+        output=collision_mo.getLinkPath(),
+        samplesPerStrip=samples_per_strip,
+        samplesPerSection=samples_per_section,
+        closed=geometry.is_closed,
+    )
     return collision

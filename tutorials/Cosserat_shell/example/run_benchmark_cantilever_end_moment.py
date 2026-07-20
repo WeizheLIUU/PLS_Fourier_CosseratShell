@@ -10,6 +10,8 @@ import subprocess
 import matplotlib.pyplot as plt
 import numpy as np
 
+from plot_benchmark_surface_comparisons import plot_moment
+
 
 HERE = Path(__file__).resolve().parent
 SOFA_ROOT = HERE.parents[4]
@@ -21,6 +23,7 @@ SHAPE_FACTORS = (0.25, 0.50, 0.75, 1.00)
 RELAXATION_STEPS = 3000
 RAMP_STEPS = 1000
 LENGTH = 12.0
+WIDTH = 1.0
 
 # Sze, Liu & Lo (2004), Table 3a, 16x1 ABAQUS S4R mesh.
 S4R_U = (
@@ -38,6 +41,18 @@ def exact_tip(load_factor):
     x = LENGTH * math.sin(angle) / angle
     z = LENGTH * (math.cos(angle) - 1.0) / angle
     return LENGTH - x, -z
+
+
+def surface_grid(row):
+    if "numerical_surface_xyz" in row:
+        return np.asarray(row["numerical_surface_xyz"])
+    centerline = np.asarray(row["numerical_centerline_xz"])
+    y = np.linspace(-0.5 * WIDTH, 0.5 * WIDTH, 3)
+    return np.stack((
+        np.tile(centerline[:, 0], (len(y), 1)),
+        np.tile(y[:, None], (1, len(centerline))),
+        np.tile(centerline[:, 1], (len(y), 1)),
+    ), axis=2)
 
 
 def run_case(sections, load_factor):
@@ -87,6 +102,9 @@ def write_csv(rows):
 
 def make_plot(rows):
     primary = [row for row in rows if row["n_sections"] == 8]
+    for row in primary:
+        row.setdefault("tip_u", LENGTH - row["tip_numerical_x"])
+        row.setdefault("tip_w", -row["tip_numerical_z"])
     exact_u = [exact_tip(factor)[0] for factor in LOAD_FACTORS]
     exact_w = [exact_tip(factor)[1] for factor in LOAD_FACTORS]
     figure, axes = plt.subplots(2, 2, figsize=(12, 9))
@@ -111,26 +129,25 @@ def make_plot(rows):
     ) / np.maximum(exact_norm, 1.0e-15)
     s4r_error = np.hypot(np.asarray(S4R_U) - exact_u, np.asarray(S4R_W) - exact_w) \
         / np.maximum(exact_norm, 1.0e-15)
-    axes[1, 0].semilogy(LOAD_FACTORS, s4r_error, "s--", fillstyle="none", label="Sze S4R")
-    axes[1, 0].semilogy(LOAD_FACTORS, cos_error, "o-", label="Cosserat shell")
-    axes[1, 0].set_xlabel(r"$M/M_{max}$")
-    axes[1, 0].set_ylabel("relative tip-displacement error")
-    axes[1, 0].grid(True, which="both", alpha=0.3)
-    axes[1, 0].legend(fontsize=8)
+    axes[1, 0].remove()
 
+    surface_axis = axes[1, 1]
+    surface_axis.remove()
+    surface_axis = figure.add_subplot(2, 2, 4, projection="3d")
     for factor in SHAPE_FACTORS:
         row = primary[LOAD_FACTORS.index(factor)]
-        numerical = np.asarray(row["numerical_centerline_xz"])
-        reference = np.asarray(row["reference_centerline_xz"])
-        axes[1, 1].plot(reference[:, 0], reference[:, 1], "k--", linewidth=1)
-        axes[1, 1].plot(numerical[:, 0], numerical[:, 1], "o-", markersize=3,
-                        label=f"M/Mmax={factor:g}")
-    axes[1, 1].set_aspect("equal", adjustable="box")
-    axes[1, 1].set_xlabel("x")
-    axes[1, 1].set_ylabel("z")
-    axes[1, 1].set_title("Deformed centerlines (dashed: exact)")
-    axes[1, 1].grid(True, alpha=0.3)
-    axes[1, 1].legend(fontsize=8)
+        surface = surface_grid(row)
+        surface_axis.plot_surface(
+            surface[:, :, 0], surface[:, :, 1], surface[:, :, 2],
+            alpha=0.42, linewidth=0.35, edgecolor="k",
+        )
+        surface_axis.plot([], [], [], label=f"M/Mmax={factor:g}")
+    surface_axis.set_xlabel("x")
+    surface_axis.set_ylabel("y")
+    surface_axis.set_zlabel("z")
+    surface_axis.set_title("Deformed shell surfaces")
+    surface_axis.view_init(elev=24, azim=-62)
+    surface_axis.legend(fontsize=8)
 
     figure.suptitle("Sze-Liu-Lo cantilever under end moment")
     figure.tight_layout()
@@ -144,7 +161,22 @@ def main():
     rows = [run_case(8, factor) for factor in LOAD_FACTORS]
     rows.extend(run_case(16, factor) for factor in SHAPE_FACTORS)
     csv_path = write_csv(rows)
-    plot_path, cos_error, s4r_error = make_plot(rows)
+    plot_path = plot_moment()
+    primary = rows[:len(LOAD_FACTORS)]
+    cos_error = np.hypot(
+        np.asarray([row["tip_u"] for row in primary]) - np.asarray([exact_tip(factor)[0] for factor in LOAD_FACTORS]),
+        np.asarray([row["tip_w"] for row in primary]) - np.asarray([exact_tip(factor)[1] for factor in LOAD_FACTORS]),
+    ) / np.maximum(np.hypot(
+        [exact_tip(factor)[0] for factor in LOAD_FACTORS],
+        [exact_tip(factor)[1] for factor in LOAD_FACTORS],
+    ), 1.0e-15)
+    s4r_error = np.hypot(
+        np.asarray(S4R_U) - np.asarray([exact_tip(factor)[0] for factor in LOAD_FACTORS]),
+        np.asarray(S4R_W) - np.asarray([exact_tip(factor)[1] for factor in LOAD_FACTORS]),
+    ) / np.maximum(np.hypot(
+        [exact_tip(factor)[0] for factor in LOAD_FACTORS],
+        [exact_tip(factor)[1] for factor in LOAD_FACTORS],
+    ), 1.0e-15)
     print(f"CSV: {csv_path}")
     print(f"Plot: {plot_path}")
     print(f"Cosserat max/mean tip error: {cos_error.max():.6e} / {cos_error.mean():.6e}")

@@ -384,7 +384,7 @@ def createScene(root):
             "showMechanicalMappings hideCollisionModels"
         ),
     )
-    root.addObject("BackgroundSetting", color=[0.08, 0.09, 0.11, 1.0])
+    root.addObject("BackgroundSetting", color="1 1 1 0")
 
     systems = []
     if COMPARE_RUN_MODE in ("both", "taylor1_zeta"):

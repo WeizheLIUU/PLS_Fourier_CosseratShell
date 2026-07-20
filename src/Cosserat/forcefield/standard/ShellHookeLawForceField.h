@@ -43,10 +43,10 @@ public:
 	using VecDeriv = typename DataTypes::VecDeriv;
 	using Coord = typename DataTypes::Coord;
 	using Deriv = typename DataTypes::Deriv;
-		using DataVecCoord = sofa::Data<VecCoord>;
-		using DataVecDeriv = sofa::Data<VecDeriv>;
-		using DrawFrameState = sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types>;
-		using BaseFrameState = sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types>;
+	using DataVecCoord = sofa::Data<VecCoord>;
+	using DataVecDeriv = sofa::Data<VecDeriv>;
+	using DrawFrameState = sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types>;
+	using BaseFrameState = sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types>;
 
 	ShellHookeLawForceField();
 	~ShellHookeLawForceField() override;
@@ -92,6 +92,8 @@ protected:
 	sofa::Data<Real> d_shellThickness;
 	sofa::Data<Real> d_shearCorrection;
 	sofa::Data<Real> d_drillingCorrection;
+	sofa::Data<Real> d_axialKinematicScale;
+	sofa::Data<Real> d_transverseKinematicScale;
 	sofa::Data<std::string> d_constitutiveModel;
 	sofa::Data<bool> d_cacheTangentOnForce;
 	sofa::Data<bool> d_parallelAssembly;
@@ -109,13 +111,15 @@ protected:
 	sofa::Data<bool> d_baseFrameStatesAreIndependent;
 	sofa::Data<bool> d_assembleBaseFrameForces;
 	sofa::Data<bool> d_assembleBaseFrameTangent;
-		sofa::SingleLink<ShellHookeLawForceField<DataTypes>, DrawFrameState,
-						 sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
-				l_drawFrameState;
-		sofa::MultiLink<ShellHookeLawForceField<DataTypes>, BaseFrameState,
-						sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
-				l_baseFrameStates;
-		sofa::Data<bool> d_enableDiagnostics;
+	sofa::Data<Real> d_tipClampStiffness;
+	sofa::Data<Real> d_tipClampAngularStiffness;
+	sofa::SingleLink<ShellHookeLawForceField<DataTypes>, DrawFrameState,
+					 sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
+		l_drawFrameState;
+	sofa::MultiLink<ShellHookeLawForceField<DataTypes>, BaseFrameState,
+					sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
+		l_baseFrameStates;
+	sofa::Data<bool> d_enableDiagnostics;
 	sofa::Data<unsigned int> d_lastDofCount;
 	sofa::Data<Real> d_lastEnergy;
 	sofa::Data<sofa::type::vector<Real>> d_visualStrainEnergyDensity;

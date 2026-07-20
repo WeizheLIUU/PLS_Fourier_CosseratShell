@@ -39,16 +39,14 @@ public:
 	using OutDataMatrixDeriv = sofa::Data<typename TOut::MatrixDeriv>;
 	using InCoord = typename TIn::Coord;
 	using InDeriv = typename TIn::Deriv;
-	using InVecCoord = typename TIn::VecCoord;
 	using InVecDeriv = typename TIn::VecDeriv;
 	using InMatrixDeriv = typename TIn::MatrixDeriv;
 	using OutCoord = typename TOut::Coord;
 	using OutDeriv = typename TOut::Deriv;
-	using OutVecCoord = typename TOut::VecCoord;
-	using OutVecDeriv = typename TOut::VecDeriv;
 	using OutMatrixDeriv = typename TOut::MatrixDeriv;
 	using SE3Type = sofa::component::cosserat::liegroups::SE3<double>;
 	using SE3Vector3 = typename SE3Type::Vector3;
+	using SpatialJacobian = Eigen::Matrix<double, 3, 6>;
 
 	sofa::Data<unsigned int> d_samplesPerStrip;
 	sofa::Data<unsigned int> d_samplesPerSection;
@@ -102,6 +100,18 @@ protected:
 		double lambda = 0.0;
 	};
 
+	struct FrameEndpoint {
+		std::size_t model = 0;
+		unsigned int index = 0;
+	};
+
+	struct SampleEndpoints {
+		FrameEndpoint left0;
+		FrameEndpoint left1;
+		FrameEndpoint right0;
+		FrameEndpoint right1;
+	};
+
 	unsigned int samplesPerStrip() const;
 	unsigned int samplesPerSection() const;
 	std::size_t frameRodCount(std::size_t inputCount) const;
@@ -112,6 +122,11 @@ protected:
 	std::size_t axialFrameCount(const sofa::type::vector<const InDataVecCoord *> &inputs,
 								std::size_t rodCount) const;
 	std::size_t storedFrameIndex(unsigned int axialIndex, bool hasBaseInputs) const;
+	SampleEndpoints sampleEndpoints(const SampleInfo &sample,
+								 bool hasBaseInputs,
+								 bool hasCommonBaseInput,
+								 bool hasSharedBaseInput,
+								 std::size_t baseOffset) const;
 	std::size_t axialSampleCount(std::size_t axialCount) const;
 	std::size_t outputPointCount(std::size_t rodCount, std::size_t axialCount) const;
 	SampleInfo decodeSample(std::size_t pointIndex, std::size_t rodCount, std::size_t axialCount) const;
@@ -120,16 +135,29 @@ protected:
 	typename InCoord::Vec3 inVecFromSE3Vector(const SE3Vector3 &v) const;
 	SE3Type interpolateFrameTransform(const SE3Type &a, const SE3Type &b, double alpha) const;
 	SE3Vector3 interpolateFrameTranslation(const SE3Type &a, const SE3Type &b, double alpha) const;
-	SE3Type perturbSpatial(const SE3Type &pose,
-							const SE3Vector3 &linear,
-							const SE3Vector3 &angular,
-							double eps) const;
+	void interpolateFrameJacobians(const InCoord &a,
+								 const InCoord &b,
+								 double alpha,
+								 SpatialJacobian &ja,
+								 SpatialJacobian &jb) const;
 	OutCoord interpolateFrameCenter(const InCoord &a, const InCoord &b, double alpha) const;
 	OutCoord interpolateFrameVelocity(const InCoord &a,
 									  const InCoord &b,
 									  const InDeriv &va,
 									  const InDeriv &vb,
 									  double alpha) const;
+	InCoord commonBasePose(const InCoord &commonBase, unsigned int rod) const;
+	typename InCoord::Vec3 commonBaseOffset(const InCoord &commonBase, unsigned int rod) const;
+	InDeriv commonBaseVelocity(const InCoord &commonBase,
+								  const InDeriv &commonVelocity,
+								  unsigned int rod) const;
+	void addCommonBaseForce(InDeriv &parent,
+							const InDeriv &effective,
+							const InCoord &commonBase,
+							unsigned int rod) const;
+	InDeriv commonBaseConstraint(const InDeriv &effective,
+								 const InCoord &commonBase,
+								 unsigned int rod) const;
 	void addPCSPointForce(InDeriv &fa,
 						  InDeriv &fb,
 						  const InCoord &a,

@@ -80,6 +80,20 @@ public:
 				   const DataVecDeriv &dx) override;
 
 	using Inherit::addMToMatrix;
+	// Pair assembly is only required when this component owns q-base and
+	// base-base continuum blocks.  Advertising it for the usual q-only shell
+	// makes SOFA project an otherwise identical dense matrix through every
+	// mapping layer.
+	bool supportsPairMassAssembly() const override
+	{
+		return d_useBaseFrameStatesInAssembly.getValue()
+			&& d_baseFrameStatesAreIndependent.getValue()
+			&& d_assembleBaseFrameMass.getValue();
+	}
+	void buildMassMatrixForStates(
+		sofa::core::behavior::MassMatrixAccumulator *matrices,
+		sofa::core::behavior::BaseMechanicalState *state1,
+		sofa::core::behavior::BaseMechanicalState *state2) override;
 	void addMToMatrix(const sofa::core::MechanicalParams *mparams,
 					  const sofa::core::behavior::MultiMatrixAccessor *matrix) override;
 

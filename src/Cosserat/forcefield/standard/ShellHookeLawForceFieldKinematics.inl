@@ -42,7 +42,7 @@
 							   const double lambda) const
 	{
 		const double u = std::clamp(x, 0.0, 1.0);
-		const double epsilon = std::min(1.0e-8, 0.25 / static_cast<double>(nSections));
+		const double epsilon = std::min(1.0e-14, 0.25 / static_cast<double>(nSections));
 		const auto nodeScalar = [&](const unsigned int node) {
 			const double nodeU = static_cast<double>(node) / static_cast<double>(nSections);
 			if (node == 0 || node == nSections)
@@ -145,8 +145,16 @@
 			}
 			std::vector<sofa::type::RGBAColor> colors;
 			colors.reserve(scalars.size());
+			const bool isNumericallyUndeformed =
+				drawAutoRange && drawColorQuantity == "strainNorm" && maxValue <= 1.0e-8;
 			for (const double value : scalars)
-				colors.push_back(energyColor(value, minValue, maxValue, drawOverlayAlpha));
+			{
+				// Keep the shell visible at zero strain.  A fixed neutral color avoids
+				// mapping floating-point noise over the full automatic color range.
+				colors.push_back(isNumericallyUndeformed
+					? sofa::type::RGBAColor(0.12f, 0.42f, 0.88f, static_cast<float>(drawOverlayAlpha))
+					: energyColor(value, minValue, maxValue, drawOverlayAlpha));
+			}
 
 			auto *drawTool = vparams->drawTool();
 			const auto stateLifeCycle = drawTool->makeStateLifeCycle();
@@ -193,70 +201,6 @@
 			}
 		}
 		return cache;
-	}
-
-	RodPointCache rodPointCacheFromExactPointSteps(const ExactPointCache &exactPointSteps) const
-	{
-		RodPointCache cache(nRods, std::vector<RodState>(static_cast<std::size_t>(2 * nSections)));
-		for (unsigned int rod = 0; rod < nRods && rod < exactPointSteps.size(); ++rod) {
-			const std::size_t count = std::min(cache[rod].size(), exactPointSteps[rod].size());
-			for (std::size_t point = 0; point < count; ++point)
-				cache[rod][point] = exactPointSteps[rod][point].state;
-		}
-		return cache;
-	}
-
-	RodPointCache buildRodPointCache(const std::vector<std::vector<Vec6d>> &q,
-									 const std::vector<std::vector<Transform>> &starts) const
-	{
-		constexpr double a = 0.57735026918962576451;
-		const std::array<double, 2> abscissae{-a, a};
-		RodPointCache cache(nRods, std::vector<RodState>(static_cast<std::size_t>(2 * nSections)));
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			for (unsigned int sec = 0; sec < nSections; ++sec) {
-				const double Lk = sectionLength(rod, sec);
-				for (std::size_t shIndex = 0; shIndex < abscissae.size(); ++shIndex) {
-					const double s = 0.5 * Lk * (1.0 + abscissae[shIndex]);
-					const std::size_t point = static_cast<std::size_t>(2 * sec) + shIndex;
-					RodState state;
-					state.rod = rod;
-					state.section = sec;
-					state.s = s;
-					state.xi = q[rod][sec];
-					state.g = multiply(starts[rod][sec], se3Exp(state.xi, s));
-					cache[rod][point] = state;
-				}
-			}
-		}
-		return cache;
-	}
-
-	std::pair<std::vector<MatX6d>, std::vector<MatX6d>>
-	zetaTraceExactLocal(const std::vector<std::vector<Vec6d>> &q,
-						const unsigned int rod,
-						const std::vector<int> &active,
-						const std::vector<std::array<int, 6>> &sectionLocals,
-						const ExactStepCache &exactSteps) const
-	{
-		SOFA_UNUSED(q);
-		const Eigen::Index m = static_cast<Eigen::Index>(active.size());
-		MatX6d zetaStart = MatX6d::Zero(m, 6);
-		std::vector<MatX6d> starts;
-		std::vector<MatX6d> ends;
-		starts.reserve(nSections);
-		ends.reserve(nSections);
-
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts.push_back(zetaStart);
-			const auto &secLocal = sectionLocals[sec];
-			const Mat6d &P = exactSteps[rod][sec].P;
-			const Mat6d &Jloc = exactSteps[rod][sec].Jloc;
-			MatX6d zetaEnd = zetaStart * P.transpose();
-			addLocalDxiNT(zetaEnd, secLocal, Jloc);
-			ends.push_back(zetaEnd);
-			zetaStart = zetaEnd;
-		}
-		return {starts, ends};
 	}
 
 	std::vector<MatX6d> zetaTraceExactCompactRod(const std::vector<std::vector<Vec6d>> &q,
@@ -316,10 +260,7 @@
 		context.leftRod = topo.leftRod;
 		context.rightRod = topo.rightRod;
 		context.active = topo.active;
-		context.activePos = topo.activePos;
 		context.m = topo.m;
-		context.leftSectionLocals = topo.leftSectionLocals;
-		context.rightSectionLocals = topo.rightSectionLocals;
 		context.leftCompact = &compactTraceCache[topo.leftRod];
 		context.rightCompact = &compactTraceCache[topo.rightRod];
 		return context;

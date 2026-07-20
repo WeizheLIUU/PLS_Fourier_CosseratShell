@@ -60,19 +60,17 @@
 		target.block(bBase, qBase, 6, qRows).noalias() += block;
 	}
 
-	void addBaseForceOnly(AssemblyResult &result,
-						  const double weight,
-						  const StripAssemblyContext &context,
-						  const ShellState &state,
-						  const std::vector<Transform> &bases,
-						  const Vec12d &S,
-						  const SectionStrains &q,
-						  const GaussPoint &gp) const
+		void addBaseForceOnly(AssemblyResult &result,
+							  const double weight,
+							  const StripAssemblyContext &context,
+							  const ShellState &state,
+							  const std::vector<Transform> &bases,
+							  const Vec12d &S) const
 	{
 		SOFA_UNUSED(context);
 		if (!result.hasBaseTerms)
 			return;
-		const Mat12x Bbase = jacobianXiBaseFiniteDifference(q, bases, gp);
+		const Mat12x Bbase = jacobianXiBaseAnalytic(state, bases);
 		const Eigen::VectorXd fBase = weight * Bbase.transpose() * S;
 		addBaseVector(result, state.leftRod, fBase.segment(0, 6));
 		addBaseVector(result, state.rightRod, fBase.segment(6, 6));
@@ -82,15 +80,13 @@
 									const double weight,
 									const StripAssemblyContext &context,
 									const Cache &cache,
-								const ShellState &state,
-								const std::vector<Transform> &bases,
-								const Mat12d &materialH,
-								const SectionStrains &q,
-								const GaussPoint &gp) const
+									const ShellState &state,
+									const std::vector<Transform> &bases,
+									const Mat12d &materialH) const
 	{
 		if (!result.hasBaseTerms)
 			return;
-		const Mat12x Bbase = jacobianXiBaseFiniteDifference(q, bases, gp);
+		const Mat12x Bbase = jacobianXiBaseAnalytic(state, bases);
 		const Eigen::VectorXd fBase = weight * Bbase.transpose() * cache.S;
 		addBaseVector(result, state.leftRod, fBase.segment(0, 6));
 		addBaseVector(result, state.rightRod, fBase.segment(6, 6));
@@ -120,131 +116,92 @@
 		addBaseQMatrixBlock(result.baseQTangent, state.rightRod, context.rightRod, p, Kqb.block(p, 6, p, 6).transpose());
 		}
 
-		Mat12x jacobianXiBaseFiniteDifference(const SectionStrains &q,
-											  const std::vector<Transform> &bases,
-											  const GaussPoint &gp) const
+		// The base coordinates are world translations and world rotations about
+		// each base centre.  Convert those variations to the body endpoint twists
+		// used by jacobianXiAnalyticCompact instead of recomputing every Gauss
+		// point by finite differences.
+		Mat12x jacobianXiBaseAnalytic(const ShellState &state,
+										  const std::vector<Transform> &bases) const
 		{
 			Mat12x B = Mat12x::Zero(12, 12);
-			if (gp.strip >= stripTopologyCache.size())
+			if (state.leftRod >= bases.size() || state.rightRod >= bases.size()
+					|| state.h <= 0.0)
 				return B;
-			const auto &topo = stripTopologyCache[gp.strip];
-			if (topo.leftRod >= bases.size() || topo.rightRod >= bases.size())
-				return B;
+			const Mat3d R0 = state.left.g.R;
+			const Mat3d R1 = state.right.g.R;
+			const Vec3d r0 = state.left.g.r;
+			const Vec3d r1 = state.right.g.r;
+			const Vec3d k0 = state.left.xi.template segment<3>(0);
+			const Vec3d G0 = state.left.xi.template segment<3>(3);
+			const Vec3d k1 = state.right.xi.template segment<3>(0);
+			const Vec3d G1 = state.right.xi.template segment<3>(3);
+			const Mat3d C = R0.transpose() * R1;
+			const Vec3d theta = so3Log(C);
+			const Vec3d lambdaTheta = state.lambda * theta;
+			const Mat3d Arot = so3Exp(lambdaTheta);
+			const Mat3d At = Arot.transpose();
+			const Mat3d P = so3RightJacobianInv(theta);
+			const Mat3d Jlam = so3RightJacobian(lambdaTheta);
+			const SO3RightJacobianDerivativeCache dPCache = makeSO3RightJacobianDerivativeCache(theta);
+			const SO3RightJacobianDerivativeCache dJlamCache = makeSO3RightJacobianDerivativeCache(lambdaTheta);
+			const Mat3d Ct = C.transpose();
+			const Vec3d relKappa = k1 - Ct * k0;
+			const Vec3d relKappaTheta = P * relKappa;
+			const Vec3d mvec = (1.0 - state.lambda) * G0 + state.lambda * (C * G1);
+			const Vec3d nvec = R0.transpose() * (r1 - r0) / state.h;
+			const Vec3d R0tDr = R0.transpose() * (r1 - r0);
+			const Vec3d Ctk0 = Ct * k0;
+			const Vec3d Atk0 = At * k0;
+			const Vec3d Atmvec = At * mvec;
+			const Vec3d Atnvec = At * nvec;
+			const double invH = 1.0 / state.h;
 
-			const auto columnDof = [&](const Eigen::Index localCol) {
-				if (localCol < 6)
-					return static_cast<Eigen::Index>(topo.leftRod) * 6 + localCol;
-				return static_cast<Eigen::Index>(topo.rightRod) * 6 + (localCol - 6);
+			const auto fillColumn = [&](const Eigen::Index col,
+										 const Vec3d &omega0, const Vec3d &rho0,
+										 const Vec3d &omega1, const Vec3d &rho1) {
+				const Vec3d c = omega1 - Ct * omega0;
+				const Vec3d dtheta = P * c;
+				const Vec3d lambdaDtheta = state.lambda * dtheta;
+				Vec3d eta = Vec3d::Zero();
+				if (!isExactlyZero(lambdaDtheta))
+					eta.noalias() = Jlam * lambdaDtheta;
+				const Mat3d dP = dRightJacobianInvSO3Cached(dPCache, dtheta);
+				const Mat3d dJlam = dRightJacobianSO3Cached(dJlamCache, lambdaDtheta);
+				const Vec3d dRelKappa = c.cross(Ctk0);
+				const Vec3d deltaKappa1 = -eta.cross(Atk0)
+						+ state.lambda * (dJlam * relKappaTheta
+											+ Jlam * (dP * relKappa + P * dRelKappa));
+				const Vec3d dm = state.lambda * (C * c.cross(G1));
+				const Vec3d deltaGamma1 = -eta.cross(Atmvec) + At * dm;
+				const Vec3d deltaKappa2 = invH * dtheta;
+				const Vec3d dn = invH * (-omega0.cross(R0tDr) + C * rho1 - rho0);
+				const Vec3d deltaGamma2 = -eta.cross(Atnvec) + At * dn;
+				B.col(col) << deltaKappa1, deltaGamma1, deltaKappa2, deltaGamma2;
 			};
 
-			for (Eigen::Index col = 0; col < 12; ++col) {
-				const Eigen::Index dof = columnDof(col);
-				const double eps = baseFiniteDifferenceStep(dof);
-				std::vector<Transform> plusBases = bases;
-				std::vector<Transform> minusBases = bases;
-				perturbBase(plusBases, dof, eps);
-				perturbBase(minusBases, dof, -eps);
-				const StartPoses startsPlus = Cosserat::shell::rodStartPoses(q, plusBases, rodXNodes);
-				const StartPoses startsMinus = Cosserat::shell::rodStartPoses(q, minusBases, rodXNodes);
-				const ShellState plus = shellStrainAt(q, startsPlus, gp.strip, gp.x, gp.lambda);
-				const ShellState minus = shellStrainAt(q, startsMinus, gp.strip, gp.x, gp.lambda);
-				B.col(col).noalias() = (plus.Xi - minus.Xi) / (2.0 * eps);
+			for (int component = 0; component < 6; ++component) {
+				const Vec3d axis = Vec3d::Unit(component % 3);
+				Vec3d omega0 = Vec3d::Zero();
+				Vec3d rho0 = Vec3d::Zero();
+				if (component < 3)
+					rho0 = R0.transpose() * axis;
+				else {
+					omega0 = R0.transpose() * axis;
+					rho0 = R0.transpose() * axis.cross(r0 - bases[state.leftRod].r);
+				}
+				fillColumn(component, omega0, rho0, Vec3d::Zero(), Vec3d::Zero());
+
+				Vec3d omega1 = Vec3d::Zero();
+				Vec3d rho1 = Vec3d::Zero();
+				if (component < 3)
+					rho1 = R1.transpose() * axis;
+				else {
+					omega1 = R1.transpose() * axis;
+					rho1 = R1.transpose() * axis.cross(r1 - bases[state.rightRod].r);
+				}
+				fillColumn(6 + component, Vec3d::Zero(), Vec3d::Zero(), omega1, rho1);
 			}
 			return B;
-		}
-
-		double baseFiniteDifferenceStep(const Eigen::Index dof) const
-		{
-			const bool angular = (dof % 6) >= 3;
-			return angular ? 1.0e-6 : 1.0e-6 * std::max(1.0, std::abs(length));
-		}
-
-		void perturbBase(std::vector<Transform> &dst,
-						 const Eigen::Index dof,
-						 const double delta) const
-		{
-			const std::size_t rod = static_cast<std::size_t>(dof / 6);
-			const int component = static_cast<int>(dof % 6);
-			if (rod >= dst.size())
-				return;
-			if (component < 3) {
-				dst[rod].r[component] += delta;
-				return;
-			}
-			Vec3d axis = Vec3d::Zero();
-			axis[component - 3] = 1.0;
-			dst[rod].R = so3Exp(delta * axis) * dst[rod].R;
-		}
-
-		Eigen::VectorXd finiteDifferenceBaseForce(const VecCoord &x,
-												 const std::vector<Transform> &bases) const
-		{
-			const Eigen::Index bDofs = static_cast<Eigen::Index>(baseDofCount());
-			Eigen::VectorXd force = Eigen::VectorXd::Zero(bDofs);
-			for (Eigen::Index col = 0; col < bDofs; ++col) {
-				const double eps = baseFiniteDifferenceStep(col);
-				std::vector<Transform> plusBases = bases;
-				std::vector<Transform> minusBases = bases;
-				perturbBase(plusBases, col, eps);
-				perturbBase(minusBases, col, -eps);
-				const AssemblyResult plus = assemble(x, plusBases, false, false, false);
-				const AssemblyResult minus = assemble(x, minusBases, false, false, false);
-				force[col] = (plus.energy - minus.energy) / (2.0 * eps);
-			}
-			return force;
-		}
-
-		void fillFiniteDifferenceBaseForce(AssemblyResult &result,
-										   const VecCoord &x,
-										   const std::vector<Transform> &bases) const
-		{
-			if (!result.hasBaseTerms
-				|| result.baseForce.size() != static_cast<Eigen::Index>(baseDofCount()))
-				return;
-			result.baseForce = finiteDifferenceBaseForce(x, bases);
-		}
-
-		void fillFiniteDifferenceBaseTangent(AssemblyResult &result,
-											 const VecCoord &x,
-											 const std::vector<Transform> &bases) const
-		{
-			if (!result.hasBaseTerms
-				|| result.qBaseTangent.size() == 0
-				|| result.baseQTangent.size() == 0
-				|| result.baseTangent.size() == 0)
-				return;
-
-			const Eigen::Index qDofs = static_cast<Eigen::Index>(qSize());
-			const Eigen::Index bDofs = static_cast<Eigen::Index>(baseDofCount());
-			if (result.force.size() != qDofs || result.baseForce.size() != bDofs)
-				return;
-
-			result.qBaseTangent.setZero();
-			result.baseQTangent.setZero();
-			result.baseTangent.setZero();
-
-			const auto qResidualAt = [&](const VecCoord &xEval,
-										 const std::vector<Transform> &baseEval) {
-				return assemble(xEval, baseEval, true, false, false);
-			};
-
-			for (Eigen::Index col = 0; col < bDofs; ++col) {
-				const double eps = baseFiniteDifferenceStep(col);
-				std::vector<Transform> plusBases = bases;
-				std::vector<Transform> minusBases = bases;
-				perturbBase(plusBases, col, eps);
-				perturbBase(minusBases, col, -eps);
-				const AssemblyResult plus = qResidualAt(x, plusBases);
-				const AssemblyResult minus = qResidualAt(x, minusBases);
-				if (plus.force.size() == qDofs && minus.force.size() == qDofs)
-					result.qBaseTangent.col(col).noalias() = (plus.force - minus.force) / (2.0 * eps);
-
-				const Eigen::VectorXd plusBaseForce = finiteDifferenceBaseForce(x, plusBases);
-				const Eigen::VectorXd minusBaseForce = finiteDifferenceBaseForce(x, minusBases);
-				if (plusBaseForce.size() == bDofs && minusBaseForce.size() == bDofs)
-					result.baseTangent.col(col).noalias() = (plusBaseForce - minusBaseForce) / (2.0 * eps);
-			}
-			result.baseQTangent = result.qBaseTangent.transpose();
 		}
 
 		void addLocalTangentToBlocks(TangentBlocks &blocks,

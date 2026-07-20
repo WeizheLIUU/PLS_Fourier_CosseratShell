@@ -1,30 +1,24 @@
 	using VecCoord = typename CosseratMass<DataTypes>::VecCoord;
 	using VecDeriv = typename CosseratMass<DataTypes>::VecDeriv;
-	using SecondTrace = Cosserat::shell::PcsSecondTrace;
-
-	using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
+	struct ExactGaussStep {
+		Mat6d A = Mat6d::Identity();
+		Mat6d B = Mat6d::Zero();
+	};
 
 	struct RodFirstTrace {
 		std::vector<MatX6d> starts;
+		std::vector<MatX6d> gaussZeta;
+		std::vector<ExactGaussStep> gaussSteps;
 	};
 
 	using RodFirstTraceCache = std::vector<RodFirstTrace>;
-	using RodSecondTrace = SecondTrace;
-	using RodSecondTraceCache = std::vector<RodSecondTrace>;
+	using RodDirectionalTraceCache = std::vector<std::vector<MatX6d>>;
+	using RodVelocityCache = std::vector<Eigen::VectorXd>;
 
 	struct StripAssemblyContext {
-		std::vector<int> active;
-		std::vector<int> activePos;
-		Eigen::Index m = 0;
-		FirstTrace firstLeft;
-		FirstTrace firstRight;
-			SecondTrace secondLeft;
-			SecondTrace secondRight;
-			const RodFirstTrace *firstCompactLeft = nullptr;
-			const RodFirstTrace *firstCompactRight = nullptr;
-			const RodSecondTrace *secondCompactLeft = nullptr;
-			const RodSecondTrace *secondCompactRight = nullptr;
-		};
+		const RodFirstTrace *firstCompactLeft = nullptr;
+		const RodFirstTrace *firstCompactRight = nullptr;
+	};
 
 	struct MassBlocks {
 		std::vector<MatXd> self;
@@ -38,13 +32,8 @@
 	};
 
 	struct StripVelocityContext {
-		Eigen::VectorXd qdotActive;
-		Eigen::VectorXd qdotLeft;
-		Eigen::VectorXd qdotRight;
-		std::vector<MatX6d> zetaDotLeftStarts;
-		std::vector<MatX6d> zetaDotRightStarts;
-		std::vector<MatX6d> zetaDotLeftRodStarts;
-		std::vector<MatX6d> zetaDotRightRodStarts;
+		std::shared_ptr<const RodVelocityCache> rodVelocities;
+		std::shared_ptr<const RodDirectionalTraceCache> zetaDotRodStarts;
 	};
 
 	unsigned int nRods = 0;
@@ -70,8 +59,6 @@
 	bool useBaseFrameStatesInAssembly = false;
 	bool baseFrameStatesAreIndependent = false;
 	bool assembleBaseFrameMass = false;
-	std::vector<double> xNodes;
-	std::vector<double> rodLengths;
 	std::vector<std::vector<double>> rodXNodes;
 	std::vector<Transform> rodBases;
 	std::vector<GaussPoint> gaussPoints;
@@ -87,12 +74,8 @@
 	CoupledMassBlocks coupledMassCache;
 	bool firstStripCacheValid = false;
 	VecCoord firstStripCacheX;
-		std::vector<StripAssemblyContext> firstStripCache;
-		RodFirstTraceCache firstRodTraceCache;
-		bool secondStripCacheValid = false;
-		VecCoord secondStripCacheX;
-		std::vector<StripAssemblyContext> secondStripCache;
-		RodSecondTraceCache secondRodTraceCache;
+	std::vector<StripAssemblyContext> firstStripCache;
+	RodFirstTraceCache firstRodTraceCache;
 
 		std::size_t stateEntryCount() const { return static_cast<std::size_t>(nRods) * nSections; }
 		std::size_t qSize() const { return stateEntryCount() * 6; }
@@ -126,51 +109,24 @@
 		baseFrameStatesAreIndependent = owner.d_baseFrameStatesAreIndependent.getValue();
 		assembleBaseFrameMass = owner.d_assembleBaseFrameMass.getValue();
 
-		xNodes.resize(static_cast<std::size_t>(nSections) + 1);
-		for (unsigned int i = 0; i <= nSections; ++i)
-			xNodes[i] = length * static_cast<double>(i) / static_cast<double>(nSections);
-
-		rodLengths.assign(nRods, length);
-		const auto &rodLengthData = owner.d_rodLengths.getValue();
-		if (rodLengthData.size() == nRods) {
-			for (unsigned int rod = 0; rod < nRods; ++rod) {
-				const double value = static_cast<double>(rodLengthData[rod]);
-				rodLengths[rod] = value > 1.0e-12 ? value : length;
-			}
-		}
-		rodXNodes.assign(nRods, std::vector<double>(static_cast<std::size_t>(nSections) + 1, 0.0));
-		for (unsigned int rod = 0; rod < nRods; ++rod)
-			for (unsigned int i = 0; i <= nSections; ++i)
-				rodXNodes[rod][i] = rodLengths[rod] * static_cast<double>(i) / static_cast<double>(nSections);
-
-		const auto generatedBases = Cosserat::shell::makeRodBasePositions(nRods, radius, width, basePositions, geometryMode);
-		const auto generatedRotations = Cosserat::shell::makeRodBaseRotations(generatedBases, geometryMode, closed);
-		rodBases.resize(nRods);
-		for (unsigned int a = 0; a < nRods; ++a) {
-			rodBases[a].R = generatedRotations[a];
-			rodBases[a].r = generatedBases[a];
-		}
+		const auto axial = Cosserat::shell::makeRodAxialDiscretization(
+			nRods, nSections, length, owner.d_rodLengths.getValue());
+		rodXNodes = axial.nodes;
+		rodBases = Cosserat::shell::makeRodReferenceBases(
+			nRods, radius, width, basePositions, geometryMode, closed);
 		buildGaussPoints();
 		invalidateCaches();
 	}
 
 	double sectionLength(const unsigned int rod, const unsigned int sec) const
 	{
-		const auto &nodes = rodXNodes.empty() ? xNodes : rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		const auto &nodes = rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
 		return nodes[sec + 1] - nodes[sec];
 	}
 
 	double localS(const GaussPoint &gp, const unsigned int rod) const
 	{
 		return gp.alpha * sectionLength(rod, gp.section);
-	}
-
-	std::pair<unsigned int, double> sectionAndSFromUnitX(const unsigned int rod, const double x) const
-	{
-		const double scaled = std::clamp(x, 0.0, 1.0) * static_cast<double>(nSections);
-		const unsigned int sec = std::min<unsigned int>(nSections - 1, static_cast<unsigned int>(scaled));
-		const double alpha = std::min(1.0, std::max(0.0, scaled - static_cast<double>(sec)));
-		return {sec, alpha * sectionLength(rod, sec)};
 	}
 
 	void invalidateCaches()
@@ -189,33 +145,7 @@
 		firstStripCacheX.clear();
 		firstStripCache.clear();
 		firstRodTraceCache.clear();
-			secondStripCacheValid = false;
-			secondStripCacheX.clear();
-			secondStripCache.clear();
-			secondRodTraceCache.clear();
 		}
-
-	bool sameCoords(const VecCoord &a, const VecCoord &b) const
-	{
-		if (a.size() != b.size())
-			return false;
-		for (std::size_t i = 0; i < a.size(); ++i)
-			for (int c = 0; c < 6; ++c)
-				if (a[i][c] != b[i][c])
-					return false;
-		return true;
-	}
-
-	bool sameBases(const std::vector<Transform> &a, const std::vector<Transform> &b) const
-	{
-		if (a.size() != b.size())
-			return false;
-		for (std::size_t i = 0; i < a.size(); ++i) {
-			if (!a[i].R.isApprox(b[i].R, 0.0) || !a[i].r.isApprox(b[i].r, 0.0))
-				return false;
-		}
-		return true;
-	}
 
 	std::size_t baseDofCount() const { return static_cast<std::size_t>(nRods) * 6; }
 
@@ -274,14 +204,9 @@
 			&& stripCount() > 0;
 	}
 
-	AdCache buildAdCache(const SectionStrains &q) const
-	{
-		return Cosserat::shell::buildAdCache(q);
-	}
-
 	const MatXd &assembleMassCached(const VecCoord &x)
 	{
-		if (!massCacheValid || !sameCoords(massCacheX, x)) {
+		if (!massCacheValid || !Cosserat::shell::sameVec6Coordinates(massCacheX, x)) {
 			if (canUseFullMassBlocks(x))
 				massCache = denseMassFromBlocks(assembleFullMassBlocksCached(x));
 			else
@@ -292,35 +217,15 @@
 		return massCache;
 	}
 
-	template<typename SectionStrains>
-	std::vector<StripAssemblyContext>
-	buildStripContexts(const SectionStrains &q, const bool needSecond) const
+	std::vector<StripAssemblyContext> buildStripContexts() const
 	{
-		const AdCache adCache = buildAdCache(q);
 		std::vector<StripAssemblyContext> contexts;
 		contexts.reserve(stripCount());
 		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
 			const auto [left, right] = stripPair(strip);
 			StripAssemblyContext context;
-				context.active = activeDofs(nSections, left, right);
-				context.m = static_cast<Eigen::Index>(context.active.size());
-				context.activePos = activePositions(qSize(), context.active);
-				if (needSecond) {
-					if (secondRodTraceCache.size() == nRods) {
-						context.secondCompactLeft = &secondRodTraceCache[left];
-						context.secondCompactRight = &secondRodTraceCache[right];
-					} else {
-						context.secondLeft = zetaTraceTaylor1SecondLocal(q, left, context.activePos, context.m, adCache);
-						context.secondRight = zetaTraceTaylor1SecondLocal(q, right, context.activePos, context.m, adCache);
-					}
-				} else {
-					if (firstRodTraceCache.size() == nRods) {
-						context.firstCompactLeft = &firstRodTraceCache[left];
-						context.firstCompactRight = &firstRodTraceCache[right];
-				}
-				context.firstLeft = zetaTraceTaylor1Local(q, left, context.activePos, context.m, adCache);
-				context.firstRight = zetaTraceTaylor1Local(q, right, context.activePos, context.m, adCache);
-			}
+			context.firstCompactLeft = &firstRodTraceCache[left];
+			context.firstCompactRight = &firstRodTraceCache[right];
 			contexts.push_back(std::move(context));
 		}
 		return contexts;
@@ -329,22 +234,11 @@
 	template<typename SectionStrains>
 	const std::vector<StripAssemblyContext> &
 	stripContextsCached(const VecCoord &x,
-						 const SectionStrains &q,
-						 const bool needSecond)
+						 const SectionStrains &q)
 	{
-			if (needSecond) {
-				if (!secondStripCacheValid || !sameCoords(secondStripCacheX, x)) {
-					secondRodTraceCache = buildRodSecondTraceCache(q);
-					secondStripCache = buildStripContexts(q, true);
-					secondStripCacheX = x;
-					secondStripCacheValid = true;
-				}
-			return secondStripCache;
-		}
-
-		if (!firstStripCacheValid || !sameCoords(firstStripCacheX, x)) {
+		if (!firstStripCacheValid || !Cosserat::shell::sameVec6Coordinates(firstStripCacheX, x)) {
 			firstRodTraceCache = buildRodFirstTraceCache(q);
-			firstStripCache = buildStripContexts(q, false);
+			firstStripCache = buildStripContexts();
 			firstStripCacheX = x;
 			firstStripCacheValid = true;
 		}

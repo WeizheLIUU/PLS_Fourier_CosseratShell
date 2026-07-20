@@ -37,12 +37,8 @@ public:
 	using OutDataVecCoord = sofa::Data<typename TOut::VecCoord>;
 	using OutDataVecDeriv = sofa::Data<typename TOut::VecDeriv>;
 	using OutDataMatrixDeriv = sofa::Data<typename TOut::MatrixDeriv>;
-	using InCoord = typename TIn::Coord;
-	using InDeriv = typename TIn::Deriv;
-	using InMatrixDeriv = typename TIn::MatrixDeriv;
 	using OutCoord = typename TOut::Coord;
 	using OutDeriv = typename TOut::Deriv;
-	using OutMatrixDeriv = typename TOut::MatrixDeriv;
 	using BaseFrameState = sofa::core::State<sofa::defaulttype::Rigid3Types>;
 	using LinkBaseFrameStates = sofa::MultiLink<ShellGaussPointMapping<TIn, TOut>, BaseFrameState,
 												sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>;

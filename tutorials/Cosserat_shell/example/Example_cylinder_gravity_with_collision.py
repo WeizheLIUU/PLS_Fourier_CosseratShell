@@ -89,7 +89,7 @@ def createScene(root):
     root.gravity = DYNAMICS.gravity
     root.dt = DYNAMICS.time_step
     # root.addObject("ViewerSetting", objectPickingMethod="Ray casting")
-    root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    root.addObject("BackgroundSetting", color="1 1 1 0")
     root.addObject(
         "AttachBodyButtonSetting",
         button=BOUNDARY.mouse_button,
@@ -253,8 +253,8 @@ def createScene(root):
     )
     add_shell_collision(
         shell,
-        shell_mo,
-        points=GEOMETRY.surface_positions(),
+        geometry=GEOMETRY,
+        frame_paths=frame_state_paths,
         group=COLLISION.group,
         triangle=COLLISION.triangle,
         line=COLLISION.line,

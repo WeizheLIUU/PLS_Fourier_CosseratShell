@@ -18,6 +18,7 @@
 #pragma once
 
 #include <Cosserat/mapping/Strain2RigidCosseratMapping.h>
+#include <Cosserat/utils/ShellAssemblyCommon.h>
 #include <sofa/core/Multi2Mapping.inl>
 #include <sofa/core/objectmodel/BaseContext.h>
 #include <sofa/core/visual/VisualParams.h>
@@ -60,7 +61,15 @@ namespace Cosserat::mapping {
 							 "This parameter defines the index of the rigid "
 							 "base of Cosserat models, 0 by default this can"
 							 "take another value if the rigid base is given "
-							 "by another body.")) {
+							 "by another body.")),
+		d_strainIndexOffset(initData(&d_strainIndexOffset, static_cast<unsigned int>(0),
+								  "strainIndexOffset",
+								  "First section in a larger Vec6 strain state used by this rod.")),
+		d_inputUsesPhysicalStrain(initData(&d_inputUsesPhysicalStrain, false,
+								  "inputUsesPhysicalStrain",
+								  "Interpret Vec6 input as full [kappa,Gamma] strain. With this "
+								  "option Gamma_x=1 is the straight reference state; false preserves "
+								  "the legacy rod convention Gamma_x=0.")) {
 
 		// Register callback for updating frame transformations when geometry changes
 		this->addUpdateCallback("updateFrames", {&d_curv_abs_section, &d_curv_abs_frames, &d_debug},
@@ -69,14 +78,285 @@ namespace Cosserat::mapping {
 									this->updateGeometryInfo();
 									if (d_debug.getValue())
 										msg_info() << "Strain2RigidCosseratMapping updateFrames callback called";
-									const sofa::VecCoord_t<In1> &strain_state =
+									const sofa::VecCoord_t<In1> &strain_state_full =
 											m_strain_state->read(sofa::core::vec_id::read_access::position)->getValue();
 
 									// This is also done in apply() So, no really need here !!!
-									this->updateFrameTransformations(strain_state);
+									this->updateFrameTransformations(this->localStrainState(strain_state_full));
 									return sofa::core::objectmodel::ComponentState::Valid;
 								},
 								{});
+	}
+
+	template<class TIn1, class TIn2, class TOut>
+	sofa::type::vector<typename Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::Coord1>
+	Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::localStrainState(
+			const sofa::type::vector<Coord1> &state) const
+	{
+		const std::size_t offset = static_cast<std::size_t>(d_strainIndexOffset.getValue());
+		const std::size_t count = d_curv_abs_section.getValue().size() > 0
+				? d_curv_abs_section.getValue().size() - 1 : 0;
+		sofa::type::vector<Coord1> local;
+		if (offset > state.size() || count > state.size() - offset)
+			return local;
+		local.reserve(count);
+		for (std::size_t i = 0; i < count; ++i)
+			local.push_back(state[offset + i]);
+		return local;
+	}
+
+	template<class TIn1, class TIn2, class TOut>
+	sofa::type::vector<typename Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::Deriv1>
+	Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::localStrainVelocity(
+			const sofa::type::vector<Deriv1> &state) const
+	{
+		const std::size_t offset = static_cast<std::size_t>(d_strainIndexOffset.getValue());
+		const std::size_t count = d_curv_abs_section.getValue().size() > 0
+				? d_curv_abs_section.getValue().size() - 1 : 0;
+		sofa::type::vector<Deriv1> local;
+		if (offset > state.size() || count > state.size() - offset)
+			return local;
+		local.reserve(count);
+		for (std::size_t i = 0; i < count; ++i)
+			local.push_back(state[offset + i]);
+		return local;
+	}
+
+	// The historical rod mapping stores the axial strain as a deviation from
+	// Gamma_x=1.  Shell states use the physical strain directly.  The physical
+	// branch below therefore owns both the configuration and its differential;
+	// mixing the old differential with the new coordinates silently destroys
+	// force and constraint projection.
+	template<class TIn1, class TIn2, class TOut>
+	sofa::type::vector<typename Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::OutCoord>
+	Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::physicalFrameCoordinates(
+			const sofa::type::vector<Coord1> &strainState,
+			const sofa::type::vector<Coord2> &rigidBase) const
+	{
+		sofa::type::vector<OutCoord> frames;
+		const auto &frameAbscissae = d_curv_abs_frames.getValue();
+		const auto &sectionAbscissae = d_curv_abs_section.getValue();
+		frames.resize(frameAbscissae.size());
+		const auto baseIndex = d_baseIndex.getValue();
+		if constexpr (!std::is_same_v<Coord1, sofa::type::Vec6>)
+			return frames;
+		if (baseIndex >= rigidBase.size() || sectionAbscissae.size() < 2)
+			return frames;
+
+		const auto &base = rigidBase[baseIndex];
+		const auto &baseQuat = base.getOrientation();
+		Eigen::Quaternion<double> baseRotation(baseQuat[3], baseQuat[0], baseQuat[1], baseQuat[2]);
+		Cosserat::shell::Transform basePose;
+		basePose.R = baseRotation.toRotationMatrix();
+		basePose.r = Cosserat::shell::Vec3d(
+				base.getCenter()[0], base.getCenter()[1], base.getCenter()[2]);
+
+		for (std::size_t frame = 0; frame < frameAbscissae.size(); ++frame) {
+			Cosserat::shell::Transform pose = basePose;
+			const double target = frameAbscissae[frame];
+			for (std::size_t section = 0; section + 1 < sectionAbscissae.size()
+					&& section < strainState.size(); ++section) {
+				const double begin = sectionAbscissae[section];
+				const double end = sectionAbscissae[section + 1];
+				if (target <= begin)
+					break;
+				const double ds = std::min(target, end) - begin;
+				if (ds <= 0.0)
+					continue;
+				Cosserat::shell::Vec6d xi = Cosserat::shell::Vec6d::Zero();
+				for (int c = 0; c < 6; ++c)
+					xi[c] = strainState[section][c];
+				// The shell force and mass use full physical [kappa, Gamma] strain.
+				// Use the exact same SE(3) exponential here so mapped frames, shell
+				// energy, inertia and constraint Jacobians share one configuration.
+				pose = Cosserat::shell::multiply(pose, Cosserat::shell::se3Exp(xi, ds));
+				if (target <= end)
+					break;
+			}
+			const auto &translation = pose.r;
+			Eigen::Quaternion<double> rotation(pose.R);
+			frames[frame] = OutCoord(
+					sofa::type::Vec3(translation[0], translation[1], translation[2]),
+					sofa::type::Quat<SReal>(rotation.x(), rotation.y(), rotation.z(), rotation.w()));
+		}
+		return frames;
+	}
+
+	// Build the complete differential of the physical PCS reconstruction once.
+	// The previous implementation rebuilt every rod twice for each scalar DOF by
+	// finite differences.  Besides being expensive, that used a different
+	// kinematic exponential than the shell mass and force field.  Here a section
+	// perturbation is propagated with the same right SE(3) Jacobian used by the
+	// shell assembly:
+	//   delta g(s) = g(s) hat(s Jr(s xi) delta xi).
+	template<class TIn1, class TIn2, class TOut>
+	void Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::physicalFrameJacobian(
+			std::vector<std::vector<OutDeriv>> &strainJacobian,
+			std::vector<std::vector<OutDeriv>> &baseJacobian,
+			const sofa::type::vector<Coord1> &strainState,
+			const sofa::type::vector<Coord2> &rigidBase) const
+	{
+		strainJacobian.clear();
+		baseJacobian.clear();
+		if constexpr (!std::is_same_v<Coord1, sofa::type::Vec6>)
+			return;
+		const auto &frameAbscissae = d_curv_abs_frames.getValue();
+		const auto &sectionAbscissae = d_curv_abs_section.getValue();
+		const auto baseIndex = d_baseIndex.getValue();
+		if (baseIndex >= rigidBase.size() || sectionAbscissae.size() < 2)
+			return;
+
+		const std::size_t sectionCount = std::min(
+				strainState.size(), sectionAbscissae.size() - 1);
+		const auto &base = rigidBase[baseIndex];
+		const auto &baseQuat = base.getOrientation();
+		const Eigen::Quaternion<double> baseRotation(baseQuat[3], baseQuat[0], baseQuat[1], baseQuat[2]);
+		Cosserat::shell::Transform basePose;
+		basePose.R = baseRotation.toRotationMatrix();
+		basePose.r = Cosserat::shell::Vec3d(
+				base.getCenter()[0], base.getCenter()[1], base.getCenter()[2]);
+
+		std::vector<Cosserat::shell::Vec6d> strains(sectionCount);
+		std::vector<Cosserat::shell::Transform> sectionStarts(sectionCount);
+		std::vector<Cosserat::shell::Transform> sectionEnds(sectionCount);
+		Cosserat::shell::Transform pose = basePose;
+		for (std::size_t section = 0; section < sectionCount; ++section) {
+			sectionStarts[section] = pose;
+			for (int c = 0; c < 6; ++c)
+				strains[section][c] = strainState[section][c];
+			const double length = sectionAbscissae[section + 1] - sectionAbscissae[section];
+			pose = Cosserat::shell::multiply(pose, Cosserat::shell::se3Exp(strains[section], length));
+			sectionEnds[section] = pose;
+		}
+
+		std::vector<Cosserat::shell::Transform> framePoses;
+		framePoses.reserve(frameAbscissae.size());
+		for (const double target : frameAbscissae) {
+			Cosserat::shell::Transform framePose = basePose;
+			for (std::size_t section = 0; section < sectionCount; ++section) {
+				const double begin = sectionAbscissae[section];
+				const double end = sectionAbscissae[section + 1];
+				if (target <= begin)
+					break;
+				const double span = std::min(target, end) - begin;
+				if (span > 0.0)
+					framePose = Cosserat::shell::multiply(framePose, Cosserat::shell::se3Exp(strains[section], span));
+				if (target <= end)
+					break;
+			}
+			framePoses.push_back(framePose);
+		}
+
+		auto outputDerivative = [](const Cosserat::shell::Transform &framePose,
+									const Cosserat::shell::Vec6d &spatial) {
+			OutDeriv d;
+			d.clear();
+			const Cosserat::shell::Vec3d angular = spatial.template segment<3>(0);
+			const Cosserat::shell::Vec3d linear = spatial.template segment<3>(3)
+					+ angular.cross(framePose.r);
+			for (int c = 0; c < 3; ++c) {
+				d[c] = linear[c];
+				d[c + 3] = angular[c];
+			}
+			return d;
+		};
+
+		strainJacobian.resize(6 * sectionCount,
+				std::vector<OutDeriv>(framePoses.size()));
+		for (std::size_t section = 0; section < sectionCount; ++section) {
+			for (std::size_t frame = 0; frame < framePoses.size(); ++frame) {
+				const double target = frameAbscissae[frame];
+				const double begin = sectionAbscissae[section];
+				if (target <= begin)
+					continue;
+				const double end = sectionAbscissae[section + 1];
+				const double span = std::min(target, end) - begin;
+				const auto &anchor = target <= end ? framePoses[frame] : sectionEnds[section];
+				const Cosserat::shell::Mat6d localJacobian =
+						span * Cosserat::shell::rightJacobianSE3(span * strains[section]);
+				const Cosserat::shell::Mat6d spatialJacobian =
+						Cosserat::shell::adjointSE3(anchor) * localJacobian;
+				for (int component = 0; component < 6; ++component)
+					strainJacobian[6 * section + component][frame] =
+							outputDerivative(framePoses[frame], spatialJacobian.col(component));
+			}
+		}
+
+		baseJacobian.resize(6, std::vector<OutDeriv>(framePoses.size()));
+		for (int component = 0; component < 6; ++component) {
+			Cosserat::shell::Vec6d spatial = Cosserat::shell::Vec6d::Zero();
+			if (component < 3) {
+				spatial[component + 3] = 1.0;
+			} else {
+				spatial[component - 3] = 1.0;
+				spatial.template segment<3>(3) =
+						-spatial.template segment<3>(0).cross(basePose.r);
+			}
+			for (std::size_t frame = 0; frame < framePoses.size(); ++frame)
+				baseJacobian[component][frame] = outputDerivative(framePoses[frame], spatial);
+		}
+	}
+
+	template<class TIn1, class TIn2, class TOut>
+	void Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::physicalFrameDerivative(
+			sofa::type::vector<OutDeriv> &derivative,
+			const sofa::type::vector<Coord1> &strainState,
+			const sofa::type::vector<Coord2> &rigidBase,
+			const int strainDof,
+			const int baseDof) const
+	{
+		std::vector<std::vector<OutDeriv>> strainJacobian;
+		std::vector<std::vector<OutDeriv>> baseJacobian;
+		physicalFrameJacobian(strainJacobian, baseJacobian, strainState, rigidBase);
+		derivative.clear();
+		if (strainDof >= 0 && static_cast<std::size_t>(strainDof) < strainJacobian.size())
+			derivative.assign(strainJacobian[strainDof].begin(), strainJacobian[strainDof].end());
+		else if (baseDof >= 0 && static_cast<std::size_t>(baseDof) < baseJacobian.size())
+			derivative.assign(baseJacobian[baseDof].begin(), baseJacobian[baseDof].end());
+	}
+
+	template<class TIn1, class TIn2, class TOut>
+	void Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::physicalApplyJ(
+			sofa::VecDeriv_t<Out> &frameVelocity,
+			const sofa::type::vector<Coord1> &strainState,
+			const sofa::type::vector<Coord2> &rigidBase,
+			const sofa::type::vector<Deriv1> &strainVelocity,
+			const sofa::type::vector<Deriv2> &baseVelocity) const
+	{
+		std::vector<std::vector<OutDeriv>> strainJacobian;
+		std::vector<std::vector<OutDeriv>> baseJacobian;
+		physicalFrameJacobian(strainJacobian, baseJacobian, strainState, rigidBase);
+		frameVelocity.resize(baseJacobian.empty() ? 0 : baseJacobian.front().size());
+		for (auto &velocity : frameVelocity)
+			velocity.clear();
+		if constexpr (!std::is_same_v<Coord1, sofa::type::Vec6>)
+			return;
+		for (std::size_t section = 0; section < strainVelocity.size(); ++section) {
+			for (int component = 0; component < 6; ++component) {
+				const double scale = strainVelocity[section][component];
+				if (scale == 0.0)
+					continue;
+				const std::size_t dof = 6 * section + static_cast<std::size_t>(component);
+				if (dof >= strainJacobian.size())
+					continue;
+				for (std::size_t frame = 0; frame < strainJacobian[dof].size(); ++frame)
+					for (int c = 0; c < 6; ++c)
+						frameVelocity[frame][c] += scale * strainJacobian[dof][frame][c];
+			}
+		}
+		const auto baseIndex = d_baseIndex.getValue();
+		if (baseIndex >= baseVelocity.size())
+			return;
+		for (int component = 0; component < 6; ++component) {
+			const double scale = baseVelocity[baseIndex][component];
+			if (scale == 0.0)
+				continue;
+			if (static_cast<std::size_t>(component) >= baseJacobian.size())
+				continue;
+			for (std::size_t frame = 0; frame < baseJacobian[component].size(); ++frame)
+				for (int c = 0; c < 6; ++c)
+					frameVelocity[frame][c] += scale * baseJacobian[component][frame][c];
+		}
 	}
 
 	template<class TIn1, class TIn2, class TOut>
@@ -148,11 +428,17 @@ namespace Cosserat::mapping {
 
 		if (d_debug.getValue())
 			std::cout << " ########## Apply Function ########" << std::endl;
-		
-		
+
+
 		// Get input data
-		const sofa::VecCoord_t<In1> &strainState = dataVecIn1Pos[0]->getValue();
+		const sofa::VecCoord_t<In1> strainState = localStrainState(dataVecIn1Pos[0]->getValue());
 		const sofa::VecCoord_t<In2> &rigidBase = dataVecIn2Pos[0]->getValue();
+		if (d_inputUsesPhysicalStrain.getValue()) {
+			sofa::VecCoord_t<Out> &outputFrames = *dataVecOutPos[0]->beginEdit();
+			outputFrames = physicalFrameCoordinates(strainState, rigidBase);
+			dataVecOutPos[0]->endEdit();
+			return;
+		}
 
 
 		const auto frame_count = d_curv_abs_frames.getValue().size();
@@ -283,6 +569,8 @@ namespace Cosserat::mapping {
 					strain[j] = vec_of_strains[i][j];
 				}
 			}
+			if (d_inputUsesPhysicalStrain.getValue())
+				strain[3] -= 1.0;
 			// Update node info with strain values
 			// i+1, since m_section_properties is 0-indexed
 			m_section_properties[i + 1].setStrain(strain);
@@ -329,9 +617,20 @@ namespace Cosserat::mapping {
 		if (d_debug.getValue())
 			std::cout << " ########## Strain2RigidCosseratMapping ApplyJ Function ########" << std::endl;
 
-		const sofa::VecDeriv_t<In1> &strain_vel = dataVecIn1Vel[0]->getValue();
+		const sofa::VecDeriv_t<In1> strain_vel = localStrainVelocity(dataVecIn1Vel[0]->getValue());
 		const sofa::VecDeriv_t<In2> &base_vel = dataVecIn2Vel[0]->getValue();
 		sofa::VecDeriv_t<Out> &frame_vel = *dataVecOutVel[0]->beginEdit();
+		if (d_inputUsesPhysicalStrain.getValue()) {
+			const sofa::VecCoord_t<In1> &fullStrain =
+					m_strain_state->read(sofa::core::vec_id::read_access::position)->getValue();
+			const sofa::VecCoord_t<In2> &rigidBasePosition =
+					m_rigid_base->read(sofa::core::vec_id::read_access::position)->getValue();
+			physicalApplyJ(frame_vel, localStrainState(fullStrain),
+					rigidBasePosition,
+					strain_vel, base_vel);
+			dataVecOutVel[0]->endEdit();
+			return;
+		}
 
 		const sofa::VecCoord_t<Out> &framePositions =
 				this->m_frames->read(sofa::core::vec_id::read_access::position)->getValue();
@@ -498,10 +797,55 @@ namespace Cosserat::mapping {
 		
 		const sofa::DataVecCoord_t<In1> *x1fromData =
      		 	m_strain_state->read(sofa::core::vec_id::read_access::position);
-		const sofa::VecCoord_t<In1> strainState = x1fromData->getValue();
+		const sofa::VecCoord_t<In1> strainStateFull = x1fromData->getValue();
+		const sofa::VecCoord_t<In1> strainState = localStrainState(strainStateFull);
+		if (d_inputUsesPhysicalStrain.getValue()) {
+			const sofa::VecCoord_t<In2> &rigidBase =
+					m_rigid_base->read(sofa::core::vec_id::read_access::position)->getValue();
+			if (strainForces.size() < strainStateFull.size())
+				strainForces.resize(strainStateFull.size());
+			const auto baseIndex = d_baseIndex.getValue();
+			if (baseForces.size() <= baseIndex) {
+				baseForces.resize(baseIndex + 1);
+			}
+			const auto strainOffset = static_cast<std::size_t>(d_strainIndexOffset.getValue());
+				std::vector<std::vector<OutDeriv>> strainJacobian;
+				std::vector<std::vector<OutDeriv>> baseJacobian;
+				physicalFrameJacobian(strainJacobian, baseJacobian, strainState, rigidBase);
+				for (std::size_t frame = 0; frame < inputForces.size(); ++frame) {
+					for (std::size_t section = 0; section < strainState.size(); ++section) {
+						for (int component = 0; component < 6; ++component) {
+							const std::size_t dof = 6 * section + static_cast<std::size_t>(component);
+							if (dof >= strainJacobian.size() || frame >= strainJacobian[dof].size())
+								continue;
+							double contribution = 0.0;
+							for (int c = 0; c < 6; ++c)
+								contribution += strainJacobian[dof][frame][c] * inputForces[frame][c];
+						const std::size_t index = strainOffset + section;
+						if (index < strainForces.size())
+							strainForces[index][component] += contribution;
+					}
+					}
+					for (int component = 0; component < 6; ++component) {
+						if (static_cast<std::size_t>(component) >= baseJacobian.size()
+								|| frame >= baseJacobian[component].size())
+							continue;
+						double contribution = 0.0;
+						for (int c = 0; c < 6; ++c)
+							contribution += baseJacobian[component][frame][c] * inputForces[frame][c];
+					baseForces[baseIndex][component] += contribution;
+				}
+			}
+			dataVecOut1Force[0]->endEdit();
+			dataVecOut2Force[0]->endEdit();
+			return;
+		}
 
 		// Initialize output forces
-		strainForces.resize(strainState.size());
+		strainForces.resize(strainStateFull.size());
+		for (auto &force : strainForces)
+			force.clear();
+		const auto strainOffset = static_cast<std::size_t>(d_strainIndexOffset.getValue());
 
 		// Convert input forces from global frame to local frame and accumulate
 		vector<TangentVector> localForces;
@@ -579,14 +923,18 @@ namespace Cosserat::mapping {
 								
 				// Add accumulated force to strain outpute
 				for (int j=0; j<N; j++){
-					strainForces[lastSectionIndex-1][j] +=temp_f[j];
+					const auto index = strainOffset + static_cast<std::size_t>(lastSectionIndex - 1);
+					if (index < strainForces.size())
+						strainForces[index][j] += temp_f[j];
 				}
 				
 			}
 
 			totalForce += currentLocalForce;
 			for (int j=0; j<N; j++){
-					strainForces[currentSectionIndex-1][j] +=f[j];
+				const auto index = strainOffset + static_cast<std::size_t>(currentSectionIndex - 1);
+				if (index < strainForces.size())
+					strainForces[index][j] += f[j];
 			}
 		}
 		
@@ -646,8 +994,52 @@ namespace Cosserat::mapping {
 		const sofa::DataVecCoord_t<In1> *x1fromData =
      		 	m_strain_state->read(sofa::core::vec_id::read_access::position);
 		const sofa::VecCoord_t<In1> strainState = x1fromData->getValue();
-
-		
+		const auto strainOffset = static_cast<std::size_t>(d_strainIndexOffset.getValue());
+		if (d_inputUsesPhysicalStrain.getValue()) {
+			const sofa::VecCoord_t<In1> localStrain = localStrainState(strainState);
+			const sofa::VecCoord_t<In2> &rigidBase =
+					m_rigid_base->read(sofa::core::vec_id::read_access::position)->getValue();
+			std::vector<std::vector<OutDeriv>> strainJacobian;
+			std::vector<std::vector<OutDeriv>> baseJacobian;
+			physicalFrameJacobian(strainJacobian, baseJacobian, localStrain, rigidBase);
+			for (auto rowIt = in.begin(); rowIt != in.end(); ++rowIt) {
+				auto colIt = rowIt.begin();
+				if (colIt == rowIt.end())
+					continue;
+				auto o1 = out1.writeLine(rowIt.index());
+				auto o2 = out2.writeLine(rowIt.index());
+				while (colIt != rowIt.end()) {
+					const std::size_t frame = static_cast<std::size_t>(colIt.index());
+					const OutDeriv constraint = colIt.val();
+					for (std::size_t section = 0; section < localStrain.size(); ++section) {
+						Deriv1 contribution;
+						contribution.clear();
+						for (int component = 0; component < 6; ++component) {
+							const std::size_t dof = 6 * section + static_cast<std::size_t>(component);
+							if (dof >= strainJacobian.size() || frame >= strainJacobian[dof].size())
+								continue;
+							for (int c = 0; c < 6; ++c)
+								contribution[component] += strainJacobian[dof][frame][c] * constraint[c];
+						}
+						o1.addCol(static_cast<unsigned int>(strainOffset + section), contribution);
+					}
+					Deriv2 baseContribution;
+					baseContribution.clear();
+					for (int component = 0; component < 6; ++component) {
+						if (static_cast<std::size_t>(component) >= baseJacobian.size()
+								|| frame >= baseJacobian[component].size())
+							continue;
+						for (int c = 0; c < 6; ++c)
+							baseContribution[component] += baseJacobian[component][frame][c] * constraint[c];
+					}
+					o2.addCol(d_baseIndex.getValue(), baseContribution);
+					++colIt;
+				}
+			}
+			dataMatOut1Const[0]->endEdit();
+			dataMatOut2Const[0]->endEdit();
+			return;
+		}
 		constexpr int N = std::is_same_v<Deriv1, sofa::type::Vec3> ? 3 : 6;
 		Eigen::Matrix<double, N, 6> matB_trans = Eigen::Matrix<double, N, 6>::Zero();
 		for (int k=0; k<N; k++)
@@ -703,7 +1095,7 @@ namespace Cosserat::mapping {
 					f_trans[k] = f[k];
 				}
 				
-				o1.addCol(sectionIndex-1, f_trans);
+			o1.addCol(static_cast<unsigned int>(strainOffset + static_cast<std::size_t>(sectionIndex - 1)), f_trans);
 
 				std::tuple<int, TangentVector> test = std::make_tuple(sectionIndex, localForce);
 				

@@ -36,7 +36,7 @@ class SphereParameters:
     fixed: bool = False
     visual_rings: int = 12
     visual_segments: int = 24
-    visual_color: tuple[float, float, float, float] = (0.95, 0.38, 0.18, 1.0)
+    visual_color: tuple[float, float, float, float] = (1, 1, 1, 0.0)
 
 
 GEOMETRY = ShellGeometry(GeometryParameters(
@@ -45,8 +45,8 @@ GEOMETRY = ShellGeometry(GeometryParameters(
     samples_per_strip=1, samples_per_section=1,
 ))
 DYNAMICS = DynamicsParameters(
-    time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.3,
-    rayleigh_stiffness=0.1, gravity=(0.0, 0.0, -29.8),
+    time_step=0.01, first_order_relaxation=False, rayleigh_mass=0.1,
+    rayleigh_stiffness=0.15, gravity=(0.0, 0.0, -29.8),
 )
 MASS = MassParameters(density=4, thickness=0.01, drilling_alpha=1.0, cylinder_scale=80.0, plate_scale=1.0,
                       consistent_shell_gravity=True)  # options: True = shell Gauss gravity; False = disabled
@@ -172,11 +172,11 @@ def createScene(root):
     )
     root.addObject(
         "RuleBasedContactManager",
-        responseParams="mu=0.0 stiffness=1000",
+        responseParams="mu=0.0 stiffness=10",
         response="FrictionContactConstraint",
         rules="default",
     )
-    root.addObject("VisualStyle", displayFlags="showVisualModels hideMechanicalMappings")
+    root.addObject("VisualStyle", displayFlags="showVisualModels")
 
     solver = root.addChild("solver")
     solver.addObject(
@@ -329,8 +329,8 @@ def createScene(root):
     )
     add_shell_collision(
         shell,
-        shell_mo,
-        points=GEOMETRY.surface_positions(),
+        geometry=GEOMETRY,
+        frame_paths=frame_state_paths,
         group=COLLISION.group,
         triangle=COLLISION.triangle,
         line=COLLISION.line,

@@ -1,8 +1,12 @@
-"""Shared Route-C Cosserat shell scene using the 0-order PCS rod model."""
+"""Cable-actuated Cosserat shell wing with a kinematically controlled root."""
+
+import math
+from dataclasses import dataclass
 
 import Sofa
 
 from shell_scene.builders import add_linear_solver, add_required_plugins
+from shell_scene.collision import add_shell_collision
 from shell_scene.geometry import ShellGeometry
 from shell_scene.mechanics import material_value
 from shell_scene.parameters import AssemblyParameters, BoundaryParameters, DynamicsParameters, GeometryParameters, MassParameters, MaterialParameters, VisualParameters
@@ -30,13 +34,120 @@ MATERIAL = MaterialParameters(cylinder_young_modulus=2.0e5,
                               constitutive_model="six_parameter")  # options: "six_parameter", "legacy"
 BOUNDARY = BoundaryParameters(clamp_base=True, clamp_stiffness=1.0e10,
                               mouse_button="Left", mouse_stiffness=300.0, mouse_arrow_size=0.01)
-VISUAL = VisualParameters(show_rigid_frames=True, show_rod_centerlines=True, rigid_frame_scale=0.02, rod_line_width=0.01, color_quantity="strainNorm")
+VISUAL = VisualParameters(show_rigid_frames=False, show_rod_centerlines=True, rigid_frame_scale=0.02, rod_line_width=0.01, color_quantity="strainNorm")
 ASSEMBLY = AssemblyParameters(parallel_threads=8)
+
+
+@dataclass(frozen=True)
+class CollisionParameters:
+    group: int = 2
+    triangle: bool = True
+    line: bool = False
+    point: bool = False
+    self_collision: bool = False
+    alarm_distance: float = 0.01
+    contact_distance: float = 0.005
+
+
+COLLISION = CollisionParameters()
 
 CABLE_OFFSET = 1.5 * GEOMETRY.rod_radius
 CABLE_MAX_DISPLACEMENT = 0.5
 CABLE_DISPLACEMENT_STEP = 0.0005
-CABLE_MAX_VARIATION = 0.001
+CABLE_MAX_VARIATION = 0.01
+BASE_TRANSLATION_STEP = 0.01
+BASE_ROTATION_STEP = math.radians(1.0)
+
+
+class WingBaseKeyboardController(Sofa.Core.Controller):
+    """Move the entire wing root along X and rotate it about its X axis."""
+
+    def __init__(self, control_targets, translation_step, rotation_step):
+        super().__init__()
+        self.name = "WingBaseKeyboardController"
+        self.translation_step = float(translation_step)
+        self.rotation_step = float(rotation_step)
+        self.translation = 0.0
+        self.rotation = 0.0
+        self.translation_direction = 0.0
+        self.rotation_direction = 0.0
+        self.states = []
+
+        for base_target, frame_target in control_targets:
+            self.states.append((
+                base_target,
+                frame_target,
+                list(base_target.position.value[0]),
+                list(frame_target.position.value[0]),
+            ))
+
+    @staticmethod
+    def _multiply_quaternions(left, right):
+        lx, ly, lz, lw = left
+        rx, ry, rz, rw = right
+        return [
+            lw * rx + lx * rw + ly * rz - lz * ry,
+            lw * ry - lx * rz + ly * rw + lz * rx,
+            lw * rz + lx * ry - ly * rx + lz * rw,
+            lw * rw - lx * rx - ly * ry - lz * rz,
+        ]
+
+    def _transform_pose(self, pose):
+        half_angle = 0.5 * self.rotation
+        root_rotation = [math.sin(half_angle), 0.0, 0.0, math.cos(half_angle)]
+        y = math.cos(self.rotation) * pose[1] - math.sin(self.rotation) * pose[2]
+        z = math.sin(self.rotation) * pose[1] + math.cos(self.rotation) * pose[2]
+        return [
+            pose[0] + self.translation,
+            y,
+            z,
+            *self._multiply_quaternions(root_rotation, pose[3:7]),
+        ]
+
+    def _update_targets(self):
+        for base_target, frame_target, base_reference, frame_reference in self.states:
+            base_pose = self._transform_pose(base_reference)
+            frame_pose = self._transform_pose(frame_reference)
+            base_target.position.value = [base_pose]
+            base_target.velocity.value = [[0.0] * 6]
+            frame_target.position.value = [frame_pose]
+            frame_target.velocity.value = [[0.0] * 6]
+
+    def onKeypressedEvent(self, event):
+        key = event["key"].lower()
+        if key in ("1", "&", "r"):
+            self.translation_direction = 1.0
+        elif key in ("2", "é", "f"):
+            self.translation_direction = -1.0
+        elif key in ("+", "=", "t"):
+            self.rotation_direction = 1.0
+        elif key in ("-", "_", "g"):
+            self.rotation_direction = -1.0
+        else:
+            return
+
+        self.translation += self.translation_direction * self.translation_step
+        self.rotation += self.rotation_direction * self.rotation_step
+        self._update_targets()
+        print(
+            "[Wing root] "
+            f"x={self.translation:.4f}, roll={math.degrees(self.rotation):.1f} deg"
+        )
+
+    def onKeyreleasedEvent(self, event):
+        key = event["key"].lower()
+        if key in ("1", "&", "2", "é", "r", "f"):
+            self.translation_direction = 0.0
+        elif key in ("+", "=", "-", "_", "t", "g"):
+            self.rotation_direction = 0.0
+
+    def onAnimateBeginEvent(self, _event):
+        if self.translation_direction == 0.0 and self.rotation_direction == 0.0:
+            return
+
+        self.translation += self.translation_direction * self.translation_step
+        self.rotation += self.rotation_direction * self.rotation_step
+        self._update_targets()
 
 
 class WingCableController(Sofa.Core.Controller):
@@ -149,7 +260,7 @@ def createScene(root):
     root.addObject("RequiredPlugin", name="plugin_SoftRobots", pluginName="SoftRobots")
     root.gravity = DYNAMICS.gravity
     root.dt = DYNAMICS.time_step
-    root.addObject("BackgroundSetting", color="0.3 0.3 0.3 0")
+    root.addObject("BackgroundSetting", color="1 1 1 0")
     root.addObject(
         "AttachBodyButtonSetting",
         button=BOUNDARY.mouse_button,
@@ -162,7 +273,11 @@ def createScene(root):
     root.addObject("CollisionPipeline", depth=6)
     root.addObject("ParallelBruteForceBroadPhase")
     root.addObject("ParallelBVHNarrowPhase")
-    root.addObject("NewProximityIntersection", alarmDistance=3, contactDistance=2)
+    root.addObject(
+        "NewProximityIntersection",
+        alarmDistance=COLLISION.alarm_distance,
+        contactDistance=COLLISION.contact_distance,
+    )
     root.addObject(
         "RuleBasedContactManager",
         responseParams="mu=0.0 stiffness=1000",
@@ -171,9 +286,10 @@ def createScene(root):
     )
     root.addObject(
         "VisualStyle",
-        displayFlags="showVisualModels showBehaviorModels hideMechanicalMappings hideCollisionModels",
+        displayFlags="showVisualModels showBehaviorModels showCollisionModels",
     )
 
+    root_control = root.addChild("wing_root_control")
     solver = root.addChild("solver")
     solver.addObject(
         "EulerImplicitSolver",
@@ -186,9 +302,14 @@ def createScene(root):
     solver.addObject("GenericConstraintCorrection")
 
     rod_state_paths = []
-    frame_loads = []
+    frame_state_paths = []
+    base_state_paths = []
     wing_cables = {"left": {}, "right": {}}
+    base_control_targets = []
     for rod in range(GEOMETRY.n_rods):
+        control_rod = root_control.addChild(f"rod_{rod}")
+        base_target_node = control_rod.addChild("base_target")
+        frame_target_node = control_rod.addChild("frame_target")
         rod_node = solver.addChild(f"rod_{rod}_strain")
         base_node = rod_node.addChild("base")
         base_mo = base_node.addObject(
@@ -201,6 +322,15 @@ def createScene(root):
             showObjectScale=VISUAL.rigid_frame_scale,
             tags="NoPicking",
         )
+        base_state_paths.append(base_mo.getLinkPath())
+        base_target = base_target_node.addObject(
+            "MechanicalObject",
+            template="Rigid3d",
+            name="base_target",
+            position=[GEOMETRY.rod_frame_positions(rod)[0]],
+            showObject=False,
+            tags="NoPicking",
+        )
         if BOUNDARY.clamp_base:
             base_node.addObject(
                 "RestShapeSpringsForceField",
@@ -208,9 +338,10 @@ def createScene(root):
                 stiffness=BOUNDARY.clamp_stiffness,
                 angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
+                external_rest_shape=base_target.getLinkPath(),
                 mstate="@base_mo",
-                points=[0],
                 template="Rigid3d",
+                points=[0],
             )
         frame_node = rod_node.addChild("frames")
         frames_mo = frame_node.addObject(
@@ -222,6 +353,15 @@ def createScene(root):
             showIndices=False,
             showObjectScale=VISUAL.rigid_frame_scale,
         )
+        frame_state_paths.append(frames_mo.getLinkPath())
+        frame_target = frame_target_node.addObject(
+            "MechanicalObject",
+            template="Rigid3d",
+            name="frame_base_target",
+            position=[GEOMETRY.rod_frame_positions(rod)[0]],
+            showObject=False,
+            tags="NoPicking",
+        )
         if BOUNDARY.clamp_base:
             frame_node.addObject(
                 "RestShapeSpringsForceField",
@@ -229,10 +369,12 @@ def createScene(root):
                 stiffness=BOUNDARY.clamp_stiffness,
                 angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
+                external_rest_shape=frame_target.getLinkPath(),
                 mstate="@FramesMO",
-                points=[0],
                 template="Rigid3d",
+                points=[0],
             )
+        base_control_targets.append((base_target, frame_target))
         strain_node = frame_node.addChild("strain")
         rod_mo = strain_node.addObject(
             "MechanicalObject",
@@ -305,6 +447,7 @@ def createScene(root):
         shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction,
         drillingCorrection=MATERIAL.drilling_correction,
+        baseFrameStates=" ".join(base_state_paths),
     )
 
     shell_q.addObject(
@@ -324,6 +467,7 @@ def createScene(root):
         drillingAlpha=MASS.drilling_alpha,
         massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
         enableConsistentGravity=MASS.consistent_shell_gravity,
+        baseFrameStates=" ".join(base_state_paths),
     )
 
     shell = solver.addChild("shell_surface")
@@ -338,21 +482,24 @@ def createScene(root):
         tags="NoPicking",
     )
     shell.addObject(
-        "ShellGaussPointMapping",
-        template="Vec6d,Vec3d",
-        input=shell_q_mo.getLinkPath(),
+        "ShellFrameMapping",
+        template="Rigid3d,Vec3d",
+        name="shell_surface_frame_mapping",
+        input=" ".join(frame_state_paths),
         output=shell_mo.getLinkPath(),
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
         samplesPerStrip=GEOMETRY.samples_per_strip,
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=GEOMETRY.is_closed,
-        drawPoints=False,
+    )
+    add_shell_collision(
+        shell,
+        geometry=GEOMETRY,
+        frame_paths=frame_state_paths,
+        group=COLLISION.group,
+        triangle=COLLISION.triangle,
+        line=COLLISION.line,
+        point=COLLISION.point,
+        self_collision=COLLISION.self_collision,
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(
@@ -382,8 +529,16 @@ def createScene(root):
             ),
         )
     )
+    root.addObject(
+        WingBaseKeyboardController(
+            base_control_targets,
+            translation_step=BASE_TRANSLATION_STEP,
+            rotation_step=BASE_ROTATION_STEP,
+        )
+    )
 
     print("Vertical differential cables: Q/A left up/down, U/J right up/down")
     print("Outer cables: W/S left pull/release, I/K right pull/release")
+    print("Wing root: 1/2 or R/F translate along X, +/- or T/G rotate about X")
 
     return root
