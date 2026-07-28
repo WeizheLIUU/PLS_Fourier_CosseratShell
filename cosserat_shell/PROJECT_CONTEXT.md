@@ -53,6 +53,8 @@ relative to this directory.
 | Need | Source |
 |---|---|
 | Complete mathematical derivation, implementation, dynamics, mappings, collision and validation | [COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md](COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md) |
+| Python scene API, state ownership, component snippets, and mapping graph | [doc/PYTHON_SCENE_API.md](doc/PYTHON_SCENE_API.md) |
+| Executable SOFA tests and reproducibility checklist | [doc/SOFA_TESTING.md](doc/SOFA_TESTING.md) |
 | End-moment and end-shear benchmark evidence | [doc/BENCHMARK_VALIDATION.md](doc/BENCHMARK_VALIDATION.md) |
 | Slit-annular plate and semi-cylinder evidence | [doc/BENCHMARK_FIGURES_4_8.md](doc/BENCHMARK_FIGURES_4_8.md) |
 | Minimal tutorial scenes | [getting_started/README.md](getting_started/README.md) |

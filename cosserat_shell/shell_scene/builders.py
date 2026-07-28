@@ -1,4 +1,11 @@
-"""Solver, material, mass, collision, and visual builders for shell scenes."""
+"""Small SOFA component builders used by shell scenes.
+
+These functions do not hide the mechanical graph.  They create named SOFA
+objects and return the created object when a caller needs its link path.  A scene
+may still add a component directly when a benchmark needs a special boundary
+condition, but the common plugin list, solver, forcefield, and mass setup belongs
+here so that examples remain consistent.
+"""
 
 
 REQUIRED_PLUGINS = (
@@ -32,6 +39,7 @@ REQUIRED_PLUGINS = (
 
 
 def add_required_plugins(root, plugins=REQUIRED_PLUGINS):
+    """Add one ``RequiredPlugin`` object per plugin name to ``root``."""
     for plugin in plugins:
         root.addObject(
             "RequiredPlugin",
@@ -41,11 +49,18 @@ def add_required_plugins(root, plugins=REQUIRED_PLUGINS):
 
 
 def add_linear_solver(parent):
+    """Add the Eigen sparse LU solver used by the standard shell scenes."""
     return parent.addObject("EigenSparseLU", name="linear_solver", template="CompressedRowSparseMatrixd")
 
 
 def add_solver(parent, *, dt, first_order, rayleigh_mass, rayleigh_stiffness,
                constraint_tolerance=1.0e-6, constraint_iterations=500):
+    """Create FreeMotion, NNCG, Euler implicit, LU, and constraint correction.
+
+    The returned child is the node that should receive mechanical states and
+    forcefields.  ``first_order`` is passed to SOFA's EulerImplicitSolver; it is
+    not a constitutive-model switch.
+    """
     parent.addObject("FreeMotionAnimationLoop")
     parent.addObject(
         "NNCGConstraintSolver",
@@ -68,6 +83,7 @@ def add_solver(parent, *, dt, first_order, rayleigh_mass, rayleigh_stiffness,
 
 def add_collision_pipeline(root, *, enabled, alarm_distance, contact_distance,
                            friction=0.0, stiffness=1000.0):
+    """Create the root collision pipeline when ``enabled`` is true."""
     if not enabled:
         return
     root.addObject("CollisionPipeline", depth=6)
@@ -87,6 +103,7 @@ def add_collision_pipeline(root, *, enabled, alarm_distance, contact_distance,
 
 
 def add_visual_style(root, *, show_mappings=False):
+    """Set a minimal visual style without changing mechanical behavior."""
     flags = "showVisualModels"
     if not show_mappings:
         flags += " hideMechanicalMappings"
@@ -107,7 +124,13 @@ def _geometry_kwargs(geometry):
 
 
 def add_shell_material(parent, *, geometry, material, name="shell_force", **extra):
-    """Add the shell elastic energy force field to the shell strain state."""
+    """Attach ``ShellHookeLawForceField`` to a shell ``Vec6d`` state.
+
+    ``geometry`` and ``material`` are normalized dictionaries in this low-level
+    helper.  ``extra`` is intentionally forwarded for documented diagnostics such
+    as benchmark-specific tangent options; it must not contain a second geometry
+    or material attribute.
+    """
     return parent.addObject(
         "ShellHookeLawForceField",
         template="Vec6d",
@@ -123,7 +146,12 @@ def add_shell_material(parent, *, geometry, material, name="shell_force", **extr
 
 
 def add_shell_mass(parent, *, geometry, mass, name="cosserat_mass", **extra):
-    """Add only the continuum shell inertia M(q) and c_Z+c_ad terms."""
+    """Attach ``CosseratMass`` to a shell ``Vec6d`` state.
+
+    This is the continuum shell mass path.  It must not be combined with a
+    ``UniformMass`` on mapped visual/collision points.  ``extra`` is forwarded to
+    the component for explicit, scene-level options.
+    """
     return parent.addObject(
         "CosseratMass",
         template="Vec6d",

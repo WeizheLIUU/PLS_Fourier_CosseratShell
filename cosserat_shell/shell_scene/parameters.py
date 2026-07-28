@@ -1,10 +1,29 @@
-"""Small, explicit parameter groups shared by shell scene files."""
+"""Explicit parameter groups shared by the Cosserat shell scenes.
+
+The scene files deliberately keep these values near ``createScene`` instead of
+spreading individual constants through helper functions.  A parameter object is
+only configuration: it does not create a SOFA component and it does not contain
+simulation state.  Builders convert it to SOFA data fields when the scene graph
+is assembled.
+
+The distinction is important when reproducing a result.  Geometry and material
+parameters define the physical model, while visual sampling and solver settings
+define how that model is displayed or integrated.  Changing the first group can
+change the result; changing only visual sampling must not.
+"""
 
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class GeometryParameters:
+    """Reference layout shared by mechanics, mappings, visual, and collision.
+
+    ``rods`` and ``sections`` determine the mechanical PCS resolution.  The two
+    ``samples`` fields only determine mapped surface resolution.  ``base_positions``
+    is a flat ``x,y,z`` list with three values per effective rod; an empty tuple
+    selects the built-in plate/cylinder layout.
+    """
     rods: int
     sections: int
     transverse_refinement: int
@@ -21,6 +40,7 @@ class GeometryParameters:
 
 @dataclass(frozen=True)
 class DynamicsParameters:
+    """Time integration and root gravity settings for a scene."""
     time_step: float
     first_order_relaxation: bool
     rayleigh_mass: float
@@ -30,6 +50,13 @@ class DynamicsParameters:
 
 @dataclass(frozen=True)
 class MassParameters:
+    """Continuum shell mass and the two mutually exclusive gravity paths.
+
+    ``consistent_shell_gravity`` uses the shell Gauss-point mass component.
+    ``consistent_frame_gravity`` is an explicit comparison path that distributes
+    equivalent body gravity to Rigid3d frames.  Enabling both would double count
+    gravity and is rejected in ``__post_init__``.
+    """
     density: float
     thickness: float
     drilling_alpha: float
@@ -45,6 +72,7 @@ class MassParameters:
 
 @dataclass(frozen=True)
 class MaterialParameters:
+    """Six-parameter shell constitutive inputs."""
     cylinder_young_modulus: float
     plate_young_modulus: float
     poisson_ratio: float
@@ -56,6 +84,7 @@ class MaterialParameters:
 
 @dataclass(frozen=True)
 class BoundaryParameters:
+    """Clamping and mouse-attachment settings used by interactive scenes."""
     clamp_base: bool
     clamp_stiffness: float
     mouse_button: str
@@ -66,6 +95,7 @@ class BoundaryParameters:
 
 @dataclass(frozen=True)
 class AssemblyParameters:
+    """Optional parallel assembly settings for forcefield construction."""
     parallel: bool = True
     parallel_threads: int = 0
     parallel_min_gauss_points: int = 64
@@ -73,6 +103,12 @@ class AssemblyParameters:
 
 @dataclass(frozen=True)
 class LoadParameters:
+    """External load description before it is converted to a SOFA component.
+
+    ``target='frame'`` means a native Rigid3d wrench and is the standard path.
+    Other targets are retained for historical comparison scenes.  ``ramp_steps``
+    controls load activation over animation steps, not mechanical resolution.
+    """
     force: tuple[float, float, float]
     moment: tuple[float, float, float]
     target: str = "frame"
@@ -89,6 +125,7 @@ class LoadParameters:
 
 @dataclass(frozen=True)
 class VisualParameters:
+    """Visualization-only switches and energy-overlay sampling settings."""
     show_rigid_frames: bool
     show_rod_centerlines: bool
     rigid_frame_scale: float

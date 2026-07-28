@@ -23,3 +23,8 @@ Run a tutorial from the SOFA build directory:
 cd /home/weizliu/sofa2/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/getting_started/tutorial_03_gravity_and_dynamics.py
 ```
+
+The tutorials are real SOFA scenes. For the complete code pattern, state
+ownership, mapping links, force/mass placement, collision construction, and
+batch validation, read [Python Scene API and SOFA Assembly](../doc/PYTHON_SCENE_API.md)
+and [SOFA Testing and Reproducibility](../doc/SOFA_TESTING.md).

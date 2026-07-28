@@ -1,4 +1,11 @@
-"""Reference geometry, PCS frame layout, and shell surface topology."""
+"""Reference geometry, PCS frame layout, and mapped surface topology.
+
+``ShellGeometry`` is the single Python source for the reference rod positions,
+rod frames, strip count, surface points, quads, and triangles used by a scene.
+The C++ components receive the same values as SOFA attributes.  Keeping these
+paths together prevents the common bug where the forcefield and collision mesh
+use different rod ordering or a different closed/open seam convention.
+"""
 
 import math
 
@@ -71,9 +78,11 @@ class ShellGeometry:
         return self.n_rods if self.is_closed else max(0, self.n_rods - 1)
 
     def curv_abs(self):
+        """Return the axial section boundaries used by PCS mappings."""
         return [self.length * i / self.sections for i in range(self.sections + 1)]
 
     def rod_base_position(self, rod_index):
+        """Return the reference xyz position of one rod base."""
         if len(self.base_positions) >= 3 * self.n_rods:
             offset = 3 * rod_index
             return list(self.base_positions[offset:offset + 3])
@@ -84,6 +93,7 @@ class ShellGeometry:
         return [0.0, self.radius * math.cos(angle), self.radius * math.sin(angle)]
 
     def rod_frame_positions(self, rod_index, sections=None):
+        """Return ``[x,y,z,qx,qy,qz,qw]`` reference frames for one rod."""
         count = self.sections if sections is None else sections
         x0, y0, z0 = self.rod_base_position(rod_index)
         orientation = self.rod_frame_orientation(rod_index)
@@ -93,6 +103,7 @@ class ShellGeometry:
         ]
 
     def rod_frame_orientation(self, rod_index):
+        """Orient a cylindrical rod frame along its local transverse tangent."""
         if self.mode == "plate" or self.n_rods < 2:
             return [0.0, 0.0, 0.0, 1.0]
         left = self.rod_base_position(rod_index)
@@ -111,6 +122,7 @@ class ShellGeometry:
         return [math.sin(0.5 * angle), 0.0, 0.0, math.cos(0.5 * angle)]
 
     def cross_section_measure(self):
+        """Return plate width, cylinder circumference, or custom perimeter."""
         if self.mode == "cylinder":
             return 2.0 * math.pi * self.radius
         if self.mode == "plate":
@@ -124,9 +136,16 @@ class ShellGeometry:
         )
 
     def shell_q_rest_positions(self):
+        """Return zero-strain rest entries in rod-major/section-major order."""
         return [[0.0, 0.0, 0.0, 1.0, 0.0, 0.0] for _ in range(self.n_rods * self.sections)]
 
     def surface_positions(self, samples_per_strip=None, samples_per_section=None):
+        """Generate mapped surface points for visual or collision topology.
+
+        This function creates reference points only.  During simulation the SOFA
+        ``ShellFrameMapping`` or ``ShellGaussPointMapping`` updates the mechanical
+        output from current states; these points must not receive mass or force.
+        """
         samples_per_strip = self.samples_per_strip if samples_per_strip is None else max(1, int(samples_per_strip))
         samples_per_section = self.samples_per_section if samples_per_section is None else max(1, int(samples_per_section))
         points = []
@@ -146,6 +165,7 @@ class ShellGeometry:
         return points
 
     def surface_quads(self, samples_per_strip=None, samples_per_section=None):
+        """Return quad connectivity matching ``surface_positions`` ordering."""
         samples_per_strip = self.samples_per_strip if samples_per_strip is None else max(1, int(samples_per_strip))
         samples_per_section = self.samples_per_section if samples_per_section is None else max(1, int(samples_per_section))
         quads = []
@@ -161,6 +181,7 @@ class ShellGeometry:
         return quads
 
     def surface_triangles(self, two_sided=False, samples_per_strip=None, samples_per_section=None):
+        """Split surface quads into front triangles and optionally reverse faces."""
         triangles = []
         for quad in self.surface_quads(samples_per_strip, samples_per_section):
             front = ([quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]])

@@ -11,6 +11,29 @@ rod-based Cosserat shell. The shell uses frame-based rod states, analytical
 SE(3) interpolation, Gauss-point shell energy, configuration-dependent mass,
 and SOFA implicit integration.
 
+## How to use this document
+
+This file is the theory and implementation reference. For writing or modifying
+Python scenes, read [Python Scene API and SOFA Assembly](doc/PYTHON_SCENE_API.md).
+For executable scene checks and benchmark commands, read
+[SOFA Testing and Reproducibility](doc/SOFA_TESTING.md). The benchmark figures and
+scene-to-result mapping are indexed in [Benchmark Validation](doc/BENCHMARK_VALIDATION.md).
+
+The implementation order is:
+
+1. define the reference rod geometry and material parameters;
+2. create Rigid3d base/frame states;
+3. map neighboring frames to PCS strain with
+   Frames2StrainCosseratMapping;
+4. assemble all rod strains into the shell Vec6d state;
+5. attach ShellHookeLawForceField and CosseratMass to that state;
+6. map the shell to visual/collision points;
+7. let SOFA EulerImplicitSolver assemble and solve the current time-step system.
+
+This order is also the order used by the tested tutorial scenes. A mapped visual
+or collision state is not an additional deformable body and must not receive an
+independent UniformMass or shell forcefield.
+
 The localized prose previously stored in this file has been removed. Equations,
 code excerpts, and implementation records are retained below.
 
@@ -1607,5 +1630,4 @@ TRANSVERSE_INTERPOLATION = "affine"
 ~~~python
 TRANSVERSE_INTERPOLATION = "se3_geodesic"
 ~~~
-
 

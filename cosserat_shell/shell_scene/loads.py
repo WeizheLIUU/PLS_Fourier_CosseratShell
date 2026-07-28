@@ -3,6 +3,10 @@
 SOFA frame loads act on ``Rigid3d`` frame states and return through
 ``Frames2StrainCosseratMapping.applyJT``. Shell point wrenches act directly
 on the shell strain state using the shell's own generalized-load mapping.
+The preferred path is ``add_sofa_frame_load``.  It creates a native SOFA
+``ConstantForceField<Rigid3d>`` and lets mapping ``applyJT`` transfer the wrench
+to the shell.  The shell point-wrench helper is retained only for historical
+comparisons and must not duplicate a native frame load.
 """
 
 import math
@@ -11,22 +15,27 @@ import Sofa
 
 
 def has_load(load):
+    """Return whether a load has a nonzero force, moment, and scale."""
     return load.scale != 0.0 and any(abs(value) > 0.0 for value in (*load.force, *load.moment))
 
 
 def uses_frame_mapping(load):
+    """Return whether the load target selects a native frame path."""
     return load.target.lower() in ("frame", "frames", "rigid", "sofa")
 
 
 def uses_shell_wrench(load):
+    """Return whether the load selects the historical shell-wrench path."""
     return has_load(load) and not uses_frame_mapping(load)
 
 
 def uses_ramp(load):
+    """Return whether load activation needs more than one animation step."""
     return has_load(load) and load.ramp_steps > 1
 
 
 def ramp_alpha(raw_alpha, profile):
+    """Evaluate linear, smoothstep, or sinusoidal normalized load activation."""
     alpha = max(0.0, min(1.0, raw_alpha))
     mode = profile.lower()
     if mode in ("smooth", "smoothstep"):
@@ -59,6 +68,7 @@ class LoadRampController(Sofa.Core.Controller):
 
 
 def add_shell_frame_gravity(frame_node, total_mass, frame_count, indices=None, mass_weights=None):
+    """Add equivalent body gravity to selected Rigid3d frame states."""
     if total_mass <= 0.0 or frame_count <= 0:
         return None
     if indices is None:
@@ -143,7 +153,7 @@ def frame_load_wrench_from_geometry(load, geometry, rod_index):
 
 
 def add_sofa_frame_load(frame_node, *, index, wrench, name="frame_load", arrow_size=0.02):
-    """SOFA-native frame load; mapping JT transfers it to strain DOFs."""
+    """Add a native Rigid3d wrench whose mapping transpose transfers it to shell DOFs."""
     return frame_node.addObject(
         "ConstantForceField",
         template="Rigid3d",

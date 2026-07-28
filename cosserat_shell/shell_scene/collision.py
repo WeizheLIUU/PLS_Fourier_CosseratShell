@@ -1,7 +1,14 @@
-"""Named builders for shell and static-triangle collision models."""
+"""Builders for mapped shell collision and static triangle floors.
+
+The shell collision mesh is a low-resolution copy of the frame patch grid.  It
+is mapped from Rigid3d frame states and therefore has no independent mechanics.
+The helper keeps collision resolution at one cell per PCS section and adjacent
+rod strip, even when the visual surface uses denser sampling.
+"""
 
 
 def floor_positions(*, length, size, z, margin=0.10):
+    """Return four vertices for a rectangular floor perpendicular to the x axis."""
     half = 0.5 * size
     return [
         [-margin, -half, z],
@@ -12,7 +19,7 @@ def floor_positions(*, length, size, z, margin=0.10):
 
 
 def add_static_triangle_floor(root, *, positions, color):
-    """Add the visible and collidable static floor used by shell examples."""
+    """Add one visible, static, two-triangle floor with a mapped collision state."""
     floor = root.addChild("floor")
     floor.addObject(
         "MeshTopology",
@@ -45,7 +52,7 @@ def add_static_triangle_floor(root, *, positions, color):
 
 
 def _checkerboard_triangles(quads, *, cells_per_strip, cells_per_axial_row, reverse_winding=False):
-    """Split adjacent quads with a 2-D checkerboard diagonal pattern."""
+    """Split quads with alternating diagonals to avoid one-sided tessellation."""
     triangles = []
     for cell, quad in enumerate(quads):
         a, b, c, d = quad
@@ -74,7 +81,13 @@ def add_shell_collision(
     self_collision=False,
     reverse_winding=False,
 ):
-    """Create two mapped collision triangles per frame patch."""
+    """Create frame-grid collision geometry and map it with ``ShellFrameMapping``.
+
+    The optional triangle, line, and point models share one mapped mechanical
+    state.  ``self_collision`` is passed directly to the SOFA collision models.
+    ``reverse_winding`` adds a second orientation when a two-sided contact surface
+    is required by a scene.
+    """
     if not triangle and not line and not point:
         return None
 

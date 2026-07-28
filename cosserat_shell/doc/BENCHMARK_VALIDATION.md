@@ -7,11 +7,62 @@
 This document records benchmark configurations, reference data, and numerical
 comparison procedures for the rod-based Cosserat shell.
 
+For the exact SOFA batch commands and failure diagnostics, see
+[SOFA Testing and Reproducibility](SOFA_TESTING.md). For scene construction and
+component links, see [Python Scene API and SOFA Assembly](PYTHON_SCENE_API.md).
+
 The benchmark suite targets large rotations, shell bending, membrane coupling,
 load continuation, and mesh convergence. Results are stored in
 `../benchmark/benchmark_outputs/`.
 
 > K. Y. Sze, X. H. Liu, S. H. Lo, *Popular benchmark problems for geometric nonlinear analysis of shells*, Finite Elements in Analysis and Design 40 (2004), 1551-1569.
+
+## Reproducible SOFA Scenes
+
+The benchmark cases are implemented as SOFA Python scenes. They use the
+compiled `libCosserat.so` plugin and can be loaded directly in batch mode:
+
+```bash
+cd /home/weizliu/sofa2
+build/bin/runSofa -g batch -n 1 \
+  external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_moment.py
+
+build/bin/runSofa -g batch -n 1 \
+  external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_shear.py
+
+build/bin/runSofa -g batch -n 1 \
+  external/Cosserat/cosserat_shell/benchmark/Example_benchmark_pinched_semi_cylinder.py
+
+build/bin/runSofa -g batch -n 1 \
+  external/Cosserat/cosserat_shell/benchmark/Example_benchmark_slit_annular_plate.py
+```
+
+The associated batch runners and plotting scripts are in the same directory:
+
+```bash
+python3 external/Cosserat/cosserat_shell/benchmark/run_benchmark_cantilever_end_moment.py
+python3 external/Cosserat/cosserat_shell/benchmark/run_benchmark_cantilever_end_shear.py
+python3 external/Cosserat/cosserat_shell/benchmark/plot_benchmark_figures_2b_3b.py
+python3 external/Cosserat/cosserat_shell/benchmark/plot_benchmark_figures_4_8.py
+```
+
+## Saved Figures
+
+### End Moment
+
+![End-moment benchmark](../benchmark/benchmark_outputs/cantilever_end_moment/cantilever_end_moment_sze_comparison.png)
+
+### End Shear
+
+![End-shear benchmark](../benchmark/benchmark_outputs/cantilever_end_shear/cantilever_end_shear_sze_comparison.png)
+
+### Pinched Semi-Cylinder
+
+![Pinched semi-cylinder benchmark](../benchmark/benchmark_outputs/pinched_semi_cylinder/Figure_8b_pinched_semi_cylinder.png)
+
+### Slit Annular Plate
+
+![Slit annular plate benchmark](../benchmark/benchmark_outputs/slit_annular_plate/Figure_4b_slit_annular_plate_collision2_comparison.png)
 
 
 ```text
@@ -353,4 +404,3 @@ external/Cosserat/cosserat_shell/benchmark/Example_benchmark_static_cylinder_com
 
 
 |---|---:|---|
-
