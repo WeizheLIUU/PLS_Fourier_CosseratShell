@@ -22,7 +22,7 @@ namespace Cosserat::mapping {
  * This visualization mapping uses the same shell pose interpolation as
  * ShellHookeLawForceField::shellStrain: each rod point is reconstructed by
  * PCS SE(3) integration, then the shell pose g is interpolated across the strip
- * with SO(3) log/exp for rotations and affine interpolation for positions.
+ * with the exact SE(3) geodesic interpolation across each shell strip.
  */
 template<class TIn, class TOut>
 class ShellGaussPointMapping : public sofa::core::Mapping<TIn, TOut> {

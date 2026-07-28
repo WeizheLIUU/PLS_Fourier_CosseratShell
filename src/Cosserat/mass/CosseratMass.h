@@ -121,12 +121,12 @@ protected:
 	sofa::Data<std::string> d_geometryMode;
 	sofa::Data<Real> d_width;
 	sofa::Data<sofa::type::vector<Real>> d_basePositions;
+	sofa::Data<sofa::type::vector<Real>> d_baseRotations;
 	sofa::Data<bool> d_closed;
 	sofa::Data<Real> d_density;
 	sofa::Data<Real> d_shellThickness;
 	sofa::Data<Real> d_drillingAlpha;
 	sofa::Data<Real> d_massScale;
-	sofa::Data<std::string> d_inertiaKinematics;
 	sofa::Data<bool> d_enableConsistentGravity;
 	sofa::Data<bool> d_enableConvectiveInertia;
 	sofa::Data<bool> d_includeZDot;

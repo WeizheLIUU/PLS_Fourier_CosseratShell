@@ -1,0 +1,27 @@
+{
+  "case": "plate_gravity",
+  "solver": "EulerImplicitSolver dynamic relaxation",
+  "converged": true,
+  "steps": 249,
+  "tip_position": [
+    0.1708911355247349,
+    0.17160141037507565,
+    -0.16140003237043402
+  ],
+  "tip_velocity": [
+    -3.3088910421186013e-09,
+    4.07397229243872e-10,
+    -2.16740236016082e-09
+  ],
+  "tip_increment": 3.976477259877069e-11,
+  "stable_steps": 30,
+  "geometry": {
+    "rods": 8,
+    "sections": 8
+  },
+  "gravity": [
+    0.0,
+    0.0,
+    -98.0
+  ]
+}

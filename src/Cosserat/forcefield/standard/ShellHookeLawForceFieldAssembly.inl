@@ -9,6 +9,8 @@
 		closed = owner.d_closed.getValue() && !Cosserat::shell::isPlateGeometry(geometryMode);
 		const auto &basePosData = owner.d_basePositions.getValue();
 		basePositions.assign(basePosData.begin(), basePosData.end());
+		const auto &baseRotationData = owner.d_baseRotations.getValue();
+		std::vector<double> baseRotations(baseRotationData.begin(), baseRotationData.end());
 		parallelAssembly = owner.d_parallelAssembly.getValue();
 		parallelAssemblyThreads = owner.d_parallelAssemblyThreads.getValue();
 		parallelAssemblyMinGaussPoints = owner.d_parallelAssemblyMinGaussPoints.getValue();
@@ -30,20 +32,12 @@
 									owner.d_shearCorrection.getValue(),
 									owner.d_drillingCorrection.getValue(),
 									owner.d_constitutiveModel.getValue());
-		const double axialScale = std::max(1.0e-8, static_cast<double>(owner.d_axialKinematicScale.getValue()));
-		const double transverseScale = std::max(1.0e-8, static_cast<double>(owner.d_transverseKinematicScale.getValue()));
-		if (axialScale != 1.0 || transverseScale != 1.0) {
-			Mat12d D = Mat12d::Identity();
-			D.block<6, 6>(0, 0) *= axialScale;
-			D.block<6, 6>(6, 6) *= transverseScale;
-			H = D.transpose() * H * D;
-		}
 		const auto axial = Cosserat::shell::makeRodAxialDiscretization(
 			nRods, nSections, length, owner.d_rodLengths.getValue());
 		rodLengths = axial.lengths;
 		rodXNodes = axial.nodes;
 		rodBases = Cosserat::shell::makeRodReferenceBases(
-			nRods, radius, width, basePositions, geometryMode, closed);
+			nRods, radius, width, basePositions, baseRotations, geometryMode, closed);
 
 		buildStripMaterialMatrices();
 		buildStripTopologyCache();
@@ -615,33 +609,30 @@ private:
 		state.h = gp.h;
 		state.lambda = gp.lambda;
 
-		const Mat3d R0 = state.left.g.R;
-		const Mat3d R1 = state.right.g.R;
-		const Vec3d r0 = state.left.g.r;
-		const Vec3d r1 = state.right.g.r;
 		const Vec6d xi0 = state.left.xi;
 		const Vec6d xi1 = state.right.xi;
-		const Vec3d k0 = xi0.template segment<3>(0);
-		const Vec3d G0 = xi0.template segment<3>(3);
-		const Vec3d k1 = xi1.template segment<3>(0);
-		const Vec3d G1 = xi1.template segment<3>(3);
 
-		const Mat3d A = R0.transpose() * R1;
-		const Vec3d theta = so3Log(A);
-		const Mat3d Srot = so3Exp(state.lambda * theta);
-		state.g.R = R0 * Srot;
-		state.g.r = (1.0 - state.lambda) * r0 + state.lambda * r1;
+		{
+			const Transform relative = multiply(inverseTransform(state.left.g), state.right.g);
+			const Vec6d transverseLog = se3Log(relative);
+			const Transform transverseStep = se3Exp(transverseLog, state.lambda);
+			state.g = multiply(state.left.g, transverseStep);
 
-		const Vec3d thetaS = so3RightJacobianInv(theta) * (k1 - A.transpose() * k0);
-		const Vec3d kappa1 = Srot.transpose() * k0
-							+ so3RightJacobian(state.lambda * theta) * (state.lambda * thetaS);
-		const Vec3d Gamma1 = state.g.R.transpose()
-							* ((1.0 - state.lambda) * (R0 * G0) + state.lambda * (R1 * G1));
-		const Vec3d kappa2 = theta / state.h;
-		const Vec3d Gamma2 = state.g.R.transpose() * (r1 - r0) / state.h;
+			// g(lambda)=g0 Exp(lambda*zeta), with zeta=log(g0^-1 g1).
+			// Differentiating in X1 gives the exact shell axial strain along
+			// this transverse SE(3) geodesic.
+			const Mat6d relativeInverseAdjoint = adjointSE3(inverseTransform(relative));
+			const Mat6d relativeLogJacobianInverse = rightJacobianSE3(transverseLog).inverse();
+			const Vec6d transverseLogX = relativeLogJacobianInverse
+				* (xi1 - relativeInverseAdjoint * xi0);
+			const Mat6d geodesicInverseAdjoint = adjointSE3(inverseTransform(transverseStep));
+			const Mat6d geodesicJacobian = rightJacobianSE3(state.lambda * transverseLog);
+			const Vec6d xi1Geodesic = geodesicInverseAdjoint * xi0
+				+ geodesicJacobian * (state.lambda * transverseLogX);
 
-		state.xi1 << kappa1, Gamma1;
-		state.xi2 << kappa2, Gamma2;
+			state.xi1 = xi1Geodesic;
+			state.xi2 = transverseLog / state.h;
+		}
 		state.Xi << state.xi1, state.xi2;
 		return state;
 	}

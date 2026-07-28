@@ -1,0 +1,18 @@
+{
+  "strain_primary_shear080_10x80_A": {
+    "complete": true,
+    "accepted_levels": 52,
+    "requested_levels": 52,
+    "mean_percent": 0.6762917039625752,
+    "max_percent": 1.301928233236495,
+    "final_percent": 1.301928233236495
+  },
+  "strain_primary_shear080_10x80_B": {
+    "complete": true,
+    "accepted_levels": 52,
+    "requested_levels": 52,
+    "mean_percent": 0.5203199316978767,
+    "max_percent": 1.0236549213629615,
+    "final_percent": 1.0236549213629615
+  }
+}

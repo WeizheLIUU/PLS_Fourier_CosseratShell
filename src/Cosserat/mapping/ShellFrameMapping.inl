@@ -578,9 +578,12 @@ void ShellFrameMapping<TIn, TOut>::apply(
 						   ? commonBasePose(commonBase, sample.rightRod)
 						   : dataVecInPos[endpoints.right0.model]->getValue()[endpoints.right0.index];
 		const auto &right1 = dataVecInPos[endpoints.right1.model]->getValue()[endpoints.right1.index];
-		const auto p0 = interpolateFrameCenter(left0, left1, sample.axialAlpha);
-		const auto p1 = interpolateFrameCenter(right0, right1, sample.axialAlpha);
-		out[i] = static_cast<SReal>(1.0 - sample.lambda) * p0 + static_cast<SReal>(sample.lambda) * p1;
+		const auto leftAxial = interpolateFrameTransform(
+			coordToSE3(left0), coordToSE3(left1), sample.axialAlpha);
+		const auto rightAxial = interpolateFrameTransform(
+			coordToSE3(right0), coordToSE3(right1), sample.axialAlpha);
+		out[i] = outCoordFromSE3Vector(
+			interpolateFrameTransform(leftAxial, rightAxial, sample.lambda).translation());
 	}
 
 	dataVecOutPos[0]->endEdit();

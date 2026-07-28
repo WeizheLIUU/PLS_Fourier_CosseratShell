@@ -47,6 +47,7 @@
 		const Vec6d massDiag = areaInertiaDiagonal();
 		const auto q = toSectionStrains(x, nRods, nSections);
 		const auto starts = rodStartPoses(q, bases, rodXNodes);
+		prepareTransverseCache(x, q, starts);
 		const auto &stripContexts = stripContextsCached(x, q);
 		const Eigen::Index r = rodDofCount();
 
@@ -57,8 +58,9 @@
 				continue;
 			const MatX6d z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
 			const MatX6d z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
-			const MatX6d zLeft = (1.0 - gp.lambda) * z0;
-			const MatX6d zRight = gp.lambda * z1;
+			const TransverseOperators ops = transverseOperatorsAt(q, starts, gp);
+			const MatX6d zLeft = z0 * ops.left.transpose();
+			const MatX6d zRight = z1 * ops.right.transpose();
 			MatX6d wLeft = zLeft;
 			MatX6d wRight = zRight;
 			for (int c = 0; c < 6; ++c) {
@@ -72,8 +74,10 @@
 
 			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
 			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
-			const Mat6d jLeft = (1.0 - gp.lambda) * baseVelocityJacobian(bases[left], stLeft.g);
-			const Mat6d jRight = gp.lambda * baseVelocityJacobian(bases[right], stRight.g);
+			const Mat6d rawJLeft = baseVelocityJacobian(bases[left], stLeft.g);
+			const Mat6d rawJRight = baseVelocityJacobian(bases[right], stRight.g);
+			const Mat6d jLeft = ops.left * rawJLeft;
+			const Mat6d jRight = ops.right * rawJRight;
 			const Mat6d weightedJLeft = gp.weight * M6 * jLeft;
 			const Mat6d weightedJRight = gp.weight * M6 * jRight;
 
@@ -212,6 +216,11 @@
 			MatX6d z0;
 			MatX6d z1;
 			Vec6d aZ = Vec6d::Zero();
+			MatX6d z0Dot;
+			MatX6d z1Dot;
+			TransverseOperators transverseOps;
+			Vec6d transverseZeta = Vec6d::Zero();
+			bool hasTransverseOps = false;
 			if (includeZDot && hasZetaDot) {
 				const auto &zetaDotLeft = (*velocityContext.zetaDotRodStarts)[left];
 				const auto &zetaDotRight = (*velocityContext.zetaDotRodStarts)[right];
@@ -225,21 +234,17 @@
 						zetaDotRight);
 				z0 = std::move(leftData.zeta);
 				z1 = std::move(rightData.zeta);
-				aZ.noalias() += (1.0 - gp.lambda) * leftData.zetaDot.transpose() * qdotLeft;
-				aZ.noalias() += gp.lambda * rightData.zetaDot.transpose() * qdotRight;
+				z0Dot = std::move(leftData.zetaDot);
+				z1Dot = std::move(rightData.zetaDot);
 			} else {
 				z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
 				z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
 			}
-			const MatX6d zLeft = (1.0 - gp.lambda) * z0;
-			const MatX6d zRight = gp.lambda * z1;
 
 			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
 			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
 			const Mat6d rawJLeft = baseVelocityJacobian(bases[left], stLeft.g);
 			const Mat6d rawJRight = baseVelocityJacobian(bases[right], stRight.g);
-			const Mat6d jLeft = (1.0 - gp.lambda) * rawJLeft;
-			const Mat6d jRight = gp.lambda * rawJRight;
 			const Eigen::VectorXd baseVelLeft =
 					baseVelocity.segment(static_cast<Eigen::Index>(6 * left), 6);
 			const Eigen::VectorXd baseVelRight =
@@ -247,17 +252,46 @@
 
 			const Vec6d etaLeftPoint = z0.transpose() * qdotLeft + rawJLeft * baseVelLeft;
 			const Vec6d etaRightPoint = z1.transpose() * qdotRight + rawJRight * baseVelRight;
+			MatX6d zLeft;
+			MatX6d zRight;
+			Mat6d jLeft;
+			Mat6d jRight;
+			{
+				transverseZeta = transverseLogAtCached(q, starts, gp);
+				const TransverseOperators baseOps = transverseOperatorsAt(q, starts, gp);
+				const Mat6d &Aminus = baseOps.Aminus;
+				Vec6d zetaDot = Vec6d::Zero();
+				if (includeZDot && hasZetaDot)
+					zetaDot = baseOps.Jinv
+						* (etaRightPoint - Aminus * etaLeftPoint);
+				transverseOps = includeZDot && hasZetaDot
+					? transverseOperatorsDirectional(baseOps, transverseZeta, zetaDot)
+					: baseOps;
+				hasTransverseOps = true;
+				zLeft = z0 * transverseOps.left.transpose();
+				zRight = z1 * transverseOps.right.transpose();
+				jLeft = transverseOps.left * rawJLeft;
+				jRight = transverseOps.right * rawJRight;
+				if (includeZDot && hasZetaDot) {
+					const MatX6d zLeftDot = z0Dot * transverseOps.left.transpose() + z0 * transverseOps.leftDot.transpose();
+					const MatX6d zRightDot = z1Dot * transverseOps.right.transpose() + z1 * transverseOps.rightDot.transpose();
+					aZ.noalias() += zLeftDot.transpose() * qdotLeft + zRightDot.transpose() * qdotRight;
+					aZ.noalias() += transverseOps.leftDot * (rawJLeft * baseVelLeft)
+						+ transverseOps.rightDot * (rawJRight * baseVelRight);
+				}
+			}
 			Vec6d eta = zLeft.transpose() * qdotLeft
 					  + zRight.transpose() * qdotRight
 					  + jLeft * baseVelLeft
 					  + jRight * baseVelRight;
 			if (includeZDot) {
-				aZ.noalias() += (1.0 - gp.lambda)
-							  * baseVelocityJacobianDotTimesVelocity(
-									  bases[left], stLeft.g, etaLeftPoint, baseVelLeft);
-				aZ.noalias() += gp.lambda
-							  * baseVelocityJacobianDotTimesVelocity(
-									  bases[right], stRight.g, etaRightPoint, baseVelRight);
+				const Vec6d rawJDotLeft = baseVelocityJacobianDotTimesVelocity(
+						bases[left], stLeft.g, etaLeftPoint, baseVelLeft);
+				const Vec6d rawJDotRight = baseVelocityJacobianDotTimesVelocity(
+						bases[right], stRight.g, etaRightPoint, baseVelRight);
+				if (hasTransverseOps) {
+					aZ.noalias() += transverseOps.left * rawJDotLeft + transverseOps.right * rawJDotRight;
+				}
 			}
 
 			Vec6d generalized = Vec6d::Zero();
@@ -290,6 +324,7 @@
 			return;
 		const auto q = toSectionStrains(x, nRods, nSections);
 		const auto starts = rodStartPoses(q, bases, rodXNodes);
+		prepareTransverseCache(x, q, starts);
 		const auto &stripContexts = stripContextsCached(x, q);
 
 		if (enableConvectiveInertia && (!velocityIsZero(v, x.size()) || baseVelocity.squaredNorm() != 0.0)) {
@@ -334,8 +369,11 @@
 			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
 
-			const MatX6d zLeft = (1.0 - gp.lambda) * zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
-			const MatX6d zRight = gp.lambda * zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
+			const MatX6d z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
+			const MatX6d z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
+			const TransverseOperators ops = transverseOperatorsAt(q, starts, gp);
+				const MatX6d zLeft = z0 * ops.left.transpose();
+				const MatX6d zRight = z1 * ops.right.transpose();
 			const Transform pose = shellPose(q, starts, gp);
 			Vec6d bodyAcceleration = Vec6d::Zero();
 			bodyAcceleration.template segment<3>(3) = pose.R.transpose() * spatialGravity;
@@ -343,8 +381,10 @@
 
 			const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
 			const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
-			const Mat6d jLeft = (1.0 - gp.lambda) * baseVelocityJacobian(bases[left], stLeft.g);
-			const Mat6d jRight = gp.lambda * baseVelocityJacobian(bases[right], stRight.g);
+			const Mat6d rawJLeft = baseVelocityJacobian(bases[left], stLeft.g);
+			const Mat6d rawJRight = baseVelocityJacobian(bases[right], stRight.g);
+			const Mat6d jLeft = ops.left * rawJLeft;
+			const Mat6d jRight = ops.right * rawJRight;
 
 			qForce.segment(static_cast<Eigen::Index>(left) * r, r).noalias() +=
 					gp.weight * zLeft * bodyWrench;
@@ -386,11 +426,13 @@
 		const Eigen::VectorXd qdot = toVector(v, x.size());
 		const Mat6d M6 = areaInertiaMatrix();
 		const auto q = toSectionStrains(x, nRods, nSections);
+		const StartPoses starts = rodStartPoses(q, rodBases, rodXNodes);
+		prepareTransverseCache(x, q, starts);
 		const auto &stripContexts = stripContextsCached(x, q);
 		const auto velocityContexts = buildStripVelocityContexts(q, qdot, stripContexts);
 		if (shouldUseParallelAssembly())
-			return assembleConvectiveParallel(q, stripContexts, velocityContexts, M6);
-		addConvectiveRange(c, q, stripContexts, velocityContexts, M6, 0, gaussPoints.size());
+			return assembleConvectiveParallel(q, starts, stripContexts, velocityContexts, M6);
+		addConvectiveRange(c, q, starts, stripContexts, velocityContexts, M6, 0, gaussPoints.size());
 		return c;
 	}
 

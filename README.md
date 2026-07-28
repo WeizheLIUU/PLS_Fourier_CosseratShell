@@ -1,85 +1,115 @@
-# Cosserat Plugin
+# Cosserat Shell for SOFA
 
-[![Gitter](https://img.shields.io/badge/chat-on_Gitter-ff69b4.svg)](https://app.gitter.im/#/room/#sofa-framework_cosserat-needle-insertion:gitter.im)
-[![Support](https://img.shields.io/badge/support-on_GitHub_Discussions-blue.svg)](https://github.com/sofa-framework/sofa/discussions/categories/cosserat)
-![download](https://img.shields.io/github/downloads/SofaDefrost/Cosserat/total.svg)
-![forks](https://img.shields.io/github/forks/SofaDefrost/Cosserat.svg)
-![stars](https://img.shields.io/github/stars/SofaDefrost/Cosserat.svg)
+This repository contains a rod-based Cosserat shell implementation for SOFA.
+The shell is assembled from several Cosserat rods arranged along the transverse
+direction. Each rod is represented by `Rigid3d` frames and piecewise-constant
+Cosserat strain states. Adjacent rods define shell strips, which are integrated
+at shell Gauss points.
 
-## Overview
+The implementation supports open plates, custom rod layouts, semi-cylinders,
+and closed cylindrical shells. It provides analytical geometry, force, mass,
+mapping, gravity, collision, and visualization components for SOFA scenes.
 
-An open-source plugin compatible with the Sofa framework for simulating 1D objects. It enables modeling of rigid and flexible 1D entities such as rods, wires, or needles using Cosserat beam theory. You can create scenes in Python or XML, or develop new C++ components. Contributions are welcome!
+## Repository Layout
 
-## Theory and Background
+```text
+Cosserat/
+├── src/Cosserat/       C++ SOFA plugin implementation
+├── cosserat_shell/     Complete Cosserat shell Python package and docs
+│   ├── shell_scene/    Shared Python scene library
+│   ├── example/        Directly runnable shell scenes
+│   ├── benchmark/      Benchmark scenes, runners, plots, and outputs
+│   ├── getting_started/ Minimal shell tutorials
+│   └── doc/            Validation and benchmark documentation
+├── scripts/             Cable and standalone utilities
+├── examples/            Existing rod and Lie-group examples
+└── tests/               Plugin and Python tests
+```
 
-The Cosserat model simulates deformation of robot bodies with rod-like geometry and mechanical properties. It replicates nonlinear deformations including bending, torsion, extension, and shearing.
+## Shell Components
 
-Key feature: Each material point is treated as a rigid body with 6 degrees of freedom (3 translations + 3 rotations), unlike traditional models that treat points as particles with 3 translations.
+- `ShellHookeLawForceField`: shell elastic energy, internal force, and tangent
+  assembly at Gauss points.
+- `CosseratMass`: configuration-dependent shell mass, inertia, consistent
+  gravity, and convective inertia contributions.
+- `Frames2StrainCosseratMapping`: analytical frame-to-strain conversion.
+- `Strain2RigidCosseratMapping`: strain-to-frame rod reconstruction.
+- `ShellFrameMapping`: frame-based surface interpolation for open and custom
+  shell layouts.
+- `ShellGaussPointMapping`: shell surface reconstruction from shell states.
+- Shell collision mappings and collision helpers for triangle, line, and point
+  collision models.
 
-This creates a framework similar to articulated solids, where relative positions are defined by strain states. Ideal for modeling concentric tube robots, cable-actuated continuum robots, or pneumatic soft robots with constant cross-sections.
+The shell does not use `BeamHookeLawForceField` as its constitutive model. The
+rod frames provide the mechanical state, while shell energy and inertia are
+assembled from the interpolated strip kinematics.
 
-For theoretical details: [Theory](examples/python3/tutorial/Writerside/topics/Theory.md)
+## Run an Example
 
-## Features
+Use the SOFA binary from the build directory:
 
-### Piece-wise Constant Strain (PCS)
-Based on:
-- **Discrete cosserat approach for soft robot dynamics: A new piece-wise constant strain model with torsion and shears** [Link](https://ieeexplore.ieee.org/document/7759808)
-- **Coupling numerical deformable models in global and reduced coordinates for the simulation of the direct and inverse kinematics of Soft Robots** [Link](https://hal.archives-ouvertes.fr/hal-03192168/document)
+```bash
+cd /home/weizliu/sofa2/build
+./bin/runSofa ../external/Cosserat/cosserat_shell/example/Example_plate_gravity.py
+```
 
-<div align="center">
-  <a href="https://www.youtube.com/watch?v=qwzKAgw31pU"><img src="https://img.youtube.com/vi/qwzKAgw31pU/0.jpg" alt="Video demonstration"></a>
-</div>
+Other useful scenes include:
 
-### Piece-wise Non-constant Strain
-Allows strain to vary continuously within each beam section, enabling more accurate modeling of complex deformations compared to the constant strain assumption. Useful for beams with varying material properties or under non-uniform loads.
+```text
+cosserat_shell/example/Example_cylinder_gravity.py
+cosserat_shell/example/Example_cylinder_twist.py
+cosserat_shell/example/Example_plate_wings.py
+cosserat_shell/example/Example_plate_sphere_with_collision.py
+cosserat_shell/example/Example_Paper_airplane_with_cable.py
+cosserat_shell/example/Example_shell_gripper_with_cable.py
+cosserat_shell/example/Example_vine_robot.py
+```
 
-### DCM with Plastic Model
-Extends the Discrete Cosserat Model to include plastic behavior, simulating permanent deformations in materials that exceed elastic limits. This is essential for modeling materials that undergo irreversible changes under stress.
+## Run a Benchmark
 
-## Use Cases and Applications
+```bash
+cd /home/weizliu/sofa2/build
+./bin/runSofa ../external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_moment.py
+```
 
-### Cochlear Implant Modeling
-Using Discrete Cosserat Model (DCM):
+Benchmark scripts and their saved data are located in `cosserat_shell/benchmark/`. The
+dynamic/static plate-gravity comparison can be reproduced with:
 
-| View 1 | View 2 | View 3 |
-|--------|--------|--------|
-| ![DCM Implant View 1](tutorial/images/multiSectionWithColorMap1.png) | ![DCM Implant View 2](tutorial/images/multiSectionWithColorMap2.png) | ![DCM Implant View 3](tutorial/images/multiSectionWithColorMap3.png) |
+```bash
+cd /home/weizliu/sofa2
+python3 external/Cosserat/cosserat_shell/benchmark/compare_plate_gravity_dynamic_static.py
+```
 
-### Cable Modeling for Deformable Robot Control
+Saved figures and JSON files are written to:
 
-| Soft Gripper Simulation | Model Convergence Study |
-|-------------------------|-------------------------|
-| ![Soft Gripper](tutorial/images/cosseratgripper_2.png) | ![Convergence Study](tutorial/images/tenCossseratSections.png) |
+```text
+cosserat_shell/benchmark/benchmark_outputs/
+```
 
-### Actuation Examples
+## Documentation
 
-| Cable Actuation 1 | Cable Actuation 2 | Cable Actuation 3 |
-|-------------------|-------------------|-------------------|
-| ![Actuation 1](tutorial/images/actuationConstraint_2.png) | ![Actuation 2](tutorial/images/circleActuationConstraint.png) | ![Actuation 3](tutorial/images/actuationConstraint_1.png) |
+- `cosserat_shell/COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md`: shell kinematics,
+  constitutive law, dynamics, SOFA integration, mappings, and collision.
+- `cosserat_shell/getting_started/`: minimal tutorials for geometry, strain, energy, and
+  dynamics.
+- `cosserat_shell/doc/BENCHMARK_VALIDATION.md`: benchmark setup, reference data, and
+  comparison procedures.
+- `cosserat_shell/PROJECT_CONTEXT.md`: project-level implementation context for continued
+  development and manuscript work.
 
-### Animation Examples
+## Build and Test
 
-| Example 1 | Example 2 | Example 3 |
-|-----------|-----------|-----------|
-| ![PCS Example 1](tutorial/images/example1.gif) | ![PCS Example 2](tutorial/images/example2.gif) | ![PCS Example 3](tutorial/images/example3.gif) |
+Build the plugin from the main SOFA build directory, then verify that the
+plugin is available as `libCosserat.so`. Python scene syntax can be checked
+without launching SOFA:
 
-### Tripod with Bending Sensors
-![Tripod Sensor](tutorial/images/tripod_sensor.png)
+```bash
+find external/Cosserat/cosserat_shell/example external/Cosserat/cosserat_shell/benchmark \
+     external/Cosserat/cosserat_shell/getting_started -maxdepth 1 -type f -name '*.py' -print0 \
+  | xargs -0 python3 -m py_compile
+```
 
-## Getting Started
-
-Follow the tutorial: [Cosserat Tutorial](tutorial/text/cosserat_tutorial.md)
-
-## Publications
-
-1. **Discrete cosserat approach for soft robot dynamics: A new piece-wise constant strain model with torsion and shears**  
-   [IEEE Link](https://ieeexplore.ieee.org/document/7759808)
-
-2. **Coupling numerical deformable models in global and reduced coordinates for the simulation of the direct and the inverse kinematics of Soft Robots**  
-   [IEEE Link](https://ieeexplore.ieee.org/abstract/document/9362217)  
-   [PDF Download](https://hal.archives-ouvertes.fr/hal-03192168/document)
-
-## Contributing
-
-We welcome contributions! Please see our contribution guidelines and feel free to open issues or pull requests.
+The analytical shell implementation is intended to preserve the physical
+model when changing scene resolution, visualization sampling, or solver
+settings. Benchmark results should therefore be compared using the same
+geometry, material parameters, boundary conditions, and load path.

@@ -36,6 +36,19 @@
 		std::shared_ptr<const RodDirectionalTraceCache> zetaDotRodStarts;
 	};
 
+	struct TransverseOperators {
+		double lambda = 0.0;
+		Mat6d left = Mat6d::Identity();
+		Mat6d right = Mat6d::Zero();
+		Mat6d leftDot = Mat6d::Zero();
+		Mat6d rightDot = Mat6d::Zero();
+		Mat6d Aminus = Mat6d::Identity();
+		Mat6d Alambda = Mat6d::Identity();
+		Mat6d Jinv = Mat6d::Identity();
+		Mat6d Jlambda = Mat6d::Identity();
+		Mat6d T = Mat6d::Zero();
+	};
+
 	unsigned int nRods = 0;
 	unsigned int nSections = 0;
 		bool closed = true;
@@ -44,13 +57,14 @@
 	double width = 0.10;
 	std::string geometryMode = "cylinder";
 	std::vector<double> basePositions;
+	std::vector<double> baseRotations;
 	double density = 1.0;
 	double thickness = 0.01;
 	double drillingAlpha = 0.05;
 	double massScale = 80.0;
 	bool enableConvectiveInertia = true;
 	bool enableConsistentGravity = false;
-	bool exactRecursiveKinematics = false;
+	static constexpr bool strictTransverseSE3 = true;
 	bool includeZDot = true;
 	bool includeAd = true;
 	bool parallelAssembly = true;
@@ -76,11 +90,125 @@
 	VecCoord firstStripCacheX;
 	std::vector<StripAssemblyContext> firstStripCache;
 	RodFirstTraceCache firstRodTraceCache;
+	bool transverseCacheValid = false;
+	VecCoord transverseCacheX;
+	StartPoses transverseCacheStarts;
+	std::vector<Vec6d> transverseLogCache;
+	std::vector<TransverseOperators> transverseOperatorCache;
 
 		std::size_t stateEntryCount() const { return static_cast<std::size_t>(nRods) * nSections; }
 		std::size_t qSize() const { return stateEntryCount() * 6; }
 		Eigen::Index rodDofCount() const { return static_cast<Eigen::Index>(nSections * 6); }
 	unsigned int stripCount() const { return closed ? nRods : (nRods > 0 ? nRods - 1 : 0); }
+
+	TransverseOperators transverseOperators(const Vec6d &zeta,
+											const double lambda,
+											const Vec6d *zetaDot = nullptr) const
+	{
+		TransverseOperators result;
+		result.lambda = lambda;
+		result.Aminus = adjointSE3(inverseTransform(se3Exp(zeta, 1.0)));
+		result.Alambda = adjointSE3(inverseTransform(se3Exp(zeta, lambda)));
+		result.Jinv = rightJacobianSE3(zeta).inverse();
+		result.Jlambda = rightJacobianSE3(lambda * zeta);
+		result.T = lambda * result.Jlambda * result.Jinv;
+		result.left = result.Alambda - result.T * result.Aminus;
+		result.right = result.T;
+
+		if (zetaDot) {
+			const Mat6d dAminus = Cosserat::shell::adjointExpDirectionalSE3(zeta, -1.0, *zetaDot);
+			const Mat6d dAlambda = Cosserat::shell::adjointExpDirectionalSE3(zeta, -lambda, *zetaDot);
+			const Mat6d dJ = rightJacobianDirectionalSE3(zeta, *zetaDot);
+			const Mat6d dJinv = -result.Jinv * dJ * result.Jinv;
+			const Mat6d dJlambda = rightJacobianDirectionalSE3(lambda * zeta, lambda * (*zetaDot));
+			const Mat6d dT = lambda * (dJlambda * result.Jinv + result.Jlambda * dJinv);
+			result.leftDot = dAlambda - dT * result.Aminus - result.T * dAminus;
+			result.rightDot = dT;
+		}
+		return result;
+	}
+
+	TransverseOperators transverseOperatorsDirectional(const TransverseOperators &base,
+															const Vec6d &zeta,
+															const Vec6d &zetaDot) const
+	{
+		TransverseOperators result = base;
+		const Mat6d dAminus = Cosserat::shell::adjointExpDirectionalSE3(zeta, -1.0, zetaDot);
+		const Mat6d dAlambda = Cosserat::shell::adjointExpDirectionalSE3(zeta, -base.lambda, zetaDot);
+		const Mat6d dJ = rightJacobianDirectionalSE3(zeta, zetaDot);
+		const Mat6d dJinv = -base.Jinv * dJ * base.Jinv;
+		const Mat6d dJlambda = rightJacobianDirectionalSE3(base.lambda * zeta, base.lambda * zetaDot);
+		const Mat6d dT = base.lambda * (dJlambda * base.Jinv + base.Jlambda * dJinv);
+		result.leftDot = dAlambda - dT * base.Aminus - base.T * dAminus;
+		result.rightDot = dT;
+		return result;
+	}
+
+	void prepareTransverseCache(const VecCoord &x, const SectionStrains &q,
+								const StartPoses &starts)
+	{
+		bool sameStarts = transverseCacheStarts.size() == starts.size();
+		if (sameStarts) {
+			for (std::size_t rod = 0; rod < starts.size() && sameStarts; ++rod) {
+				if (transverseCacheStarts[rod].size() != starts[rod].size()) {
+					sameStarts = false;
+					break;
+				}
+				for (std::size_t sec = 0; sec < starts[rod].size(); ++sec)
+					if (!transverseCacheStarts[rod][sec].R.isApprox(starts[rod][sec].R, 0.0)
+						|| !transverseCacheStarts[rod][sec].r.isApprox(starts[rod][sec].r, 0.0)) {
+						sameStarts = false;
+						break;
+					}
+				}
+		}
+		if (transverseCacheValid && sameStarts && Cosserat::shell::sameVec6Coordinates(transverseCacheX, x))
+			return;
+		transverseLogCache.resize(gaussPoints.size());
+		transverseOperatorCache.resize(gaussPoints.size());
+		for (std::size_t i = 0; i < gaussPoints.size(); ++i) {
+			transverseLogCache[i] = transverseLogAt(q, starts, gaussPoints[i]);
+			transverseOperatorCache[i] = transverseOperators(transverseLogCache[i], gaussPoints[i].lambda);
+		}
+		transverseCacheX = x;
+		transverseCacheStarts = starts;
+		transverseCacheValid = true;
+	}
+
+	std::size_t gaussPointIndex(const GaussPoint &gp) const
+	{
+		return static_cast<std::size_t>(&gp - gaussPoints.data());
+	}
+
+	Vec6d transverseLogAtCached(const SectionStrains &q,
+									const StartPoses &starts,
+									const GaussPoint &gp) const
+	{
+		const std::size_t index = gaussPointIndex(gp);
+		if (transverseCacheValid && index < transverseLogCache.size())
+			return transverseLogCache[index];
+		return transverseLogAt(q, starts, gp);
+	}
+
+	TransverseOperators transverseOperatorsAt(const SectionStrains &q,
+											const StartPoses &starts,
+											const GaussPoint &gp) const
+	{
+		const std::size_t index = gaussPointIndex(gp);
+		if (transverseCacheValid && index < transverseOperatorCache.size())
+			return transverseOperatorCache[index];
+		return transverseOperators(transverseLogAt(q, starts, gp), gp.lambda);
+	}
+
+	Vec6d transverseLogAt(const SectionStrains &q,
+							const StartPoses &starts,
+							const GaussPoint &gp) const
+	{
+		const auto [left, right] = stripPair(gp.strip);
+		const RodState stLeft = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
+		const RodState stRight = rodStateAtSectionS(q, starts, right, gp.section, localS(gp, right));
+		return se3Log(multiply(inverseTransform(stLeft.g), stRight.g));
+	}
 
 	void configure(const CosseratMass<DataTypes> &owner)
 	{
@@ -93,13 +221,14 @@
 		closed = owner.d_closed.getValue() && !Cosserat::shell::isPlateGeometry(geometryMode);
 		const auto &basePosData = owner.d_basePositions.getValue();
 		basePositions.assign(basePosData.begin(), basePosData.end());
+		const auto &baseRotationData = owner.d_baseRotations.getValue();
+		baseRotations.assign(baseRotationData.begin(), baseRotationData.end());
 		density = static_cast<double>(owner.d_density.getValue());
 		thickness = static_cast<double>(owner.d_shellThickness.getValue());
 		drillingAlpha = static_cast<double>(owner.d_drillingAlpha.getValue());
 		massScale = static_cast<double>(owner.d_massScale.getValue());
 		enableConvectiveInertia = owner.d_enableConvectiveInertia.getValue();
 		enableConsistentGravity = owner.d_enableConsistentGravity.getValue();
-		exactRecursiveKinematics = owner.d_inertiaKinematics.getValue() == "exact_recursive";
 		includeZDot = owner.d_includeZDot.getValue();
 		includeAd = owner.d_includeAd.getValue();
 		parallelAssembly = owner.d_parallelAssembly.getValue();
@@ -113,7 +242,7 @@
 			nRods, nSections, length, owner.d_rodLengths.getValue());
 		rodXNodes = axial.nodes;
 		rodBases = Cosserat::shell::makeRodReferenceBases(
-			nRods, radius, width, basePositions, geometryMode, closed);
+			nRods, radius, width, basePositions, baseRotations, geometryMode, closed);
 		buildGaussPoints();
 		invalidateCaches();
 	}
@@ -145,6 +274,11 @@
 		firstStripCacheX.clear();
 		firstStripCache.clear();
 		firstRodTraceCache.clear();
+		transverseCacheValid = false;
+		transverseCacheX.clear();
+		transverseCacheStarts.clear();
+		transverseLogCache.clear();
+		transverseOperatorCache.clear();
 		}
 
 	std::size_t baseDofCount() const { return static_cast<std::size_t>(nRods) * 6; }

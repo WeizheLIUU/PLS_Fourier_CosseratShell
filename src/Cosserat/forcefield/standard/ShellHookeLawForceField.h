@@ -86,14 +86,13 @@ protected:
 	sofa::Data<std::string> d_geometryMode;
 	sofa::Data<Real> d_width;
 	sofa::Data<sofa::type::vector<Real>> d_basePositions;
+	sofa::Data<sofa::type::vector<Real>> d_baseRotations;
 	sofa::Data<bool> d_closed;
 	sofa::Data<Real> d_youngModulus;
 	sofa::Data<Real> d_poissonRatio;
 	sofa::Data<Real> d_shellThickness;
 	sofa::Data<Real> d_shearCorrection;
 	sofa::Data<Real> d_drillingCorrection;
-	sofa::Data<Real> d_axialKinematicScale;
-	sofa::Data<Real> d_transverseKinematicScale;
 	sofa::Data<std::string> d_constitutiveModel;
 	sofa::Data<bool> d_cacheTangentOnForce;
 	sofa::Data<bool> d_parallelAssembly;

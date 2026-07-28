@@ -287,10 +287,82 @@
 		const Vec3d r1 = state.right.g.r;
 		const Vec6d xi0 = state.left.xi;
 		const Vec6d xi1 = state.right.xi;
+		const Eigen::Index sectionBase = static_cast<Eigen::Index>(state.section * 6);
+		Mat12x B = Mat12x::Zero(12, 2 * prefixRows);
+
+		const auto setCurrentSectionDirection = [&](const Eigen::Index local, Vec3d &dk, Vec3d &dG) {
+			dk.setZero();
+			dG.setZero();
+			const Eigen::Index offset = local - sectionBase;
+			if (offset >= 0 && offset < 3)
+				dk[static_cast<int>(offset)] = 1.0;
+			else if (offset >= 3 && offset < 6)
+				dG[static_cast<int>(offset - 3)] = 1.0;
+		};
+
 		const Vec3d k0 = xi0.template segment<3>(0);
 		const Vec3d G0 = xi0.template segment<3>(3);
 		const Vec3d k1 = xi1.template segment<3>(0);
 		const Vec3d G1 = xi1.template segment<3>(3);
+
+		if (strictTransverseSE3) {
+			const Transform relative = multiply(inverseTransform(state.left.g), state.right.g);
+			const Vec6d transverseLog = se3Log(relative);
+			const Mat6d relativeInverseAdjoint = adjointSE3(inverseTransform(relative));
+			const Mat6d logJacobianInverse = rightJacobianSE3(transverseLog).inverse();
+			const Mat6d geodesicInverseAdjoint = adjointExpSE3(transverseLog, -state.lambda);
+			const Mat6d geodesicJacobian = rightJacobianSE3(state.lambda * transverseLog);
+			const Vec6d transverseLogX = logJacobianInverse * (xi1 - relativeInverseAdjoint * xi0);
+
+			const auto fillStrictColumn = [&](const Eigen::Index col,
+												 const Vec6d &endpoint0,
+												 const Vec6d &endpoint1,
+												 const Vec6d &dXi0,
+												 const Vec6d &dXi1) {
+				const Vec6d dRelative = endpoint1 - relativeInverseAdjoint * endpoint0;
+				const Vec6d dTransverseLog = logJacobianInverse * dRelative;
+				const Vec6d dRelativeAdjointXi0 = Cosserat::shell::adjointExpDirectionalActionSE3(
+					transverseLog, -1.0, dTransverseLog, xi0);
+				const Vec6d dJacobianTimesTransverseLogX = Cosserat::shell::rightJacobianDirectionalActionSE3(
+					transverseLog, dTransverseLog, transverseLogX);
+				const Vec6d dTransverseLogX = -logJacobianInverse * dJacobianTimesTransverseLogX
+					+ logJacobianInverse * (dXi1 - dRelativeAdjointXi0 - relativeInverseAdjoint * dXi0);
+				const Vec6d dGeodesicAdjointXi0 = Cosserat::shell::adjointExpDirectionalActionSE3(
+					transverseLog, -state.lambda, dTransverseLog, xi0);
+				const Vec6d dGeodesicJacobianTimes = Cosserat::shell::rightJacobianDirectionalActionSE3(
+					state.lambda * transverseLog,
+					state.lambda * dTransverseLog,
+					state.lambda * transverseLogX);
+				const Vec6d dXi1Geodesic = dGeodesicAdjointXi0
+					+ geodesicInverseAdjoint * dXi0
+					+ dGeodesicJacobianTimes
+					+ geodesicJacobian * (state.lambda * dTransverseLogX);
+				const Vec6d dXi2 = dTransverseLog / state.h;
+				B.col(col) << dXi1Geodesic, dXi2;
+			};
+
+			for (Eigen::Index j = 0; j < prefixRows; ++j) {
+				const Vec6d endpoint0 = z0.zeta.template block<1, 6>(j, 0).transpose();
+				Vec6d dXi0 = Vec6d::Zero();
+				Vec6d dXi1 = Vec6d::Zero();
+				Vec3d dk0 = Vec3d::Zero();
+				Vec3d dG0 = Vec3d::Zero();
+				setCurrentSectionDirection(j, dk0, dG0);
+				dXi0 << dk0, dG0;
+				fillStrictColumn(j, endpoint0, Vec6d::Zero(), dXi0, dXi1);
+			}
+			for (Eigen::Index j = 0; j < prefixRows; ++j) {
+				const Vec6d endpoint1 = z1.zeta.template block<1, 6>(j, 0).transpose();
+				Vec6d dXi0 = Vec6d::Zero();
+				Vec6d dXi1 = Vec6d::Zero();
+				Vec3d dk1 = Vec3d::Zero();
+				Vec3d dG1 = Vec3d::Zero();
+				setCurrentSectionDirection(j, dk1, dG1);
+				dXi1 << dk1, dG1;
+				fillStrictColumn(prefixRows + j, Vec6d::Zero(), endpoint1, dXi0, dXi1);
+			}
+			return B;
+		}
 
 		const Mat3d C = R0.transpose() * R1;
 		const Vec3d theta = so3Log(C);
@@ -312,19 +384,7 @@
 		const Vec3d Atmvec = At * mvec;
 		const Vec3d Atnvec = At * nvec;
 		const double invH = 1.0 / state.h;
-		const Eigen::Index sectionBase = static_cast<Eigen::Index>(state.section * 6);
 		const Vec3d zero = Vec3d::Zero();
-		Mat12x B = Mat12x::Zero(12, 2 * prefixRows);
-
-		const auto setCurrentSectionDirection = [&](const Eigen::Index local, Vec3d &dk, Vec3d &dG) {
-			dk.setZero();
-			dG.setZero();
-			const Eigen::Index offset = local - sectionBase;
-			if (offset >= 0 && offset < 3)
-				dk[static_cast<int>(offset)] = 1.0;
-			else if (offset >= 3 && offset < 6)
-				dG[static_cast<int>(offset - 3)] = 1.0;
-		};
 
 		const auto fillColumn = [&](const Eigen::Index col,
 									const Vec3d &omega0,

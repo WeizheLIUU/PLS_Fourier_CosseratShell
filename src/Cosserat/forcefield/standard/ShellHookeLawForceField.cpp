@@ -203,16 +203,14 @@ template<typename DataTypes>
 	, d_width(initData(&d_width, Real(0.10), "width", "Plate width used when geometryMode='plate'."))
 	, d_basePositions(initData(&d_basePositions, "basePositions",
 							   "Optional flat list [x0,y0,z0,x1,y1,z1,...] overriding generated rod base positions."))
+	, d_baseRotations(initData(&d_baseRotations, "baseRotations",
+								  "Optional flat row-major 3x3 rotation per rod [R00 ... R22]."))
 	, d_closed(initData(&d_closed, true, "closed", "Use periodic closing strip between last and first rod."))
 	, d_youngModulus(initData(&d_youngModulus, Real(2.0e4), "youngModulus", "Shell Young modulus."))
 	, d_poissonRatio(initData(&d_poissonRatio, Real(0.30), "poissonRatio", "Shell Poisson ratio."))
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_shearCorrection(initData(&d_shearCorrection, Real(5.0 / 6.0), "shearCorrection", "Transverse shear correction alpha_s."))
 	, d_drillingCorrection(initData(&d_drillingCorrection, Real(0.70), "drillingCorrection", "Drilling correction alpha_t."))
-	, d_axialKinematicScale(initData(&d_axialKinematicScale, Real(1.0), "axialKinematicScale",
-									 "Identification scale for the x/rod strain block; 1 keeps the physical isotropic constitutive law."))
-	, d_transverseKinematicScale(initData(&d_transverseKinematicScale, Real(1.0), "transverseKinematicScale",
-									 "Identification scale for the y/inter-rod strain block; 1 keeps the physical isotropic constitutive law."))
 	, d_constitutiveModel(initData(&d_constitutiveModel, std::string("six_parameter"), "constitutiveModel",
 									 "Constitutive matrix: 'legacy' or Python-compatible 'six_parameter'."))
 	, d_cacheTangentOnForce(initData(&d_cacheTangentOnForce, true, "cacheTangentOnForce",
@@ -222,7 +220,7 @@ template<typename DataTypes>
 	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 8u, "parallelAssemblyThreads",
 										 "Number of worker tasks for parallelAssembly; 0 uses all available hardware threads."))
 	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
-												"Minimum number of Gauss points before parallelAssembly is used."))
+											"Minimum number of Gauss points before parallelAssembly is used."))
 	, d_drawStrainEnergy(initData(&d_drawStrainEnergy, true, "drawStrainEnergy",
 								  "Draw shell strain energy density overlay when showForceFields is enabled."))
 	, d_drawColorQuantity(initData(&d_drawColorQuantity, std::string("strainNorm"), "drawColorQuantity",

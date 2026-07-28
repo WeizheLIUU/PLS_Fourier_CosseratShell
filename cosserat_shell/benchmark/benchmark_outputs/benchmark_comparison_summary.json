@@ -1,0 +1,86 @@
+{
+  "figure4": {
+    "benchmark": "Sze-Liu-Lo Figure 4 static",
+    "mesh": {
+      "radial_strips": 20,
+      "circumferential_sections": 20
+    },
+    "A": {
+      "max_relative_error": 0.12594172352493818,
+      "mean_relative_error": 0.0673431692368584,
+      "final_relative_error": 0.12594172352493818
+    },
+    "B": {
+      "max_relative_error": 0.10175856332700009,
+      "mean_relative_error": 0.05422678837260605,
+      "final_relative_error": 0.10175856332700009
+    }
+  },
+  "figure4_shear_calibrated": {
+    "baseline": {
+      "A": {
+        "max_relative_error": 0.12594172352493818,
+        "mean_relative_error": 0.0673431692368584,
+        "final_relative_error": 0.12594172352493818
+      },
+      "B": {
+        "max_relative_error": 0.10175856332700009,
+        "mean_relative_error": 0.05422678837260605,
+        "final_relative_error": 0.10175856332700009
+      }
+    },
+    "shear_calibrated": {
+      "A": {
+        "max_relative_error": 0.0875366017229083,
+        "mean_relative_error": 0.04348200111939072,
+        "final_relative_error": 0.0875366017229083
+      },
+      "B": {
+        "max_relative_error": 0.06950157730584063,
+        "mean_relative_error": 0.0342133910767716,
+        "final_relative_error": 0.06950157730584063
+      }
+    }
+  },
+  "figure4_mesh_refinement_low_load": {
+    "range": [
+      0.025,
+      0.3
+    ],
+    "fine_mesh": {
+      "radial_strips": 10,
+      "circumferential_sections": 80
+    },
+    "A": {
+      "max_relative_error": 0.003540810104056643,
+      "mean_relative_error": 0.002490894185473364,
+      "final_relative_error": 0.003540810104056643
+    },
+    "B": {
+      "max_relative_error": 0.003200919164406757,
+      "mean_relative_error": 0.002330059076444217,
+      "final_relative_error": 0.0027404466804989308
+    }
+  },
+  "figure4_mesh_refinement_progress": {
+    "range": [
+      0.025,
+      0.5
+    ],
+    "accepted_points": 20,
+    "fine_mesh": {
+      "radial_strips": 10,
+      "circumferential_sections": 80
+    },
+    "A": {
+      "max_relative_error": 0.004647809119089018,
+      "mean_relative_error": 0.002967697903211996,
+      "final_relative_error": 0.004647809119089018
+    },
+    "B": {
+      "max_relative_error": 0.0035471537436925393,
+      "mean_relative_error": 0.002477860332482292,
+      "final_relative_error": 0.0035471537436925393
+    }
+  }
+}

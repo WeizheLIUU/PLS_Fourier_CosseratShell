@@ -152,7 +152,7 @@ inline RodAxialDiscretization makeRodAxialDiscretization(const unsigned int nRod
 
 template<class Values>
 inline std::vector<Transform> makeRodReferenceBases(const unsigned int nRods,
-															 const double radius,
+																								 const double radius,
 															 const double width,
 															 const Values &flatPositions,
 															 const std::string &geometryMode,
@@ -166,6 +166,34 @@ inline std::vector<Transform> makeRodReferenceBases(const unsigned int nRods,
 		bases[rod].r = positions[rod];
 	}
 	return bases;
+}
+
+// Optional explicit reference rotations are useful for non-extruded shells,
+// for example an annular plate whose rods follow radial lines.  The existing
+// generated geometry remains unchanged when the list is empty or malformed.
+template<class Values, class RotationValues>
+inline std::vector<Transform> makeRodReferenceBases(const unsigned int nRods,
+																								 const double radius,
+																								 const double width,
+																								 const Values &flatPositions,
+																								 const RotationValues &flatRotations,
+																								 const std::string &geometryMode,
+																								 const bool closed)
+{
+		auto bases = makeRodReferenceBases(nRods, radius, width, flatPositions, geometryMode, closed);
+		const std::size_t required = bases.size() * 9;
+		if (flatRotations.size() < required)
+			return bases;
+		for (std::size_t rod = 0; rod < bases.size(); ++rod) {
+			Mat3d R;
+			for (std::size_t row = 0; row < 3; ++row)
+				for (std::size_t col = 0; col < 3; ++col)
+					R(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(col)) =
+						static_cast<double>(flatRotations[9 * rod + 3 * row + col]);
+			if (R.allFinite() && std::abs(R.determinant()) > 1.0e-8)
+				bases[rod].R = R;
+		}
+		return bases;
 }
 
 inline Mat3d hat3(const Vec3d &v)
@@ -238,6 +266,29 @@ inline Transform inverseTransform(const Transform &g)
 	out.R = g.R.transpose();
 	out.r = -(out.R * g.r);
 	return out;
+}
+
+// Logarithm compatible with se3Exp: [angular, linear] ordering and
+// translation V(omega) * rho.  This is used by the optional exact transverse
+// shell interpolation uses the exact SE(3) geodesic path.
+inline Vec6d se3Log(const Transform &g)
+{
+	const Vec3d omega = so3Log(g.R);
+	const Mat3d W = hat3(omega);
+	const double theta = omega.norm();
+	Mat3d VInv;
+	if (theta < 1.0e-10) {
+		VInv = Mat3d::Identity() - 0.5 * W + (1.0 / 12.0) * W * W;
+	} else {
+		const double sine = std::sin(theta);
+		const double cosine = std::cos(theta);
+		const double coefficient = 1.0 / (theta * theta)
+			- (1.0 + cosine) / (2.0 * theta * sine);
+		VInv = Mat3d::Identity() - 0.5 * W + coefficient * W * W;
+	}
+	Vec6d result;
+	result << omega, VInv * g.r;
+	return result;
 }
 
 inline Transform se3Exp(const Vec6d &xi, const double x)

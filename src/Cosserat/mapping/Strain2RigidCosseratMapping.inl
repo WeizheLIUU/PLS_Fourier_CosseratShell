@@ -183,11 +183,8 @@ namespace Cosserat::mapping {
 	}
 
 	// Build the complete differential of the physical PCS reconstruction once.
-	// The previous implementation rebuilt every rod twice for each scalar DOF by
-	// finite differences.  Besides being expensive, that used a different
-	// kinematic exponential than the shell mass and force field.  Here a section
-	// perturbation is propagated with the same right SE(3) Jacobian used by the
-	// shell assembly:
+	// A section perturbation is propagated with the same right SE(3) Jacobian used
+	// by the shell assembly:
 	//   delta g(s) = g(s) hat(s Jr(s xi) delta xi).
 	template<class TIn1, class TIn2, class TOut>
 	void Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::physicalFrameJacobian(

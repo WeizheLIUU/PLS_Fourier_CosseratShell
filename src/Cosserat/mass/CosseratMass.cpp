@@ -42,7 +42,6 @@ using Mat3d = Eigen::Matrix3d;
 using Mat6d = Eigen::Matrix<double, 6, 6>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
-using AdCache = std::vector<std::vector<Mat6d>>;
 using RodState = Cosserat::shell::RodState;
 using SectionStrains = Cosserat::shell::SectionStrains;
 using StartPoses = Cosserat::shell::StartPoses;
@@ -115,14 +114,13 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_width(initData(&d_width, Real(0.10), "width", "Plate width used when geometryMode='plate'."))
 	, d_basePositions(initData(&d_basePositions, "basePositions",
 							   "Optional flat list [x0,y0,z0,x1,y1,z1,...] overriding generated rod base positions."))
+	, d_baseRotations(initData(&d_baseRotations, "baseRotations",
+								  "Optional flat row-major 3x3 rotation per rod [R00 ... R22]."))
 	, d_closed(initData(&d_closed, true, "closed", "Use periodic closing strip between last and first rod."))
 	, d_density(initData(&d_density, Real(1.0), "density", "Shell material density used by the shell area inertia."))
 	, d_shellThickness(initData(&d_shellThickness, Real(0.01), "shellThickness", "Shell thickness."))
 	, d_drillingAlpha(initData(&d_drillingAlpha, Real(0.05), "drillingAlpha", "Drilling inertia coefficient."))
 	, d_massScale(initData(&d_massScale, Real(80.0), "massScale", "Scalar multiplier for the zeta-projected mass."))
-	, d_inertiaKinematics(initData(&d_inertiaKinematics, std::string("exact_recursive"), "inertiaKinematics",
-								  "Inertial kinematics: 'exact_recursive' (exact SE(3) adjoint/right-Jacobian recursion) or "
-								  "'taylor1_zeta' (first-order approximation)."))
 	, d_enableConsistentGravity(initData(&d_enableConsistentGravity, false, "enableConsistentGravity",
 										 "Assemble root gravity with the same shell Gauss points, zeta Jacobian, and area inertia as the mass matrix."))
 	, d_enableConvectiveInertia(initData(&d_enableConvectiveInertia, true, "enableConvectiveInertia",
@@ -134,7 +132,7 @@ CosseratMass<DataTypes>::CosseratMass()
 	, d_parallelAssemblyThreads(initData(&d_parallelAssemblyThreads, 8u, "parallelAssemblyThreads",
 									 "Number of worker tasks for parallelAssembly; 0 uses all available hardware threads."))
 	, d_parallelAssemblyMinGaussPoints(initData(&d_parallelAssemblyMinGaussPoints, 64u, "parallelAssemblyMinGaussPoints",
-												"Minimum number of Gauss points before parallelAssembly is used."))
+										 "Minimum number of Gauss points before parallelAssembly is used."))
 	, d_useBaseFrameStatesInAssembly(initData(&d_useBaseFrameStatesInAssembly, false,
 											  "useBaseFrameStatesInAssembly",
 											  "Read linked Rigid3d base states when assembling coupled shell inertia."))
@@ -169,12 +167,6 @@ template<typename DataTypes>
 void CosseratMass<DataTypes>::init()
 {
 	Inherit::init();
-	if (d_inertiaKinematics.getValue() != "taylor1_zeta"
-		&& d_inertiaKinematics.getValue() != "exact_recursive") {
-		msg_warning() << "Unknown inertiaKinematics='" << d_inertiaKinematics.getValue()
-					  << "'; using 'exact_recursive'.";
-		d_inertiaKinematics.setValue("exact_recursive");
-	}
 	m_impl->configure(*this);
 	if (d_useBaseFrameStatesInAssembly.getValue()
 		&& d_assembleBaseFrameMass.getValue()

@@ -117,9 +117,7 @@
 		}
 
 		// The base coordinates are world translations and world rotations about
-		// each base centre.  Convert those variations to the body endpoint twists
-		// used by jacobianXiAnalyticCompact instead of recomputing every Gauss
-		// point by finite differences.
+		// each base centre. Convert them to body endpoint twists analytically.
 		Mat12x jacobianXiBaseAnalytic(const ShellState &state,
 										  const std::vector<Transform> &bases) const
 		{
@@ -135,6 +133,58 @@
 			const Vec3d G0 = state.left.xi.template segment<3>(3);
 			const Vec3d k1 = state.right.xi.template segment<3>(0);
 			const Vec3d G1 = state.right.xi.template segment<3>(3);
+
+			{
+				const Transform relative = multiply(inverseTransform(state.left.g), state.right.g);
+				const Vec6d transverseLog = se3Log(relative);
+				const Mat6d relativeInverseAdjoint = adjointSE3(inverseTransform(relative));
+				const Mat6d logJacobianInverse = rightJacobianSE3(transverseLog).inverse();
+				const Mat6d geodesicJacobian = rightJacobianSE3(state.lambda * transverseLog);
+				const Vec6d transverseLogX = logJacobianInverse
+					* (state.right.xi - relativeInverseAdjoint * state.left.xi);
+
+				const auto fillStrictBaseColumn = [&](const Eigen::Index col,
+														 const Vec6d &endpoint0,
+														 const Vec6d &endpoint1) {
+					const Vec6d dRelative = endpoint1 - relativeInverseAdjoint * endpoint0;
+					const Vec6d dTransverseLog = logJacobianInverse * dRelative;
+					const Vec6d dRelativeAdjointXi0 = Cosserat::shell::adjointExpDirectionalActionSE3(
+						transverseLog, -1.0, dTransverseLog, state.left.xi);
+					const Vec6d dJacobianTimesTransverseLogX = Cosserat::shell::rightJacobianDirectionalActionSE3(
+						transverseLog, dTransverseLog, transverseLogX);
+					const Vec6d dTransverseLogX = -logJacobianInverse * dJacobianTimesTransverseLogX
+						- logJacobianInverse * dRelativeAdjointXi0;
+					const Vec6d dGeodesicAdjointXi0 = Cosserat::shell::adjointExpDirectionalActionSE3(
+						transverseLog, -state.lambda, dTransverseLog, state.left.xi);
+					const Vec6d dGeodesicJacobianTimes = Cosserat::shell::rightJacobianDirectionalActionSE3(
+						state.lambda * transverseLog,
+						state.lambda * dTransverseLog,
+						state.lambda * transverseLogX);
+					const Vec6d dXi1Geodesic = dGeodesicAdjointXi0
+						+ dGeodesicJacobianTimes
+						+ geodesicJacobian * (state.lambda * dTransverseLogX);
+					const Vec6d dXi2 = dTransverseLog / state.h;
+					B.col(col) << dXi1Geodesic, dXi2;
+				};
+
+				for (int component = 0; component < 6; ++component) {
+					const Vec3d axis = Vec3d::Unit(component % 3);
+					Vec6d endpoint0 = Vec6d::Zero();
+					Vec6d endpoint1 = Vec6d::Zero();
+					if (component < 3) {
+						endpoint0.template segment<3>(3) = R0.transpose() * axis;
+						endpoint1.template segment<3>(3) = R1.transpose() * axis;
+					} else {
+						endpoint0.template segment<3>(0) = R0.transpose() * axis;
+						endpoint0.template segment<3>(3) = R0.transpose() * axis.cross(r0 - bases[state.leftRod].r);
+						endpoint1.template segment<3>(0) = R1.transpose() * axis;
+						endpoint1.template segment<3>(3) = R1.transpose() * axis.cross(r1 - bases[state.rightRod].r);
+					}
+					fillStrictBaseColumn(component, endpoint0, Vec6d::Zero());
+					fillStrictBaseColumn(6 + component, Vec6d::Zero(), endpoint1);
+				}
+				return B;
+			}
 			const Mat3d C = R0.transpose() * R1;
 			const Vec3d theta = so3Log(C);
 			const Vec3d lambdaTheta = state.lambda * theta;

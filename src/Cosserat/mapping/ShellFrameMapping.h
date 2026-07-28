@@ -13,6 +13,8 @@
 #include <sofa/type/RGBAColor.h>
 #include <sofa/type/vector.h>
 
+#include <string>
+
 namespace Cosserat::mapping {
 
 /**

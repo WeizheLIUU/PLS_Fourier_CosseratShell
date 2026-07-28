@@ -194,7 +194,11 @@ void ShellGaussPointMapping<TIn, TOut>::apply(
 			axial.nodes[right], sample.x * axial.lengths[right]);
 		const auto g0 = Cosserat::shell::rodStateAtSectionS(q, starts, left, leftSection, leftS).g;
 		const auto g1 = Cosserat::shell::rodStateAtSectionS(q, starts, right, rightSection, rightS).g;
-		const Cosserat::shell::Vec3d p = (1.0 - sample.lambda) * g0.r + sample.lambda * g1.r;
+		const auto relative = Cosserat::shell::multiply(
+			Cosserat::shell::inverseTransform(g0), g1);
+		const auto p = Cosserat::shell::multiply(
+			g0, Cosserat::shell::se3Exp(
+				Cosserat::shell::se3Log(relative), sample.lambda)).r;
 		out[i] = Cosserat::shell::vec3ToCoord<OutCoord>(p);
 	}
 

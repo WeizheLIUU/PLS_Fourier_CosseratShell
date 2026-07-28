@@ -572,68 +572,6 @@ namespace Cosserat::mapping {
 		void clearFrames() { m_frameProperties.clear(); }
 
 		/**
-		 * @brief Validates the accuracy of the Jacobian computation
-		 * @param tolerance Tolerance for numerical error
-		 * @return true if Jacobian is accurate within tolerance
-		 */
-		/**
-		 * @brief Validates the accuracy of the Jacobian computation
-		 * @param tolerance Tolerance for numerical error
-		 * @return true if Jacobian is accurate within tolerance
-		 */
-		bool validateJacobianAccuracy(double tolerance = 1e-6) const {
-			bool all_valid = true;
-
-			// Iterate over all sections to validate Jacobian for each
-			for (size_t i = 0; i < m_section_properties.size(); ++i) {
-				const auto &section = m_section_properties[i];
-				double curv_abs = section.getLength();
-				TangentVector strain = section.getStrainsVec();
-
-				// Analytical Jacobian (Tangent Exp Map)
-				// We need to compute it from scratch to verify the stored one or just verify the computation method
-				AdjointMatrix adjoint = section.getAdjoint();
-				AdjointMatrix analytical_jac;
-				computeTangExpImplementation(curv_abs, strain, analytical_jac);
-
-				// Numerical Jacobian (Finite Differences)
-				AdjointMatrix numerical_jac = AdjointMatrix::Zero();
-				double eps = 1e-7;
-
-				for (int k = 0; k < 6; ++k) {
-					TangentVector strain_plus = strain;
-					TangentVector strain_minus = strain;
-
-					strain_plus[k] += eps;
-					strain_minus[k] -= eps;
-
-					SE3Type g_plus = SE3Type::computeExp(strain_plus * curv_abs);
-					SE3Type g_minus = SE3Type::computeExp(strain_minus * curv_abs);
-
-					// Compute difference in tangent space
-					SE3Type g_diff = g_plus * g_minus.computeInverse();
-					TangentVector diff = g_diff.log();
-
-					numerical_jac.col(k) = diff / (2.0 * eps);
-				}
-
-				// Compare
-				double max_error = (analytical_jac - numerical_jac).cwiseAbs().maxCoeff();
-
-				if (max_error > tolerance) {
-					msg_warning() << "Jacobian accuracy check failed for section " << i << ". Max error: " << max_error;
-					all_valid = false;
-				}
-
-				// Also update stats if needed (optional)
-				// jacobian_performance_stats_.numerical_error = std::max(jacobian_performance_stats_.numerical_error,
-				// max_error);
-			}
-
-			return all_valid;
-		}
-
-		/**
 		 * @brief Génère une trajectoire détaillée avec les informations de section
 		 * @param num_points Nombre de points par section
 		 * @return Vecteur de SectionInfo interpolées
@@ -743,14 +681,12 @@ namespace Cosserat::mapping {
 
 		struct JacobianStats {
 			double computation_time = 0.0;
-			double numerical_error = 0.0;
 			int evaluations_count = 0;
 			int cache_hits = 0;
 			std::chrono::steady_clock::time_point start_time;
 
 			void reset() {
 				computation_time = 0.0;
-				numerical_error = 0.0;
 				evaluations_count = 0;
 				cache_hits = 0;
 			}

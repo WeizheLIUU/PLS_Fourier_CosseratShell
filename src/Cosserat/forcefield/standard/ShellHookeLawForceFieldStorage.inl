@@ -5,7 +5,9 @@
 	double radius = 0.05;
 	double width = 0.10;
 	std::string geometryMode = "cylinder";
+	static constexpr bool strictTransverseSE3 = true;
 	std::vector<double> basePositions;
+	std::vector<double> baseRotations;
 	Mat12d H = Mat12d::Zero();
 	std::vector<Mat12d> stripMaterialH;
 	std::vector<double> rodLengths;
