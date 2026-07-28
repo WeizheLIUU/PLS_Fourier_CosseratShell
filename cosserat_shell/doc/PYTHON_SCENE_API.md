@@ -366,6 +366,50 @@ collision tessellation only; it does not change shell energy or mass. A floor
 created with add_static_triangle_floor has its own static mechanical state,
 topology, collision model, and visual model.
 
+The contact-force transfer is a transpose-Jacobian operation. If a mapped
+collision point is $x_c(q)=\mathcal P_c(q)$, then
+
+$$
+\delta x_c=J_c(q)\,\delta q,
+\qquad
+Q_c=J_c(q)^T f_c.
+$$
+
+The implementation factors this as
+
+$$
+J_c=J_{c\leftarrow f}J_{f\leftarrow q},
+\qquad
+w_f=J_{c\leftarrow f}^T f_c,
+\qquad
+Q_c=J_{f\leftarrow q}^T w_f.
+$$
+
+`ShellFrameMapping::applyJT` performs the first transfer from collision-point
+forces to the adjacent Rigid3d frame wrenches. The frame-to-strain mapping
+performs the second transpose transfer to the reduced shell coordinates. A
+point force at local lever arm $\rho$ contributes the frame wrench
+
+$$
+w_f=\begin{bmatrix}f_f\\\rho\times f_f+m_f\end{bmatrix}.
+$$
+
+This is why the collision surface must be mapped to the same frame state that
+drives the shell. A visual mesh alone can be rendered but cannot receive a
+physical reaction. Gravity uses the same work-conjugate projection at the
+shell Gauss points; with quadrature weight $w_\gamma$ and surface mass density
+$\rho h$,
+
+$$
+Q_{\mathrm{gra}}
+=\sum_\gamma J_{x_\gamma q}^T
+\left(w_\gamma\rho h\,g\right).
+$$
+
+Consequently, gravity is distributed by shell mass and the current kinematic
+Jacobian, rather than by assigning duplicate uniform masses to displayed
+frames or collision vertices.
+
 ## 9. Native frame load
 
 ~~~python
@@ -438,4 +482,3 @@ collision groups and mapping links before changing shell stiffness.
 8. Add frame loads or collision models only after the mechanical chain loads.
 9. Run Python syntax validation and SOFA batch mode before interactive use.
 10. Record scene, plugin revision, parameters, and output files with every result.
-

@@ -1,10 +1,9 @@
-"""SOFA dynamics performance and gravity-convergence benchmark support.
+"""SOFA dynamics performance benchmark support.
 
 The benchmark uses the same analytical shell mechanics as the examples.  It
-only adds a controller that records step wall time, real-time factor, tip motion,
-and a velocity/displacement based settling criterion.
+only adds a controller that records step wall time and tip motion.
 
-The module is imported by the four benchmark scenes in this directory.  It is
+The module is imported by the three benchmark scenes in this directory.  It is
 not a second shell formulation and it does not replace the SOFA solver.
 """
 
@@ -67,14 +66,6 @@ def _norm(vector):
     return math.sqrt(sum(float(value) * float(value) for value in vector))
 
 
-def _percentile(values, fraction):
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    index = min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1))))
-    return float(ordered[index])
-
-
 def _profile_summary(profile):
     geometry = profile["geometry"]
     return {
@@ -111,7 +102,7 @@ def _profile_summary(profile):
 
 
 class DynamicsPerformanceRecorder(Sofa.Core.Controller):
-    """Record mechanics timing and gravity settling for one SOFA run.
+    """Record mechanics timing and tip motion for one SOFA run.
 
     The recorder is attached to the root node and receives animation begin/end
     events.  Step timing covers the SOFA animation step between those events.
@@ -125,8 +116,6 @@ class DynamicsPerformanceRecorder(Sofa.Core.Controller):
         profile,
         output_path,
         max_steps,
-        stable_window=40,
-        checkpoint_interval=25,
         *args,
         **kwargs,
     ):
@@ -137,15 +126,10 @@ class DynamicsPerformanceRecorder(Sofa.Core.Controller):
         self.profile = profile
         self.output_path = Path(output_path)
         self.max_steps = int(max_steps)
-        self.stable_window = int(stable_window)
-        self.checkpoint_interval = max(1, int(checkpoint_interval))
         self.step = 0
         self.step_start = None
         self.run_start = None
         self.previous_position = None
-        self.stable_steps = 0
-        self.convergence_step = None
-        self.convergence_wall_time = None
         self.step_wall_times = []
         self.simulation_times = []
         self.tip_positions = []
@@ -166,7 +150,6 @@ class DynamicsPerformanceRecorder(Sofa.Core.Controller):
         now = time.perf_counter()
         self.step += 1
         step_wall = now - self.step_start
-        elapsed_wall = now - self.run_start
         position = _xyz(self.tip_mo.position)
         velocity = _xyz(self.tip_mo.velocity)
         increment = (
@@ -183,55 +166,17 @@ class DynamicsPerformanceRecorder(Sofa.Core.Controller):
         self.tip_speeds.append(speed)
         self.tip_increments.append(increment)
 
-        settled = (
-            self.step >= int(self.profile["min_steps"])
-            and speed <= float(self.profile["velocity_tolerance"])
-            and increment <= float(self.profile["increment_tolerance"])
-        )
-        self.stable_steps = self.stable_steps + 1 if settled else 0
-        if self.convergence_step is None and self.stable_steps >= self.stable_window:
-            self.convergence_step = self.step - self.stable_window + 1
-            self.convergence_wall_time = elapsed_wall - sum(
-                self.step_wall_times[-self.stable_window:]
-            )
+        if self.step % 25 == 0 or self.step >= self.max_steps:
+            self._write()
 
-        if (
-            self.step % self.checkpoint_interval == 0
-            or self.convergence_step is not None
-            or self.step >= self.max_steps
-        ):
-            self._write(elapsed_wall)
-
-    def _write(self, elapsed_wall):
-        warmup = min(10, len(self.step_wall_times))
-        measured = self.step_wall_times[warmup:] or self.step_wall_times
-        convergence_simulation_time = (
-            self.convergence_step * float(self.profile["dt"])
-            if self.convergence_step is not None
-            else None
-        )
-        simulation_wall = float(elapsed_wall)
+    def _write(self):
+        measured = self.step_wall_times
         payload = {
             **_profile_summary(self.profile),
             "completed_steps": self.step,
             "max_steps": self.max_steps,
-            "converged": self.convergence_step is not None,
-            "convergence_step": self.convergence_step,
-            "convergence_simulation_time": convergence_simulation_time,
-            "convergence_wall_time": self.convergence_wall_time,
-            "stable_steps_at_write": self.stable_steps,
-            "simulation_wall_time": simulation_wall,
-            "real_time_factor": (
-                self.step * float(self.profile["dt"]) / simulation_wall
-                if simulation_wall > 0.0
-                else 0.0
-            ),
             "step_wall_ms": {
                 "mean": 1000.0 * sum(measured) / len(measured) if measured else 0.0,
-                "median": 1000.0 * _percentile(measured, 0.50),
-                "p95": 1000.0 * _percentile(measured, 0.95),
-                "min": 1000.0 * min(measured) if measured else 0.0,
-                "max": 1000.0 * max(measured) if measured else 0.0,
             },
             "tip_position": self.tip_positions[-1] if self.tip_positions else None,
             "tip_velocity": self.tip_speeds[-1] if self.tip_speeds else None,
@@ -438,8 +383,6 @@ def create_performance_scene(root, profile):
             profile,
             output_path,
             max_steps=profile["max_steps"],
-            stable_window=profile["stable_window"],
-            checkpoint_interval=profile["checkpoint_interval"],
         )
     )
     return root

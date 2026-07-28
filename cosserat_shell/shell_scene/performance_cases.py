@@ -4,7 +4,6 @@ The profiles intentionally mirror existing shell examples:
 
 * plate: regular open plate under gravity;
 * cylinder: closed cylindrical shell under gravity;
-* semi_cylinder: irregular custom rod layout;
 * complex_wing: tapered, swept custom wing layout.
 
 Only the recorder is new.  The shell kinematics, forcefield, mass, gravity
@@ -36,11 +35,6 @@ def _common(name, geometry, young_modulus, mass_scale, gravity, rayleigh_mass, r
         "clamp_stiffness": 1.0e10,
         "assembly_threads": 8,
         "assembly_min_gauss_points": 64,
-        "min_steps": 100,
-        "velocity_tolerance": 5.0e-4,
-        "increment_tolerance": 5.0e-6,
-        "stable_window": 40,
-        "checkpoint_interval": 25,
         "max_steps": 1200,
     }
 
@@ -58,29 +52,13 @@ def make_performance_case(name):
 
     if key == "cylinder":
         geometry = ShellGeometry(GeometryParameters(
-            rods=8, sections=10, transverse_refinement=1,
+            rods=8, sections=8, transverse_refinement=1,
             radius=0.05, rod_radius=0.005, mode="cylinder", closed=True,
             width=0.10, length=1.0, samples_per_strip=2, samples_per_section=2,
         ))
         profile = _common("cylinder", geometry, 5.0e4, 8.0, (0.0, 0.0, -40.0), 0.10, 0.05)
         profile["shear_correction"] = 0.10
         return profile
-
-    if key == "semi_cylinder":
-        geometry = ShellGeometry(GeometryParameters(
-            rods=5, sections=8, transverse_refinement=1,
-            radius=0.05, rod_radius=0.005, mode="custom", closed=False,
-            width=0.10, length=0.30,
-            base_positions=(
-                0.0, -0.10, 0.0,
-                0.0, -0.05, -0.01,
-                0.0, 0.0, -0.04,
-                0.0, 0.05, -0.08,
-                0.0, 0.10, -0.10,
-            ),
-            samples_per_strip=2, samples_per_section=2,
-        ))
-        return _common("semi_cylinder", geometry, 2.0e5, 20.0, (0.0, 0.0, -10.0), 0.05, 0.05)
 
     if key == "complex_wing":
         geometry = WingShellGeometry(WingGeometryParameters(
@@ -95,4 +73,3 @@ def make_performance_case(name):
         return _common("complex_wing", geometry, 2.0e6, 1.0, (0.0, 0.0, -98.0), 0.05, 0.05)
 
     raise ValueError(f"unknown dynamics performance case: {name}")
-

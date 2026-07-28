@@ -96,13 +96,11 @@ process, so one scene cannot retain memory or state from another scene:
 cd /home/weizliu/sofa2
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case semi_cylinder
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --reuse-results
 ```
 
-The last command only aggregates the saved JSON files and regenerates the
-summary figure. It does not rerun SOFA.
+Each command runs exactly 1200 steps in a separate SOFA process and reports the
+average animation-step time.
 
 ## Documentation
 

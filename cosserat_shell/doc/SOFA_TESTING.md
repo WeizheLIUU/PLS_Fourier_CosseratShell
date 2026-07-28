@@ -111,11 +111,11 @@ This reports endpoint position error. It does not prove identical transient
 trajectories. A transient study must also save velocity, kinetic energy, elastic
 energy, and endpoint position at every recorded step.
 
-## 7. Dynamics performance and settling
+## 7. Dynamics performance
 
 The performance benchmark measures the actual SOFA dynamic scenes rather than
-an offline model. The four cases are plate, closed cylinder, semi-cylinder, and
-custom complex wing. Each case is launched by the runner as an independent
+an offline model. The three cases are plate, closed cylinder, and custom
+complex wing. Each case is launched by the runner as an independent
 `build/bin/runSofa` process. This is intentional: it prevents a previous case
 from retaining SOFA objects, allocations, or controller state while the next
 case is measured.
@@ -126,42 +126,22 @@ Run them one by one:
 cd /home/weizliu/sofa2
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case semi_cylinder
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing
-~~~
-
-After all four JSON files exist, aggregate them and regenerate the plot without
-launching SOFA again:
-
-~~~bash
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --reuse-results
 ~~~
 
 The output directory is
 `external/Cosserat/cosserat_shell/benchmark/benchmark_outputs/dynamics_performance/`.
-The recorder reports median and P95 animation-step time, the
-simulation-to-wall-time ratio, endpoint trajectory, and the settling time.
-Settling is declared only after the minimum transient interval when both the
-tip speed and the step-to-step tip displacement remain below fixed thresholds
-for consecutive steps. It is therefore a reproducible numerical criterion,
-not a visual judgment.
-
-The current isolated-process measurements at `dt=0.01 s` are:
+The current isolated-process measurements at `dt=0.01 s` are the average
+animation-step times over exactly 1200 steps:
 
 ~~~text
-case            median       p95          real-time factor   settled
-plate           18.220 ms    19.226 ms    0.423              yes
-cylinder        31.828 ms    33.117 ms    0.270              yes
-semi-cylinder   11.106 ms    11.774 ms    0.616              yes
-complex-wing    18.384 ms    19.369 ms    0.420              yes
+case            rods   sections   average over 1200 steps
+plate           8      8          18.169 ms/step
+cylinder        8      8          21.148 ms/step
+complex-wing    8      8          18.520 ms/step
 ~~~
 
-The real-time factor is simulation seconds divided by measured SOFA wall
-seconds. Thus a value of `1` means real time; with `dt=0.01 s`, approximately
-`10 ms/step` is required. Batch timing excludes interactive viewer rendering.
-
-The corresponding figure is
-`../benchmark/benchmark_outputs/dynamics_performance/dynamics_performance_summary.png`.
+Batch timing excludes interactive viewer rendering.
 
 ## 8. Collision diagnostics
 

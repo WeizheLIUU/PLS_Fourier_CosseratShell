@@ -20,7 +20,7 @@ Cosserat shell implementation.
 | Cantilever end shear | [`Example_benchmark_cantilever_end_shear.py`](../benchmark/Example_benchmark_cantilever_end_shear.py) | [`cantilever_end_shear_sze_comparison.png`](../benchmark/benchmark_outputs/cantilever_end_shear/cantilever_end_shear_sze_comparison.png) |
 | Pinched semi-cylinder | [`Example_benchmark_pinched_semi_cylinder.py`](../benchmark/Example_benchmark_pinched_semi_cylinder.py) | [`Figure_8b_pinched_semi_cylinder.png`](../benchmark/benchmark_outputs/pinched_semi_cylinder/Figure_8b_pinched_semi_cylinder.png) |
 | Slit annular plate | [`Example_benchmark_slit_annular_plate.py`](../benchmark/Example_benchmark_slit_annular_plate.py) | [`Figure_4b_slit_annular_plate_collision2_comparison.png`](../benchmark/benchmark_outputs/slit_annular_plate/Figure_4b_slit_annular_plate_collision2_comparison.png) |
-| Dynamics performance | [`run_dynamics_performance.py`](../benchmark/run_dynamics_performance.py) | [`dynamics_performance_summary.png`](../benchmark/benchmark_outputs/dynamics_performance/dynamics_performance_summary.png) |
+| Dynamics performance | [`run_dynamics_performance.py`](../benchmark/run_dynamics_performance.py) | 1200-step average timing |
 
 ### Cantilever Moment
 
@@ -47,18 +47,14 @@ Cosserat shell implementation.
 ### Dynamics Performance
 
 The performance cases use the normal dynamic shell pipeline and are measured
-with `dt=0.01 s` under gravity. Plate, cylinder, semi-cylinder, and complex
-custom-wing cases are recorded separately. The plot reports median SOFA step
-time, simulation-to-wall-time ratio, time to the settling criterion, and the
-tip trajectory.
-
-![Dynamics performance summary](../benchmark/benchmark_outputs/dynamics_performance/dynamics_performance_summary.png)
+with `dt=0.01 s` under gravity. Plate, cylinder, and complex custom-wing cases
+are recorded separately for 1200 steps. The reported value is the average
+SOFA animation-step time over the complete run.
 
 The saved numerical results are in
 [`benchmark_outputs/dynamics_performance/`](../benchmark/benchmark_outputs/dynamics_performance/).
 Each JSON file contains the geometry and material parameters, step-time
-statistics, real-time factor, convergence status, endpoint state, and the
-recorded trajectory.
+statistics, endpoint state, and the recorded trajectory.
 
 Run one case at a time to avoid cross-case memory effects:
 
@@ -66,24 +62,19 @@ Run one case at a time to avoid cross-case memory effects:
 cd /home/weizliu/sofa2
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case semi_cylinder
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --reuse-results
 ```
 
 The measured isolated-process results are:
 
-| Case | Median step | P95 step | Real-time factor | Settled |
-|---|---:|---:|---:|---|
-| Plate | 18.220 ms | 19.226 ms | 0.423 | yes |
-| Cylinder | 31.828 ms | 33.117 ms | 0.270 | yes |
-| Semi-cylinder | 11.106 ms | 11.774 ms | 0.616 | yes |
-| Complex wing | 18.384 ms | 19.369 ms | 0.420 | yes |
+| Case | Rods | Sections | Average step over 1200 steps |
+|---|---:|---:|---:|
+| Plate | 8 | 8 | 18.169 ms |
+| Cylinder | 8 | 8 | 21.148 ms |
+| Complex wing | 8 | 8 | 18.520 ms |
 
 These values are batch-mode dynamics measurements and exclude interactive
-viewer rendering. With `dt=0.01 s`, one-to-one real time requires about
-`10 ms/step`; the semi-cylinder is closest to that target, while the more
-expensive cases remain slower than real time.
+viewer rendering.
 
 ## SOFA Batch Tests
 
