@@ -25,7 +25,7 @@ from shell_scene.sphere import rigid_position, sphere_offsets, sphere_triangles
 
 
 N_RODS = 6
-N_SECTIONS = 10
+N_SECTIONS = 8
 JAW_LENGTH = 0.30
 JAW_WIDTH = 0.20
 JAW_RADIUS = 0.05

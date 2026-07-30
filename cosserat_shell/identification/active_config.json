@@ -1,0 +1,25 @@
+{
+  "auto_protocol": false,
+  "output_name": "manual_trial",
+  "material": {
+    "young_modulus": 200000.0,
+    "poisson_ratio": 0.3,
+    "shear_correction": 0.8333333333333334,
+    "drilling_correction": 0.7
+  },
+  "mass": {
+    "density": 1.0,
+    "thickness": 0.01
+  },
+  "damping": {
+    "rayleigh_mass": 0.05,
+    "rayleigh_stiffness": 0.05
+  },
+  "cable": {
+    "displacement_scale": 1.0
+  },
+  "cable_weights": {
+    "left_mass": 0.0,
+    "right_mass": 0.0
+  }
+}

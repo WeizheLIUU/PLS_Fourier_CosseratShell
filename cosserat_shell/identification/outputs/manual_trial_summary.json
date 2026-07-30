@@ -1,0 +1,52 @@
+{
+  "geometry": {
+    "rods": 5,
+    "sections": 8,
+    "length": 0.3,
+    "width": 0.2
+  },
+  "parameters": {
+    "auto_protocol": false,
+    "output_name": "manual_trial",
+    "material": {
+      "young_modulus": 200000.0,
+      "poisson_ratio": 0.3,
+      "shear_correction": 0.8333333333333334,
+      "drilling_correction": 0.7
+    },
+    "mass": {
+      "density": 1.0,
+      "thickness": 0.01
+    },
+    "damping": {
+      "rayleigh_mass": 0.05,
+      "rayleigh_stiffness": 0.05
+    },
+    "cable": {
+      "displacement_scale": 1.0
+    },
+    "cable_weights": {
+      "left_mass": 0.0,
+      "right_mass": 0.0
+    }
+  },
+  "marker_names": [
+    "M1_left_mid",
+    "M2_left_tip",
+    "M0_base",
+    "M3_center_mid",
+    "M4_center_tip",
+    "M5_right_mid",
+    "M6_right_tip"
+  ],
+  "cable_names": [
+    "left_positive",
+    "left_negative",
+    "right_positive",
+    "right_negative"
+  ],
+  "completed_trials": [],
+  "trial_record_counts": {},
+  "trial_marker_means": {},
+  "timeseries_csv": "/home/weizliu/sofa2/external/Cosserat/cosserat_shell/identification/outputs/manual_trial_timeseries.csv"
+}
