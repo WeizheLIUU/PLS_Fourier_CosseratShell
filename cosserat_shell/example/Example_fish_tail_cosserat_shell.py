@@ -33,17 +33,17 @@ from shell_scene.wing import WingGeometryParameters, WingShellGeometry
 # -----------------------------------------------------------------------------
 N_RODS = 9
 N_SECTIONS = 8
-TAIL_SPAN = 0.24
-TAIL_MAX_LENGTH = 0.24
-TAIL_NOTCH_LENGTH = 0.115
-TAIL_NOTCH_WIDTH = 0.045
-BASE_SWEEP = 0.025
-DIHEDRAL_HEIGHT = 0.012
+TAIL_SPAN = 0.180
+TAIL_MAX_LENGTH = 0.200
+TAIL_NOTCH_LENGTH = 0.090
+TAIL_NOTCH_WIDTH = 0.034
+BASE_SWEEP = 0.0
+DIHEDRAL_HEIGHT = 0.0
 
-THICKNESS = 0.01
-YOUNG_MODULUS = 1.5e6
-POISSON_RATIO = 0.45
-DENSITY = 1100.0
+THICKNESS = 0.004
+YOUNG_MODULUS = 26.0e6
+POISSON_RATIO = 0.48
+DENSITY = 1220.0
 
 TIME_STEP = 0.01
 GRAVITY = (0.0, 0, 0)
@@ -59,10 +59,12 @@ CABLE_MAX_DISPLACEMENT = 0.015
 CABLE_OSCILLATION_AMPLITUDE = 0.015
 CABLE_OSCILLATION_FREQUENCY = 1
 CABLE_STARTUP_TIME = 1.0
+CABLE_MAX_VARIATION = 0.001
+CABLE_SIGNED_DIFFERENTIAL = False
 # The cable pair is rotated by 90 degrees around the center rod: the two
 # paths are placed above and below the fish-tail plane in Z.
-DISK_RADIUS_ROOT = 0.014
-DISK_RADIUS_TIP = 0.004
+DISK_RADIUS_ROOT = 0.010
+DISK_RADIUS_TIP = 0.005
 DISK_VISUAL_SAMPLES = 20
 
 
@@ -70,7 +72,7 @@ def _disk_radii():
     """Return a different guide-disc radius at every center-rod frame."""
     return tuple(
         DISK_RADIUS_ROOT
-        + (DISK_RADIUS_TIP - DISK_RADIUS_ROOT) * (index / N_SECTIONS) ** 1.15
+        + (DISK_RADIUS_TIP - DISK_RADIUS_ROOT) * index / N_SECTIONS
         for index in range(N_SECTIONS + 1)
     )
 
@@ -200,7 +202,10 @@ class FishTailOscillationController(Sofa.Core.Controller):
         amplitude = min(CABLE_MAX_DISPLACEMENT, envelope * CABLE_OSCILLATION_AMPLITUDE)
         for cable, phase_sign, frequency in self.cable_specs:
             phase = 2.0 * math.pi * frequency * self.time
-            value = max(0.0, 0.5 * amplitude * (1.0 + phase_sign * math.sin(phase)))
+            if CABLE_SIGNED_DIFFERENTIAL:
+                value = phase_sign * amplitude * math.sin(phase)
+            else:
+                value = max(0.0, 0.5 * amplitude * (1.0 + phase_sign * math.sin(phase)))
             cable.findData("valueType").value = "displacement"
             cable.findData("value").value = [value]
 
@@ -261,7 +266,7 @@ def add_fish_tail_center_cable(frame_node, frames_mo, base_mo, geometry, rod_ind
         pullPoint=pull_mo.position.getLinkPath(),
         maxPositiveDisp=CABLE_MAX_DISPLACEMENT,
         maxNegativeDisp=CABLE_MAX_DISPLACEMENT,
-        maxDispVariation=0.001,
+        maxDispVariation=CABLE_MAX_VARIATION,
         minForce=0.0,
         valueType="displacement",
         value=[0.0],
@@ -280,10 +285,11 @@ def add_fish_tail_cable_guide_disks(frame_node, frames_mo, geometry, rod_index):
     positions = []
     rigid_indices = []
     triangles = []
+    edges = []
 
-    for frame_index, pose in enumerate(frame_positions):
+    for frame_index, _pose in enumerate(frame_positions):
         center_index = len(positions)
-        positions.append([pose[0], pose[1], pose[2]])
+        positions.append([0.0, 0.0, 0.0])
         rigid_indices.append(frame_index)
         radius = DISK_RADII[frame_index]
 
@@ -293,9 +299,9 @@ def add_fish_tail_cable_guide_disks(frame_node, frames_mo, geometry, rod_index):
         for sample in range(samples):
             angle = 2.0 * math.pi * sample / samples
             positions.append([
-                pose[0],
-                pose[1] + radius * math.cos(angle),
-                pose[2] + radius * math.sin(angle),
+                0.0,
+                radius * math.cos(angle),
+                radius * math.sin(angle),
             ])
             rigid_indices.append(frame_index)
 
@@ -303,6 +309,7 @@ def add_fish_tail_cable_guide_disks(frame_node, frames_mo, geometry, rod_index):
             a = ring_start + sample
             b = ring_start + (sample + 1) % samples
             triangles.append([center_index, a, b])
+            edges.append([a, b])
 
     disk_node = frame_node.addChild("cable_guide_disks")
     disk_node.addObject(
@@ -324,7 +331,7 @@ def add_fish_tail_cable_guide_disks(frame_node, frames_mo, geometry, rod_index):
         input=frames_mo.getLinkPath(),
         output=disk_mo.getLinkPath(),
         rigidIndexPerPoint=rigid_indices,
-        globalToLocalCoords=True,
+        globalToLocalCoords=False,
         mapForces=False,
     )
     visual = disk_node.addChild("visual")
@@ -339,6 +346,20 @@ def add_fish_tail_cable_guide_disks(frame_node, frames_mo, geometry, rod_index):
         "IdentityMapping",
         input=disk_mo.getLinkPath(),
         output="@guide_disk_visual",
+    )
+    outline = disk_node.addChild("outline")
+    outline.addObject(
+        "OglModel",
+        template="Vec3d",
+        name="guide_disk_outline",
+        edges=edges,
+        lineWidth=3.0,
+        color=[0.90, 0.25, 0.02, 1.0],
+    )
+    outline.addObject(
+        "IdentityMapping",
+        input=disk_mo.getLinkPath(),
+        output="@guide_disk_outline",
     )
     return disk_node
 
@@ -554,4 +575,5 @@ def createScene(root):
     print("The central short rods create the trailing-edge notch; all base frames are clamped.")
     print(f"Configured cables: {len(CABLE_CONFIG)}; guide disks follow the corresponding frames.")
     print(f"Guide-disc radii: {DISK_RADIUS_ROOT} m -> {DISK_RADIUS_TIP} m")
+    print("Guide-disc radii by frame [mm]: " + ", ".join(f"{1.0e3 * radius:.3f}" for radius in DISK_RADII))
     return root
