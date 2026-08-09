@@ -119,7 +119,7 @@
 	}
 
 		void addBaseForceOnly(AssemblyResult &result,
-							  const double weight,
+							  const GaussPoint &gp,
 							  const StripAssemblyContext &context,
 							  const ShellState &state,
 							  const std::vector<Transform> &bases,
@@ -128,14 +128,14 @@
 		SOFA_UNUSED(context);
 		if (!result.hasBaseTerms)
 			return;
-		const Mat12x Bbase = jacobianXiBaseAnalytic(state, bases);
-		const Eigen::VectorXd fBase = weight * Bbase.transpose() * S;
+		const Mat12x Bbase = jacobianXiBaseAnalytic(gp, state, bases);
+		const Eigen::VectorXd fBase = gp.weight * Bbase.transpose() * S;
 		addBaseVector(result, state.leftRod, fBase.segment(0, 6));
 		addBaseVector(result, state.rightRod, fBase.segment(6, 6));
 	}
 
 		void addBaseForceAndTangent(AssemblyResult &result,
-									const double weight,
+									const GaussPoint &gp,
 									const StripAssemblyContext &context,
 									const Cache &cache,
 									const ShellState &state,
@@ -144,8 +144,8 @@
 	{
 		if (!result.hasBaseTerms)
 			return;
-		const Mat12x Bbase = jacobianXiBaseAnalytic(state, bases);
-		const Eigen::VectorXd fBase = weight * Bbase.transpose() * cache.S;
+		const Mat12x Bbase = jacobianXiBaseAnalytic(gp, state, bases);
+		const Eigen::VectorXd fBase = gp.weight * Bbase.transpose() * cache.S;
 		addBaseVector(result, state.leftRod, fBase.segment(0, 6));
 		addBaseVector(result, state.rightRod, fBase.segment(6, 6));
 
@@ -155,7 +155,7 @@
 			return;
 
 		const Mat12x HBbase = materialH * Bbase;
-		const MatXd Kbb = weight * Bbase.transpose() * HBbase;
+		const MatXd Kbb = gp.weight * Bbase.transpose() * HBbase;
 		addBaseMatrixBlock(result.baseTangent, state.leftRod, state.leftRod, Kbb.block(0, 0, 6, 6));
 		addBaseMatrixBlock(result.baseTangent, state.leftRod, state.rightRod, Kbb.block(0, 6, 6, 6));
 		addBaseMatrixBlock(result.baseTangent, state.rightRod, state.leftRod, Kbb.block(6, 0, 6, 6));
@@ -164,7 +164,7 @@
 		const Eigen::Index p = cache.compactRows;
 		if (p <= 0 || cache.Bpcs.cols() != 2 * p)
 			return;
-		const MatXd Kqb = weight * cache.Bpcs.transpose() * HBbase;
+		const MatXd Kqb = gp.weight * cache.Bpcs.transpose() * HBbase;
 		if (result.baseTangentBlocks) {
 			addLocalBaseTangentBlocks(
 				*result.baseTangentBlocks, context, state, Kbb, Kqb, p);
@@ -183,7 +183,8 @@
 
 		// The base coordinates are world translations and world rotations about
 		// each base centre. Convert them to body endpoint twists analytically.
-		Mat12x jacobianXiBaseAnalytic(const ShellState &state,
+		Mat12x jacobianXiBaseAnalytic(const GaussPoint &gp,
+										  const ShellState &state,
 										  const std::vector<Transform> &bases) const
 		{
 			Mat12x B = Mat12x::Zero(12, 12);
@@ -216,8 +217,8 @@
 			B.topRows(6) = state.geodesicAdjointDerivative * dTransverseLog
 				+ state.geodesicJacobianDerivative * (state.lambda * dTransverseLog)
 				+ state.geodesicJacobian * (state.lambda * dTransverseLogX);
-			B.bottomRows(6) = dTransverseLog / state.h;
-			return B;
+			B.bottomRows(6) = dTransverseLog;
+			return gp.parameterToMaterial * B;
 		}
 
 	void addCompactForce(AssemblyResult &result,

@@ -402,8 +402,8 @@ src/Cosserat/mapping/ShellGaussPointMapping.*         diagnostic Gauss samples
 After C++ edits:
 
 ```sh
-cd /home/weizliu/sofa2/build && ninja
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3/build && ninja
+cd /home/weizliu/sofa3
 ./build/bin/runSofa external/Cosserat/cosserat_shell/example/Example_cylinder_gravity.py
 ```
 
@@ -453,21 +453,10 @@ discretization-specific effective calibration, not evidence that
 * Self-contact, friction, cable, vine growth and gripper quantitative validation.
 * Full consistent dynamic Newton tangent, arc-length/Riks or snap-through tracking.
 
-### Fish-tail identification assets
-
-The dry structural identification workflow is in
-`identification/fish_tail/`.  It contains a two-cable force-driven scene,
-three fixed registration markers, nine mapped shell markers, a measured-data
-CSV template, and a bounded least-squares driver.  These are an experimental
-protocol and software path, not physical validation data.  The equilibrium
-objective fits only parameters excited by the load cases (by default \(E\) and
-cable force scale); density is measured directly, damping requires transient
-data, and transverse/drilling parameters require an independent off-axis test.
-
 ## Reproducible Commands
 
 ```sh
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 
 ./build/bin/runSofa external/Cosserat/cosserat_shell/example/Example_plate_gravity.py
 ./build/bin/runSofa external/Cosserat/cosserat_shell/example/Example_cylinder_gravity.py

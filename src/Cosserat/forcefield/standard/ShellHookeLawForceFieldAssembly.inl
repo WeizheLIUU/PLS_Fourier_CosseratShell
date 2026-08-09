@@ -47,6 +47,12 @@
 		return nodes[sec + 1] - nodes[sec];
 	}
 
+	double rodLength(const unsigned int rod) const
+	{
+		const auto &nodes = rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		return nodes.back() - nodes.front();
+	}
+
 	void buildStripMaterialMatrices()
 	{
 		stripMaterialH.clear();
@@ -86,8 +92,21 @@
 				const auto q = toSectionStrains(rest, nRods, nSections);
 				const auto exact = buildExactKinematicsCache(q, referenceBases);
 				const auto transversePairs = buildTransversePairCache(exact.points);
-				for (const auto &gp : gaussPoints)
+				for (auto &gp : gaussPoints) {
+					gp.parameterToMaterial.setIdentity();
+					const ShellState parametric = shellStrain(transversePairs, gp);
+					const auto metric = Cosserat::shell::shellReferenceMetric(
+						parametric.g, parametric.xi1, parametric.xi2);
+					if (!metric.valid) {
+						gp.weight = 0.0;
+						referenceXi.push_back(parametric.Xi);
+						continue;
+					}
+					gp.parameterToMaterial = metric.parameterToMaterial;
+					gp.weight = metric.areaJacobian
+						/ (4.0 * static_cast<double>(nSections));
 					referenceXi.push_back(shellStrain(transversePairs, gp).Xi);
+				}
 	}
 
 		void invalidateCache()
@@ -310,15 +329,15 @@ private:
 			cache.materialH = Hg;
 			addForceAndTangent(result, gp.weight, context, cache);
 				if (needBaseTerms && needBaseTangent)
-					addBaseForceAndTangent(result, gp.weight, context, cache, state, bases, Hg);
+					addBaseForceAndTangent(result, gp, context, cache, state, bases, Hg);
 				else if (needBaseTerms)
-					addBaseForceOnly(result, gp.weight, context, state, bases, S);
+					addBaseForceOnly(result, gp, context, state, bases, S);
 		} else {
 				Cache cache = buildCacheSecond(gp, state, context, S);
 			cache.materialH = Hg;
 			addCompactForce(result, gp.weight, context, cache);
 			if (needBaseTerms)
-				addBaseForceOnly(result, gp.weight, context, state, bases, S);
+				addBaseForceOnly(result, gp, context, state, bases, S);
 		}
 	}
 
@@ -459,10 +478,12 @@ private:
 		pair.transverseLog = se3Log(pair.relative);
 		pair.relativeInverseAdjoint = adjointSE3(inverseTransform(pair.relative));
 		pair.logJacobianInverse = rightJacobianSE3(pair.transverseLog).inverse();
+		const Vec6d leftXiU = rodLength(pair.leftRod) * left.xi;
+		const Vec6d rightXiU = rodLength(pair.rightRod) * right.xi;
 		pair.transverseLogX = pair.logJacobianInverse
-			* (right.xi - pair.relativeInverseAdjoint * left.xi);
+			* (rightXiU - pair.relativeInverseAdjoint * leftXiU);
 		pair.relativeAdjointDerivative = Cosserat::shell::adjointExpDirectionalMapSE3(
-			pair.transverseLog, -1.0, left.xi);
+			pair.transverseLog, -1.0, leftXiU);
 		pair.logJacobianDerivative = Cosserat::shell::rightJacobianDirectionalMapSE3(
 			pair.transverseLog, pair.transverseLogX);
 		return pair;
@@ -508,14 +529,18 @@ private:
 		state.g = multiply(state.left.g, transverseStep);
 		state.geodesicInverseAdjoint = adjointSE3(inverseTransform(transverseStep));
 		state.geodesicJacobian = rightJacobianSE3(state.lambda * state.transverseLog);
+		const Vec6d leftXiU = rodLength(state.leftRod) * state.left.xi;
 		state.geodesicAdjointDerivative = Cosserat::shell::adjointExpDirectionalMapSE3(
-			state.transverseLog, -state.lambda, state.left.xi);
+			state.transverseLog, -state.lambda, leftXiU);
 		state.geodesicJacobianDerivative = Cosserat::shell::rightJacobianDirectionalMapSE3(
 			state.lambda * state.transverseLog, state.lambda * state.transverseLogX);
-		state.xi1 = state.geodesicInverseAdjoint * state.left.xi
+		state.xi1 = state.geodesicInverseAdjoint * leftXiU
 			+ state.geodesicJacobian * (state.lambda * state.transverseLogX);
-		state.xi2 = state.transverseLog / state.h;
+		state.xi2 = state.transverseLog;
 		state.Xi << state.xi1, state.xi2;
+		state.Xi = gp.parameterToMaterial * state.Xi;
+		state.xi1 = state.Xi.template head<6>();
+		state.xi2 = state.Xi.template tail<6>();
 		return state;
 	}
 

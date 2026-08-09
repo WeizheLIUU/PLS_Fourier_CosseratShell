@@ -1,8 +1,7 @@
 """Manually controlled fish-tail Cosserat shell with four side cables.
 
 Each opposing pair uses a true differential command: one cable winds in while
-the other pays out by the same amount. This scene is intentionally separate
-from the force-driven identification scenes.
+the other pays out by the same amount.
 
 Controls while a runSofa viewer has keyboard focus:
     Q/A: differential shortening of the rod 0 cable pair

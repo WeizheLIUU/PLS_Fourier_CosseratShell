@@ -23,7 +23,7 @@ The benchmark cases are implemented as SOFA Python scenes. They use the
 compiled `libCosserat.so` plugin and can be loaded directly in batch mode:
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 build/bin/runSofa -g batch -n 1 \
   external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_moment.py
 
@@ -334,7 +334,7 @@ benchmark/plot_benchmark_figures_2b_3b.py
 
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 ./build/bin/runSofa \
   external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_shear.py
 ```
@@ -381,7 +381,7 @@ python3 external/Cosserat/cosserat_shell/benchmark/plot_benchmark_figures_2b_3b.
 
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 COS_SHEAR_STATIC_LOAD_STEPS=20 \
 build/bin/runSofa -g batch -n 20 \
 external/Cosserat/cosserat_shell/benchmark/Example_benchmark_static_cantilever_shear.py

@@ -338,5 +338,5 @@ Les trois systèmes sont **fondamentalement incompatibles** :
 - **Eigen documentation** : <https://eigen.tuxfamily.org/dox/TopicLazyEvaluation.html>
 - **autodiff** : <https://autodiff.github.io/>
 - **C++20 Concepts** : <https://en.cppreference.com/w/cpp/language/constraints>
-- **Phase 2 Implementation** : `IMPLEMENTATION_PLAN.md`
+- **Analytical differentiation guide**: `../DIFFERENTIATION.md`
 - **Tests analytiques** : `Tests/differentiation/test_analytical_jacobians.cpp`

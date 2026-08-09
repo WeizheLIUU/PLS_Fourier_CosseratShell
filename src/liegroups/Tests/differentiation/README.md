@@ -198,7 +198,6 @@ Si un test échoue :
 1. **Solà et al. (2018)** - "A micro Lie theory for state estimation in robotics"
 2. **Eade (2017)** - "Lie Groups for Computer Vision"
 3. Fichier `../../DIFFERENTIATION.md` - Guide complet d'utilisation
-4. Fichier `../../IMPLEMENTATION_PLAN.md` - Plan d'implémentation
 
 ---
 

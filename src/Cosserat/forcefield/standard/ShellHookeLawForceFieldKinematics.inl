@@ -8,7 +8,8 @@
 	{
 		const ShellState state = shellStrainAt(q, starts, strip, x, lambda);
 		const ShellState ref = shellStrainAt(qRef, startsRef, strip, x, lambda);
-		const Vec12d delta = state.Xi - ref.Xi;
+		const auto metric = Cosserat::shell::shellReferenceMetric(ref.g, ref.xi1, ref.xi2);
+		const Vec12d delta = metric.parameterToMaterial * (state.Xi - ref.Xi);
 		return 0.5 * delta.dot(materialMatrixForStrip(strip) * delta);
 	}
 
@@ -22,7 +23,8 @@
 	{
 		const ShellState state = shellStrainAt(q, starts, strip, x, lambda);
 		const ShellState ref = shellStrainAt(qRef, startsRef, strip, x, lambda);
-		const Vec12d delta = state.Xi - ref.Xi;
+		const auto metric = Cosserat::shell::shellReferenceMetric(ref.g, ref.xi1, ref.xi2);
+		const Vec12d delta = metric.parameterToMaterial * (state.Xi - ref.Xi);
 		if (drawColorQuantity == "strainNorm")
 			return delta.norm();
 		return 0.5 * delta.dot(materialMatrixForStrip(strip) * delta);
@@ -263,8 +265,7 @@
 		const Eigen::Index sectionBase = static_cast<Eigen::Index>(state.section * 6);
 		Mat12x B = Mat12x::Zero(12, 2 * prefixRows);
 
-		Mat6x currentSection = Mat6x::Zero(6, prefixRows);
-		currentSection.block(0, sectionBase, 6, 6).setIdentity();
+		const Mat6d identity = Mat6d::Identity();
 		const auto buildRodBlock = [&](const Mat6x &dRelative,
 										 const Mat6x &dXi0,
 										 const Mat6x &dXi1) {
@@ -279,14 +280,21 @@
 				+ state.geodesicInverseAdjoint * dXi0
 				+ state.geodesicJacobianDerivative * (state.lambda * dLog)
 				+ state.geodesicJacobian * (state.lambda * dLogX);
-			block.bottomRows(6) = dLog / state.h;
-			return block;
+			block.bottomRows(6) = dLog;
+			const Mat12x transformed = gp.parameterToMaterial * block;
+			return transformed;
 		};
 
 		const Mat6x zero = Mat6x::Zero(6, prefixRows);
+		Mat6x leftCurrentSection = Mat6x::Zero(6, prefixRows);
+		Mat6x rightCurrentSection = Mat6x::Zero(6, prefixRows);
+		leftCurrentSection.block(0, sectionBase, 6, 6)
+			= rodLength(state.leftRod) * identity;
+		rightCurrentSection.block(0, sectionBase, 6, 6)
+			= rodLength(state.rightRod) * identity;
 		B.leftCols(prefixRows) = buildRodBlock(
-			-state.relativeInverseAdjoint * z0.transpose(), currentSection, zero);
-		B.rightCols(prefixRows) = buildRodBlock(z1.transpose(), zero, currentSection);
+			-state.relativeInverseAdjoint * z0.transpose(), leftCurrentSection, zero);
+		B.rightCols(prefixRows) = buildRodBlock(z1.transpose(), zero, rightCurrentSection);
 		return B;
 	}
 

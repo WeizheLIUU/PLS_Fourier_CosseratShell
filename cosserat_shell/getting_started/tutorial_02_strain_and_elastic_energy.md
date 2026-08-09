@@ -7,7 +7,7 @@ energy to the plate from Tutorial 01. The reference configuration remains
 stress-free and no dynamic loading is applied.
 
 ```bash
-cd /home/weizliu/sofa2/build
+cd /home/weizliu/sofa3/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/getting_started/tutorial_02_strain_and_elastic_energy.py
 ```
 

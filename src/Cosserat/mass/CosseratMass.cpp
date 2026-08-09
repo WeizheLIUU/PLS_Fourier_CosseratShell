@@ -158,6 +158,16 @@ void CosseratMass<DataTypes>::init()
 {
 	Inherit::init();
 	m_impl->configure(*this);
+	if (this->mstate) {
+		const auto &rest = this->mstate->read(
+			sofa::core::vec_id::read_access::restPosition)->getValue();
+		const auto &position = this->mstate->read(
+			sofa::core::vec_id::read_access::position)->getValue();
+		const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
+		const auto referenceBases = m_impl->currentRodBases(
+			*this, d_useBaseFrameStatesInAssembly.getValue());
+		m_impl->buildReferenceWeights(rest.size() == expected ? rest : position, referenceBases);
+	}
 	if (d_useBaseFrameStatesInAssembly.getValue()
 		&& d_assembleBaseFrameMass.getValue()
 		&& !d_baseFrameStatesAreIndependent.getValue()) {
@@ -208,6 +218,16 @@ template<typename DataTypes>
 void CosseratMass<DataTypes>::reinit()
 {
 	m_impl->configure(*this);
+	if (this->mstate) {
+		const auto &rest = this->mstate->read(
+			sofa::core::vec_id::read_access::restPosition)->getValue();
+		const auto &position = this->mstate->read(
+			sofa::core::vec_id::read_access::position)->getValue();
+		const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
+		const auto referenceBases = m_impl->currentRodBases(
+			*this, d_useBaseFrameStatesInAssembly.getValue());
+		m_impl->buildReferenceWeights(rest.size() == expected ? rest : position, referenceBases);
+	}
 	if (d_useBaseFrameStatesInAssembly.getValue()
 		&& d_assembleBaseFrameMass.getValue()
 		&& !d_baseFrameStatesAreIndependent.getValue()) {

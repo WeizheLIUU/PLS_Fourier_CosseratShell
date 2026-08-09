@@ -63,6 +63,12 @@ cosserat_add_runsofa_test(
   regression
 )
 cosserat_add_runsofa_test(
+  Cosserat.Regression.UnequalRodMetric
+  ${COSSERAT_TEST_ROOT}/TestShellUnequalRodMetric.py
+  1
+  regression
+)
+cosserat_add_runsofa_test(
   Cosserat.Regression.CosseratMass
   ${COSSERAT_TEST_ROOT}/TestCosseratMassRecurrence.py
   1

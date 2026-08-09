@@ -9,16 +9,16 @@ stability proof.
 Build the plugin first. The expected files are:
 
 ~~~text
-/home/weizliu/sofa2/build/lib/libCosserat.so
-/home/weizliu/sofa2/build/bin/runSofa
+/home/weizliu/sofa3/build/lib/libCosserat.so
+/home/weizliu/sofa3/build/bin/runSofa
 ~~~
 
-Run commands from /home/weizliu/sofa2.
+Run commands from /home/weizliu/sofa3.
 
 ## 2. Level 0: Python syntax
 
 ~~~bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 find external/Cosserat/cosserat_shell/example external/Cosserat/cosserat_shell/benchmark external/Cosserat/cosserat_shell/getting_started -maxdepth 1 -type f -name '*.py' -print0 | xargs -0 python3 -m py_compile
 ~~~
 
@@ -30,7 +30,7 @@ does not validate SOFA component names, links, or attributes.
 Use the SOFA executable from the build directory:
 
 ~~~bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 build/bin/runSofa -g batch -n 1 external/Cosserat/cosserat_shell/getting_started/tutorial_01_plate_discretization_and_visualization.py
 build/bin/runSofa -g batch -n 1 external/Cosserat/cosserat_shell/getting_started/tutorial_02_strain_and_elastic_energy.py
 build/bin/runSofa -g batch -n 1 external/Cosserat/cosserat_shell/getting_started/tutorial_03_gravity_and_dynamics.py
@@ -123,7 +123,7 @@ case is measured.
 Run them one by one:
 
 ~~~bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing

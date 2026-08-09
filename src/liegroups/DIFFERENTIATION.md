@@ -271,7 +271,6 @@ make
 
 - **autodiff**: https://autodiff.github.io/
 - **Lie theory**: "A micro Lie theory for state estimation in robotics" - Sola et al., 2018
-- **Phase 2**: `IMPLEMENTATION_PLAN.md`
 - **Strain conventions**: `STRAIN_CONVENTION.md`
 
 ---

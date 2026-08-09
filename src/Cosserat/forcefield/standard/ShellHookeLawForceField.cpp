@@ -79,6 +79,7 @@ struct GaussPoint {
 	double h = 0.0;
 	double lambda = 0.0;
 	double weight = 0.0;
+	Mat12d parameterToMaterial = Mat12d::Identity();
 };
 
 struct ShellState {

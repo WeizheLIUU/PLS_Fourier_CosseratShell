@@ -1,183 +1,86 @@
 # Cosserat Plugin Code Audit
 
-## Scope and safety rule
+## Scope
 
-This audit covers the Cosserat rod and rod-family Cosserat shell plugin. The
-governing equations, SE(3)/SO(3) operations, interpolation, Jacobians, mapping
-callbacks, force and wrench propagation, force-field and mass assembly,
-integration schemes, solver settings, and scene physical parameters were treated
-as immutable.
+This audit covers the Cosserat rod plugin and the rod-family Cosserat shell in
+`/home/weizliu/sofa3/external/Cosserat`. The SOFA source tree in
+`/home/weizliu/sofa3/src` is treated as read-only and was not modified.
 
-The repository was already substantially modified before this audit. Those
-changes were preserved. The audit started from branch
-`feature_rod_based_shell_experiment` at commit `fc2c99b` with a dirty worktree.
+## SOFA compatibility baseline
 
-## Detected SOFA version
+The parent source tree reports SOFA `26.12.99` and is currently at commit
+`2a278d891fe68ae5a835259bd62a2844df1670a1`. The plugin configures and builds
+against that source tree with SofaPython3, STLIB, SoftRobots, and the current
+SOFA component packages.
 
-The parent source tree reports SOFA `26.06.99` in
-`/home/weizliu/sofa2/src/CMakeLists.txt`. The plugin uses the current SOFA plugin
-entry points:
+The plugin uses the current external-module entry points and ObjectFactory
+registration. Public component names and Data/Link names were not renamed.
+Python shell scenes continue to load through SofaPython3.
 
-- `initExternalModule()`
-- `registerObjects(sofa::core::ObjectFactory*)`
-- module metadata functions
+## Reference-metric correction
 
-Component registration through `ObjectRegistrationData` remains compatible with
-this SOFA version. Plugin loading through `RequiredPlugin` was verified.
+The shell force and mass paths now use one normalized axial material coordinate
+for adjacent rods of unequal length. At each Gauss point, the reference
+covariant basis defines a fixed parameter-to-material transformation and the
+reference area Jacobian. The same transformation and area measure are used by
+elastic energy, internal force, material tangent, mass, convective inertia, and
+consistent gravity.
 
-## Compatibility changes applied
+This is an intentional formulation correction for unequal-length or skew rod
+layouts. It changes numerical results for those geometries. Equal-length,
+orthogonal rectangular strips reduce to the previous formulation within
+floating-point tolerance. The existing material tangent remains
+`B^T H B`; a full geometric Hessian was not introduced.
 
-- Replaced the deprecated `sofa::core::behavior::Constraint` alias with its
-  behaviorally identical current name, `LagrangianConstraint`, in
-  `CosseratNeedleSlidingConstraint`.
-- Removed an unused include of the deprecated constraint header from
-  `PointsManager`.
-- Removed unused deprecated `BaseConstraint` includes from `ProjectionEngine`
-  and `CosseratSlidingConstraint`.
-- Replaced deprecated `TBoundingBox` construction with `BoundingBox` while
-  preserving the same six extrema.
-- Removed an unused parameter name from the empty
-  `LegendrePolynomialsMapping::draw` callback.
-- Removed an unused standard-library include from plugin initialization.
-- Declared `Sofa.GL` as required and linked it exactly once. Several mapping
-  implementations unconditionally include `sofa/gl/template.h`, so treating GL
-  as optional allowed configuration to proceed to a later compile failure.
+## Build and warnings
 
-No public component name or Data/Link name was changed.
+The `Cosserat` target builds successfully with GCC and the configured warning
+flags. The build still reports pre-existing signed/unsigned comparison warnings
+in `Strain2RigidCosseratMapping.inl`. They were not changed because they are
+outside this formulation port and do not establish a behavior-preserving defect.
 
-## CMake audit
+SOFA reports that `Sofa.Component.Mapping.MappedMatrix` is deprecated. Current
+shell scenes still use the compatible mapping-matrix path, so it remains enabled
+until an equivalent, validated replacement is available.
 
-The active top-level `CMakeLists.txt` now provides:
+CMake also reports development-policy warnings from the fetched SofaPython3
+project. Those warnings originate outside this plugin.
 
-- target-local warning options (`-Wall -Wextra -Wpedantic`, or `/W4` on MSVC);
-- no global `-Werror` and no clang-tidy integration;
-- explicit fast and regression test targets;
-- optional legacy/research tests, disabled by default;
-- clang-format and clang-format-check targets when the tool is available;
-- an explicit required `Sofa.GL` dependency matching the headers used by the
-  compiled mapping sources.
+## Tests
 
-The file `src/Cosserat/CMakeLists.txt` is an inactive legacy build description. It
-references old SOFA packages such as `SofaFramework` and is not included by the
-active build. It was intentionally left unchanged because deleting or reviving it
-would be a broader packaging decision.
+Fast tests cover plugin/component loading, rod and shell construction,
+`ShellFrameMapping`, local SE(3) operations, `applyJ`, and `applyJT` virtual-work
+consistency. All five fast tests pass.
 
-## Data and Link audit
+Regression tests cover shell energy/residual/tangent consistency, shell mass and
+convective/gravity recurrences, and the unequal-rod reference metric. All three
+regression tests pass.
 
-The shell mappings already define safe visualization defaults, including
-`drawPoints=false` and `drawShell=false`. Geometry, topology, discretization,
-material, mass, and closed/open-shell parameters remain explicit. In particular,
-the existing `closed=true` C++ default was not changed because changing it would
-alter scenes that omit the field.
+Representative runtime checks also pass:
 
-No Python scene interface was removed or renamed.
+| Scene | Steps | Result |
+|---|---:|---|
+| Fish-tail unequal-rod shell | 200 | passed |
+| Open plate under gravity | 50 | passed |
+| Closed cylinder under gravity | 50 | passed |
 
-## Compiler warnings
+The plate and cylinder scenes emit an existing warning because they instantiate
+a collision pipeline without collision models. This does not stop simulation
+but should be cleaned separately only after confirming scene compatibility.
 
-The following warnings were fixed without changing computation:
+## Documentation cleanup
 
-- deprecated constraint aliases/headers;
-- deprecated bounding-box type;
-- one empty-callback unused parameter;
-- one unused include.
+The shell identification and physical-experiment directory was removed from the
+SOFA3 plugin as requested. Historical implementation plans, debug summaries,
+and WIP duplicate tutorials were also removed. Maintained documentation uses
+English and SOFA3 paths. The canonical shell derivation is
+`cosserat_shell/COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md`.
 
-The following warnings or code-quality findings remain intentionally untouched:
+## Remaining issues intentionally untouched
 
-- `CosseratInternalActuation.inl` contains a set-but-unused matrix in experimental
-  mathematical code. Removing it was considered potentially unsafe.
-- Existing sign-comparison warnings occur in mapping loops. Changing index types
-  was not considered sufficiently risk-free for this audit.
-- Existing constructor-initialization-order warnings occur in
-  `BaseCosseratMapping`; reordering state initialization was left untouched.
-- A deprecated cross-size `Vec` conversion is instantiated through
-  `DiscreteCosseratMapping` and SOFA's `RigidDeriv` assignment. Rewriting that
-  conversion could alter component ordering and was not attempted.
-- Some legacy/debug paths still use `std::cout`. They are not part of the shell
-  numerical hot path and were not mass-edited.
-
-Warnings emitted from SOFA, SoftRobots, SofaPython3, Qt, or fetched dependencies
-are outside this plugin audit.
-
-## Suspected numerical issue reported, not fixed
-
-The local `SE3::computeIsApprox` can report false near the identity even when the
-composed rotation matrix and translation satisfy an absolute `1e-11` check. The
-likely source is a relative quaternion coefficient comparison against exact zero
-components. Group composition, inverse action, and exp/log tests pass when checked
-with direct matrix/vector tolerances. Per the audit constraints, the implementation
-was not changed.
-
-## Test coverage
-
-Fast tests cover:
-
-- plugin loading and component registration;
-- basic rod component construction;
-- open, closed, and custom shell construction;
-- `ShellGaussPointMapping` output indexing;
-- `ShellFrameMapping` open/closed indexing;
-- `ShellFrameMapping::applyJ` and `applyJT` virtual work;
-- an existing numerical `ShellFrameMapping` Jacobian check;
-- local SE(3) exp/log, inverse, composition, and action;
-- one small rod scene and one small shell scene.
-
-Regression tests cover:
-
-- shell energy, residual, and tangent consistency;
-- Cosserat mass recurrence, gravity, and convective terms;
-- coupled mass trajectory regression;
-- coupled shell Hooke-law trajectory regression.
-
-Force-field finite-difference expansion beyond the existing regression coverage is
-documented in `tests/manual/ForceFieldDerivativeTODO.md`; no algorithm was changed
-to make an incomplete test pass.
-
-## Baseline and verification status
-
-Before cleanup, the plugin built successfully and the representative rod and shell
-scenes loaded successfully. Recorded baseline numerical errors were:
-
-| Check | Baseline error | Post-cleanup error |
-|---|---:|---:|
-| ShellFrameMapping applyJ | `2.304e-09` | `2.304e-09` |
-| Shell energy | `0` | `0` |
-| Shell residual | `1.943e-16` | `1.943e-16` |
-| Shell tangent | `2.665e-15` | `2.665e-15` |
-| Convective recurrence | `4.235e-21` | `4.235e-21` |
-| Gravity recurrence | `2.776e-17` | `2.776e-17` |
-| Mass recurrence | `0` | `0` |
-| Coupled mass trajectory | `6.256e-11` | `6.256e-11` |
-| Coupled Hooke trajectory | `2.290e-10` | `2.290e-10` |
-
-Post-cleanup fast and regression tests pass. The same representative scenes load,
-and the numerical regression values are identical to the recorded baseline values
-shown above. No intentional numerical output change was made.
-
-A clean parent-SOFA configure was also performed in an isolated `/tmp` build
-directory. It exposed the previously inconsistent `Sofa.GL` declaration: the
-source includes GL headers unconditionally, while CMake had searched for GL
-quietly. The dependency is now explicit. The clean verification therefore
-requires a parent SOFA configuration with `Sofa.GL` enabled, as does the existing
-working build. This isolated configure/build was an audit check only; normal
-plugin development continues to use the existing parent `build` directory and
-does not require rebuilding SOFA from scratch.
-
-## CI status
-
-GitHub Actions now configures and builds with strict warnings, runs the fast suite,
-runs the selected regression suite, and checks clang-format on the audited C++
-file set. It does not run every tutorial or benchmark and does not use clang-tidy.
-
-## Remaining engineering issues
-
-- The inactive legacy CMake file should eventually be removed or brought under a
-  separately reviewed packaging migration.
-- The legacy C++ test target is disabled because its source references an obsolete
-  mapping API.
-- The Python LieGroups module currently exposes several class names as `None` in
-  this build; local Lie-group behavior is therefore tested in C++.
-- Full force-field finite-difference coverage remains manual/TODO because expanding
-  it safely requires agreeing on perturbation conventions and tolerances.
-- A repository-wide format pass was intentionally avoided: it would create a large,
-  hard-to-review diff across mathematical code. Formatting enforcement is scoped
-  to audited C++ files added by this cleanup.
+- Full geometric stiffness and full dynamic Newton tangents are not implemented.
+- The deprecated mapped-matrix dependency remains in active scenes.
+- Pre-existing mapping index warnings remain.
+- Large benchmark continuations, contact studies, and performance measurements
+  remain manual tests.
+- Mathematical changes outside the reference-metric correction were not made.

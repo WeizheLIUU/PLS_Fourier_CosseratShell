@@ -6,7 +6,7 @@ This tutorial adds `CosseratMass`, root gravity, Rayleigh damping, and SOFA's
 implicit Euler dynamics to the elastic shell chain.
 
 ```bash
-cd /home/weizliu/sofa2/build
+cd /home/weizliu/sofa3/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/getting_started/tutorial_03_gravity_and_dynamics.py
 ```
 

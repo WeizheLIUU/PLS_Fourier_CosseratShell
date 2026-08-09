@@ -167,16 +167,25 @@ CLAMPED_ROOT_LENGTH = 0.0
 
 
 def _cosserat_reference_area():
-    """Return the area measure used by the current CosseratMass quadrature."""
+    """Return the planar reference area represented by the rod strips."""
+    def triangle_area(a, b, c):
+        ab = [b[axis] - a[axis] for axis in range(3)]
+        ac = [c[axis] - a[axis] for axis in range(3)]
+        cross = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ]
+        return 0.5 * math.sqrt(sum(value * value for value in cross))
+
     area = 0.0
-    lengths = GEOMETRY.rod_lengths()
     for rod in range(N_RODS - 1):
-        left = GEOMETRY.rod_base_position(rod)
-        right = GEOMETRY.rod_base_position(rod + 1)
-        strip_width = math.sqrt(
-            sum((right[axis] - left[axis]) ** 2 for axis in range(3))
-        )
-        area += strip_width * 0.5 * (lengths[rod] + lengths[rod + 1])
+        left_base = GEOMETRY.rod_base_position(rod)
+        right_base = GEOMETRY.rod_base_position(rod + 1)
+        left_tip = GEOMETRY.rod_tip_position(rod)
+        right_tip = GEOMETRY.rod_tip_position(rod + 1)
+        area += triangle_area(left_base, right_base, right_tip)
+        area += triangle_area(left_base, right_tip, left_tip)
     return area
 
 

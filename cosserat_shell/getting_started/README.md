@@ -20,7 +20,7 @@ sequence. The complete theory and SOFA implementation notes are in
 Run a tutorial from the SOFA build directory:
 
 ```bash
-cd /home/weizliu/sofa2/build
+cd /home/weizliu/sofa3/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/getting_started/tutorial_03_gravity_and_dynamics.py
 ```
 

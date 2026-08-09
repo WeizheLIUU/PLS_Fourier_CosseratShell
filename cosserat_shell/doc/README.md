@@ -11,7 +11,6 @@ Cosserat shell implementation.
 - [SOFA testing and reproducibility](SOFA_TESTING.md)
 - [Benchmark validation](BENCHMARK_VALIDATION.md)
 - [Getting-started tutorials](../getting_started/README.md)
-- [Single-gripper cable identification](../identification/README_zh.md)
 
 ## Benchmark Sources and Results
 
@@ -60,7 +59,7 @@ statistics, endpoint state, and the recorded trajectory.
 Run one case at a time to avoid cross-case memory effects:
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing
@@ -79,7 +78,7 @@ viewer rendering.
 
 ## SOFA Batch Tests
 
-Run these from `/home/weizliu/sofa2` with the SOFA build that contains
+Run these from `/home/weizliu/sofa3` with the SOFA build that contains
 `libCosserat.so`:
 
 ```bash
@@ -110,28 +109,6 @@ SOFA scenes:
 python3 external/Cosserat/cosserat_shell/benchmark/compare_plate_gravity_dynamic_static.py \
   --reuse-results
 ```
-
-## Single-Gripper Identification
-
-The identification workflow is a separate one-shell experiment with four
-antagonistic cables, seven visibly marked and mapped markers, cable-force
-equivalents of hanging weights, and dynamic settling windows. It does not
-modify the existing two-jaw gripper example. See [the Chinese protocol](../identification/README_zh.md) and run:
-
-```bash
-build/bin/runSofa \
-  external/Cosserat/cosserat_shell/identification/Example_single_gripper_identification.py
-```
-
-Set `auto_protocol` to `true` in `identification/active_config.json` for the
-repeatable ramp-settle-record protocol. Set `cable_weights.left_mass` and
-`cable_weights.right_mass` to the physical hanging masses; the scene applies
-the equivalent tensions through `CableConstraint` with `valueType="force"`.
-The gray spheres are visual hanging-point indicators, not independent dynamic
-mass DOFs. The scene writes CSV trajectories and a JSON summary under
-`identification/outputs/`. Stable configurations are used for shell/material
-parameters; density and damping require transient measurements and are not
-claimed to be identifiable from a final pose alone.
 
 ## Python Syntax Test
 

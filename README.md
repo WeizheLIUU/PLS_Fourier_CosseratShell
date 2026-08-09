@@ -52,7 +52,7 @@ assembled from the interpolated strip kinematics.
 Use the SOFA binary from the build directory:
 
 ```bash
-cd /home/weizliu/sofa2/build
+cd /home/weizliu/sofa3/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/example/Example_plate_gravity.py
 ```
 
@@ -71,7 +71,7 @@ cosserat_shell/example/Example_vine_robot.py
 ## Run a Benchmark
 
 ```bash
-cd /home/weizliu/sofa2/build
+cd /home/weizliu/sofa3/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_moment.py
 ```
 
@@ -79,7 +79,7 @@ Benchmark scripts and their saved data are located in `cosserat_shell/benchmark/
 dynamic/static plate-gravity comparison can be reproduced with:
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 python3 external/Cosserat/cosserat_shell/benchmark/compare_plate_gravity_dynamic_static.py
 ```
 
@@ -93,7 +93,7 @@ The dynamics performance benchmark runs each case in a separate `runSofa`
 process, so one scene cannot retain memory or state from another scene:
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
 python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing

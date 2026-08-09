@@ -245,7 +245,7 @@ int main() {
         std::cout << "3. Small angle approximations ensure numerical stability\n";
         std::cout << "4. ESKF implementation becomes straightforward\n\n";
         std::cout << "Next steps:\n";
-        std::cout << "- Implement SE(3) Jacobians (see AMELIORATIONS_PROPOSEES.md)\n";
+        std::cout << "- Implement SE(3) Jacobians (see src/liegroups/DIFFERENTIATION.md)\n";
         std::cout << "- Add Jacobians for elementary operations\n";
         std::cout << "- Create GaussianOnManifold class\n\n";
         

@@ -23,6 +23,7 @@ namespace Cosserat::shell {
 
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
+using Mat12d = Eigen::Matrix<double, 12, 12>;
 using SectionStrains = std::vector<std::vector<Vec6d>>;
 using StartPoses = std::vector<std::vector<Transform>>;
 using AdCache = std::vector<std::vector<Mat6d>>;
@@ -47,6 +48,50 @@ struct RodState {
 	Transform g;
 	Vec6d xi = Vec6d::Zero();
 };
+
+struct ShellReferenceMetric {
+	Mat12d parameterToMaterial = Mat12d::Identity();
+	double areaJacobian = 0.0;
+	bool valid = false;
+};
+
+// Build the reference-surface metric from the analytical SE(3) interpolation.
+// parametricStrain stores the body derivatives with respect to (u, lambda).
+inline ShellReferenceMetric shellReferenceMetric(const Transform &g,
+											  const Vec6d &xiU,
+											  const Vec6d &xiLambda)
+{
+	ShellReferenceMetric metric;
+	const Vec3d aU = g.R * xiU.template tail<3>();
+	const Vec3d aLambda = g.R * xiLambda.template tail<3>();
+	const Vec3d areaVector = aU.cross(aLambda);
+	metric.areaJacobian = areaVector.norm();
+	const double uNorm = aU.norm();
+	if (uNorm <= 1.0e-12 || metric.areaJacobian <= 1.0e-12)
+		return metric;
+
+	const Vec3d e1 = aU / uNorm;
+	const Vec3d normal = areaVector / metric.areaJacobian;
+	const Vec3d e2 = normal.cross(e1);
+	Eigen::Matrix2d coordinates;
+	coordinates << aU.dot(e1), aLambda.dot(e1),
+					 aU.dot(e2), aLambda.dot(e2);
+	if (std::abs(coordinates.determinant()) <= 1.0e-12)
+		return metric;
+
+	const Eigen::Matrix2d inverseCoordinates = coordinates.inverse();
+	metric.parameterToMaterial.setZero();
+	metric.parameterToMaterial.template block<6, 6>(0, 0)
+		= inverseCoordinates(0, 0) * Mat6d::Identity();
+	metric.parameterToMaterial.template block<6, 6>(0, 6)
+		= inverseCoordinates(1, 0) * Mat6d::Identity();
+	metric.parameterToMaterial.template block<6, 6>(6, 0)
+		= inverseCoordinates(0, 1) * Mat6d::Identity();
+	metric.parameterToMaterial.template block<6, 6>(6, 6)
+		= inverseCoordinates(1, 1) * Mat6d::Identity();
+	metric.valid = true;
+	return metric;
+}
 
 struct Tensor6 {
 	std::array<MatXd, 6> a;

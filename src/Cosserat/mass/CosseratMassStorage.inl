@@ -287,6 +287,12 @@
 		return nodes[sec + 1] - nodes[sec];
 	}
 
+	double rodLength(const unsigned int rod) const
+	{
+		const auto &nodes = rodXNodes[std::min<unsigned int>(rod, nRods - 1)];
+		return nodes.back() - nodes.front();
+	}
+
 	double localS(const GaussPoint &gp, const unsigned int rod) const
 	{
 		return gp.alpha * sectionLength(rod, gp.section);

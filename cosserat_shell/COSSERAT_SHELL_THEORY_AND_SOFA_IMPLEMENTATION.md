@@ -1,343 +1,270 @@
+# Rod-Family Cosserat Shell: Theory and SOFA Implementation
 
+This document is the canonical mathematical and implementation reference for
+the Cosserat shell distributed with this plugin. It describes the formulation
+implemented in `ShellHookeLawForceField`, `CosseratMass`, and
+`ShellFrameMapping`. Scene-level usage is documented separately in
+[Python Scene API and SOFA Assembly](doc/PYTHON_SCENE_API.md), while executable
+checks are listed in [SOFA Testing and Reproducibility](doc/SOFA_TESTING.md).
 
+## 1. Scope and assumptions
 
-
-
-
-# Cosserat Shell Theory and SOFA Implementation
-
-This document collects the equations and implementation notes for the
-rod-based Cosserat shell. The shell uses frame-based rod states, analytical
-SE(3) interpolation, Gauss-point shell energy, configuration-dependent mass,
-and SOFA implicit integration.
-
-## How to use this document
-
-This file is the theory and implementation reference. For writing or modifying
-Python scenes, read [Python Scene API and SOFA Assembly](doc/PYTHON_SCENE_API.md).
-For executable scene checks and benchmark commands, read
-[SOFA Testing and Reproducibility](doc/SOFA_TESTING.md). The benchmark figures and
-scene-to-result mapping are indexed in [Benchmark Validation](doc/BENCHMARK_VALIDATION.md).
-
-The implementation order is:
-
-1. define the reference rod geometry and material parameters;
-2. create Rigid3d base/frame states;
-3. map neighboring frames to PCS strain with
-   Frames2StrainCosseratMapping;
-4. assemble all rod strains into the shell Vec6d state;
-5. attach ShellHookeLawForceField and CosseratMass to that state;
-6. map the shell to visual/collision points;
-7. let SOFA EulerImplicitSolver assemble and solve the current time-step system.
-
-This order is also the order used by the tested tutorial scenes. A mapped visual
-or collision state is not an additional deformable body and must not receive an
-independent UniformMass or shell forcefield.
-
-The localized prose previously stored in this file has been removed. Equations,
-code excerpts, and implementation records are retained below.
-
-```python
-MASS = MassParameters(
-    density=1.0,
-    thickness=0.01,
-    drilling_alpha=1.0,
-    cylinder_scale=80.0,
-    plate_scale=1.0,
-    consistent_shell_gravity=True,  # options: True = shell Gauss gravity; False = disabled
-)
-
-MATERIAL = MaterialParameters(
-    cylinder_young_modulus=2.0e5,
-    plate_young_modulus=2.0e5,
-    poisson_ratio=0.3,
-    thickness=0.01,
-    shear_correction=5.0 / 6.0,
-    drilling_correction=0.7,
-    constitutive_model="six_parameter",  # options: "six_parameter", "legacy"
-)
-```
-
-
-
-| ----------------- | ----------------------------------- | ----------------------------------------------- |
-
+The model is a rod-family reduction of a six-parameter Cosserat shell. The
+middle surface carries a position and an independent director rotation,
 
 $$
-E(q)=\frac12\sum_g w_g\,\Delta\Xi_g(q)^T H\,\Delta\Xi_g(q).
-$$
-
-
-
-
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-
-
-$$
-f_g(q)=
-\sum_{g}
-w_g\,Z_g(q)^T\mathcal M_A
-\begin{bmatrix}
-0\\R_g(q)^Tg
-\end{bmatrix},
-$$
-
-
-$$
-M(q)=\sum_g w_g\,Z_g(q)^T\mathcal M_AZ_g(q).
-$$
-
-
-
-```python
-MASS = MassParameters(
-    # ...
-    consistent_frame_gravity=True,
-    consistent_shell_gravity=False,
-)
-```
-
-
-
-```python
-DYNAMICS = DynamicsParameters(
-    # ...
-    gravity=(0.0, 0.0, -9.81),
-)
-
-root.gravity = DYNAMICS.gravity
-```
-
-
-```python
-gravity=(0.0, 0.0, 0.0)
-```
-
-
-
-
-```python
-SHELL_CONSTITUTIVE_MODEL = "six_parameter"  # options: "six_parameter", "legacy"
-SHELL_CONSISTENT_GRAVITY = True  # options: True = shell Gauss gravity; False = disabled
-```
-
-
-```python
-constitutiveModel=SHELL_CONSTITUTIVE_MODEL
-enableConsistentGravity=SHELL_CONSISTENT_GRAVITY
-```
-
-
-
-
-
-$$
-\eta_{k+1}
-=
-\operatorname{Ad}_{\exp(-L_k\widehat\xi_k)}\eta_k
-+L_kJ_r^{SE(3)}(L_k\xi_k)\dot\xi_k.
-$$
-
-
-$$
-A_k=\operatorname{Ad}_{\exp(-L_k\widehat\xi_k)},
+r(X^1,X^2,t)\in\mathbb R^3,
 \qquad
-B_k=L_kJ_r^{SE(3)}(L_k\xi_k),
+R(X^1,X^2,t)\in SO(3),
 $$
 
+collected into
 
 $$
-\dot\eta_{k+1}
-=A_k\dot\eta_k+\dot A_k\eta_k+\dot B_k\dot\xi_k,
-$$
-
-$$
-\dot A_k=-\operatorname{ad}_{B_k\dot\xi_k}A_k,
-\qquad
-\dot B_k=L_k\,D J_r^{SE(3)}[L_k\dot\xi_k].
-$$
-
-
-
-$$
-A_k=\operatorname{Ad}_{\exp(-L_k\widehat\xi_k)},\qquad
-B_k=L_kJ_r^{SE(3)}(L_k\xi_k),
-$$
-
-
-$$
-\eta_{k+1}=A_k\eta_k+B_k\dot\xi_k.
-$$
-
-
-$$
-\dot\eta_{k+1}=A_k\dot\eta_k+\dot A_k\eta_k+\dot B_k\dot\xi_k,
-$$
-
-
-
-```text
-example/Example_inertia_modes_comparison.py
-```
-
-
-```sh
-build/bin/runSofa external/Cosserat/cosserat_shell/example/Example_inertia_modes_comparison.py
-```
-
-
-```text
-/tmp/cosserat_inertia_modes.csv
-```
-
-
-
-
-$$
-\Omega=[0,L]\times[0,W],
-$$
-
-
-$$
-g(X^1,X^2)=
+g(X^1,X^2,t)=
 \begin{bmatrix}
-R(X^1,X^2) & r(X^1,X^2)\\
-0 & 1
-\end{bmatrix}.
+R&r\\
+0&1
+\end{bmatrix}\in SE(3).
 $$
 
+The implementation supports finite translations and rotations. The supplied
+constitutive law is linear in the shell strain relative to the reference
+configuration. It is therefore a geometrically nonlinear, materially linear
+model, not a hyperelastic or viscoelastic material model.
 
+The current implementation assumes:
+
+1. corresponding normalized stations on neighboring rods describe the same
+   transverse material line;
+2. the reference surface is regular at every integration point;
+3. neighboring rods preserve their material ordering and do not cross in the
+   reference configuration;
+4. relative rotations remain away from the branch singularity of the
+   principal $SO(3)$ logarithm at $\pi$;
+5. the constitutive response is isotropic in the local orthonormal material
+   plane unless a strip-specific material extension is provided.
+
+## 2. Rod strain coordinates
+
+Rod $a$ is divided into $N_s$ piecewise-constant-strain sections. In section
+$k$, its body strain is
 
 $$
-\xi_\alpha=
-\left(g^{-1}\partial_\alpha g\right)^\vee
-=
+\xi_{a,k}=
 \begin{bmatrix}
-\kappa_\alpha\\\Gamma_\alpha
-\end{bmatrix}\in\mathbb{R}^6,
-\qquad \alpha\in\{1,2\}.
+\kappa_{a,k}\\
+\Gamma_{a,k}
+\end{bmatrix}\in\mathbb R^6.
 $$
 
+With section coordinate $s\in[0,L_{a,k}]$, the pose is reconstructed exactly
+for constant strain:
 
 $$
-\Xi=
-\begin{bmatrix}\xi_1\\\xi_2\end{bmatrix}
-=
-\begin{bmatrix}
-\kappa_1\\\Gamma_1\\\kappa_2\\\Gamma_2
-\end{bmatrix}\in\mathbb{R}^{12}.
-$$
-
-
-$$
-\xi=\begin{bmatrix}\omega\\v\end{bmatrix},\qquad
-\operatorname{ad}_{\xi}=
-\begin{bmatrix}
-\widehat\omega&0\\
-\widehat v&\widehat\omega
-\end{bmatrix}.
-$$
-
-
-
-
-$$
-q_{a,k}=\xi_{a,k}=
-\begin{bmatrix}\kappa_{a,k}\\\Gamma_{a,k}\end{bmatrix}
-\in\mathbb{R}^6.
-$$
-
-
-$$
-q=
-\begin{bmatrix}
-q_{0,0}&\cdots&q_{0,N_s-1}&q_{1,0}&\cdots&q_{N_r-1,N_s-1}
-\end{bmatrix}^T.
-$$
-
-
-$$
-n_q=6N_rN_s.
-$$
-
-
-$$
-g_a(x_k+s)=g_{a,k}\exp\!\left(s\widehat\xi_{a,k}\right),
+g_a(s_k+s)=g_{a,k}\exp\!\left(s\widehat\xi_{a,k}\right),
 $$
 
 $$
 g_{a,k+1}=g_{a,k}\exp\!\left(L_{a,k}\widehat\xi_{a,k}\right).
 $$
 
+All rod section strains are assembled into the shell generalized coordinate
+$q$. PCS is the active discretization in the current scenes. The formulation
+can accommodate another axial strain basis, but such a basis must provide the
+same pose, velocity-Jacobian, and variation interfaces.
 
+## 3. Material correspondence for unequal rod lengths
 
-
-
-$$
-(a_0,a_1)=(N_r-1,0)
-$$
-
-
-
-$$
-g_0=(R_0,r_0),\qquad g_1=(R_1,r_1).
-$$
-
+Using one dimensional arc-length coordinate on two rods of different lengths
+causes either mismatched material stations or extrapolation beyond the shorter
+rod. The shell instead uses a common normalized coordinate
 
 $$
-r_\lambda=(1-\lambda)r_0+\lambda r_1.
+u\in[0,1],
+\qquad
+s_a(u)=uL_a,
+\qquad
+s_b(u)=uL_b.
 $$
 
+Consequently, the body derivative with respect to $u$ is
 
 $$
-C=R_0^TR_1,\qquad \theta=\log C,
+\eta_a^u
+=
+\left(g_a^{-1}\frac{\partial g_a}{\partial u}\right)^\vee
+=L_a\xi_a,
+$$
+
+and similarly $\eta_b^u=L_b\xi_b$. The general form is
+
+$$
+s_a=\phi_a(u),
+\qquad
+\eta_a^u=\phi_a'(u)\xi_a.
+$$
+
+The present implementation uses the linear correspondence
+$\phi_a(u)=uL_a$. This is appropriate when equal normalized frame indices are
+intended to represent equal material fractions from base to tip.
+
+## 4. Analytical transverse $SE(3)$ reconstruction
+
+At a fixed $u$, define the relative pose and its logarithm by
+
+$$
+\Delta g=g_a^{-1}g_b,
+\qquad
+\chi=\log(\Delta g)^\vee.
+$$
+
+The complete strip pose is
+
+$$
+\boxed{
+g(u,\lambda)
+=g_a(u)\exp\!\left(\lambda\widehat\chi(u)\right),
+\qquad \lambda\in[0,1].
+}
+$$
+
+This interpolation recovers both bounding rods and treats translation and
+rotation as one group-valued configuration. No affine translation branch or
+finite-difference derivative is used.
+
+The right-trivialized derivative of the relative logarithm is
+
+$$
+\boxed{
+\chi_{,u}
+=
+\left(J_r^{SE(3)}(\chi)\right)^{-1}
+\left(
+\eta_b^u-
+\operatorname{Ad}_{\Delta g^{-1}}\eta_a^u
+\right).
+}
+$$
+
+Direct differentiation of the strip pose gives the two parameter-coordinate
+shell strains
+
+$$
+\boxed{
+\xi_u
+=
+\operatorname{Ad}_{\exp(-\lambda\widehat\chi)}\eta_a^u
++J_r^{SE(3)}(\lambda\chi)\lambda\chi_{,u},
+}
 $$
 
 $$
-S_\lambda=\exp(\lambda\widehat\theta),\qquad
-R_\lambda=R_0S_\lambda.
+\boxed{\xi_\lambda=\chi.}
 $$
 
+These expressions are analytical consequences of the selected $SE(3)$
+surface reconstruction.
+
+## 5. Reference metric and material directions
+
+The coordinates $(u,\lambda)$ are dimensionless and are generally neither
+orthogonal nor isometric for tapered, skewed, curved, or unequal-length rod
+families. The reference world-space tangents are
 
 $$
-g_\lambda=
-\begin{bmatrix}R_\lambda&r_\lambda\\0&1\end{bmatrix}.
+A_u=R_0(\xi_{u,0})_v,
+\qquad
+A_\lambda=R_0(\xi_{\lambda,0})_v,
 $$
 
-
-
-
-
+where $(\cdot)_v$ denotes the translational part of an $se(3)$ vector. Define
+an orthonormal reference material frame by
 
 $$
-\kappa_2=\frac{\theta}{h},
+t_1=\frac{A_u}{\|A_u\|},
+\qquad
+n_0=\frac{A_u\times A_\lambda}{\|A_u\times A_\lambda\|},
+\qquad
+t_2=n_0\times t_1.
 $$
 
-$$
-\Gamma_2=R_\lambda^T\frac{r_1-r_0}{h}.
-$$
-
+The coordinate matrix is
 
 $$
-\theta_{,1}=J_r(\theta)^{-1}
-\left(\kappa_1^r-C^T\kappa_0\right),
+C_0=
+\begin{bmatrix}
+A_u\cdot t_1&A_\lambda\cdot t_1\\
+A_u\cdot t_2&A_\lambda\cdot t_2
+\end{bmatrix},
 $$
 
+and satisfies
 
 $$
-\kappa_1=S_\lambda^T\kappa_0+
-J_r(\lambda\theta)\left(\lambda\theta_{,1}\right),
+a_0=C_0^TC_0,
 $$
 
-$$
-m=(1-\lambda)\Gamma_0+
-\lambda C\Gamma_1^r,
-$$
+where $a_0$ is the reference first fundamental form. The physical material
+components are
 
 $$
-\Gamma_1=S_\lambda^T m.
+\boxed{
+\begin{bmatrix}\xi_1&\xi_2\end{bmatrix}
+=
+\begin{bmatrix}\xi_u&\xi_\lambda\end{bmatrix}C_0^{-1}.
+}
 $$
 
+For the stacked 12-vector, define
+
+$$
+\Xi_m=T_g\Xi_p,
+\qquad
+T_g=C_0^{-T}\otimes I_6.
+$$
+
+The reference area Jacobian is
+
+$$
+\boxed{J_{0,g}=\|A_u\times A_\lambda\|.}
+$$
+
+For a uniform PCS partition and a $2\times2$ Gauss rule, the stored point
+weight is
+
+$$
+\boxed{w_g=\frac{J_{0,g}}{4N_s}.}
+$$
+
+Both $T_g$ and $J_{0,g}$ are evaluated from the reference configuration and
+remain fixed during a total-Lagrangian simulation.
+
+## 6. Constitutive matrix on irregular patches
+
+The matrix $H$ is a material tensor expressed in the local orthonormal
+material directions. It depends on material and thickness parameters, not on
+element skewness:
+
+$$
+H=H(E,\nu,t,\alpha_s,\alpha_d).
+$$
+
+Geometry enters by transforming strain and area. Equivalently, the effective
+constitutive matrix in parameter coordinates is
+
+$$
+\boxed{H_g^{\mathrm{param}}=T_g^THT_g.}
+$$
+
+The implementation applies $T_g$ to both $\Xi$ and its Jacobian and therefore
+must not transform $H$ a second time. Doing so would count the metric twice.
+For anisotropic materials, the material directions and a possibly
+Gauss-point-dependent material matrix must additionally be supplied.
+
+## 7. Elastic energy, internal force, and tangent
+
+The reference strain is computed with the same reconstruction and metric:
 
 $$
 \Delta\Xi_g(q)=\Xi_g(q)-\Xi_{0,g},
@@ -345,1289 +272,238 @@ $$
 \Delta\Xi_g(q_0)=0.
 $$
 
-
-
-$$
-E_{\mathrm{int}}(q)=
-\frac12\sum_g w_g\,
-\Delta\Xi_g(q)^T H\,\Delta\Xi_g(q),
-$$
-
-
+The elastic energy is
 
 $$
-H=M_m^TK_mM_m+M_b^TK_bM_b+M_s^TK_sM_s+M_d^TK_dM_d.
+\boxed{
+E(q)=\frac12\sum_gw_g
+\Delta\Xi_g^TH\Delta\Xi_g.
+}
 $$
 
+With
 
 $$
-G=\frac{E}{2(1+\nu)},\qquad
-C=\frac{Et}{1-\nu^2},\qquad
-D=\frac{Et^3}{12(1-\nu^2)}.
+B_g(q)=\frac{\partial\Xi_g}{\partial q},
 $$
 
+the positive internal residual and SOFA internal force are
 
 $$
-K_m=C\,\operatorname{diag}\left(1,1,\frac{1-\nu}{2},
-\alpha_t\frac{1-\nu}{2}\right),
+r_{\mathrm{int}}(q)
+=\sum_gw_gB_g^TH\Delta\Xi_g,
 $$
 
 $$
-K_b=D\,\operatorname{diag}\left(1,1,\frac{1-\nu}{2},
-\alpha_t\frac{1-\nu}{2}\right),
+f_{\mathrm{int}}(q)=-r_{\mathrm{int}}(q).
 $$
 
+`addForce()` evaluates this energy-consistent residual analytically. The
+currently assembled tangent is
 
 $$
-(K_m)_{12}=(K_m)_{21}=C\nu,
-\qquad
-(K_b)_{12}=(K_b)_{21}=D\nu.
+\boxed{
+K_{\mathrm{mat}}(q)=\sum_gw_gB_g(q)^THB_g(q).
+}
 $$
 
+It is updated at the current configuration; it is not a frozen reference
+stiffness. It does not include the second strain derivative
 
 $$
-K_s=\alpha_sGtI_2,
-\qquad
-K_d=\alpha_tD(1-\nu)I_2.
+K_{\mathrm{geo}}
+=\sum_gw_g\sum_i
+\left(H\Delta\Xi_g\right)_i
+\frac{\partial^2\Xi_{g,i}}{\partial q^2}.
 $$
 
+Thus `addDForce()` and `addKToMatrix()` use a current material tangent rather
+than the complete Hessian. This is a documented solver approximation and is
+separate from the reference-metric correction.
 
-```python
-constitutiveModel="six_parameter"
-```
+## 8. Kinetic energy and configuration-dependent mass
 
-
-$$
-K_s=\alpha_sC(1-\nu)I_2=2\alpha_sGtI_2,
-$$
+Let the Gauss-point body velocity be
 
 $$
-K_m^{44}=C\frac{1-\nu}{2},
-\qquad
-K_b^{44}=D\frac{1-\nu}{2},
+\eta_g=Z_g(q)\dot q.
 $$
 
-$$
-K_d=\alpha_tD(1-\nu)I_2.
-$$
-
-
-
-
+With the shell area inertia $\mathcal M_A$, the kinetic energy is
 
 $$
-\zeta=(g^{-1}\delta g)^\vee.
+T(q,\dot q)
+=\frac12\sum_gw_g\eta_g^T\mathcal M_A\eta_g,
 $$
 
+which gives
 
 $$
-\partial_1\zeta=\delta\xi-\operatorname{ad}_{\xi}\zeta.
-$$
-
-
-$$
-\zeta(s)=Z(s)\,\delta q,
-\qquad
-Z(s)=Z(0)\operatorname{Ad}_{\exp(-s\widehat\xi)}^{T}
-       +\text{section-local }J_r^{SE(3)}\text{ contribution}.
-$$
-
-
-$$
-\eta_g=Z_g(q)\dot q,
-$$
-
-
-$$
-\delta\Xi_g=B_g\,\delta q.
-$$
-
-
-
-
-$$
-S_g=H\Delta\Xi_g.
-$$
-
-
-$$
-f_{\mathrm{int}}(q)=
-\frac{\partial E_{\mathrm{int}}}{\partial q}
-=\sum_gw_gB_g^TS_g.
-$$
-
-
-$$
-K_{\mathrm{mat}}=
-\sum_gw_gB_g^THB_g.
-$$
-
-
-$$
-K_{\mathrm{geo}}=
-\sum_gw_g\sum_{i=1}^{12}
-S_{g,i}\frac{\partial^2\Xi_{g,i}}{\partial q^2}.
-$$
-
-
-
-
-
-$$
-\eta=(g^{-1}\dot g)^\vee=Z(q)\dot q.
-$$
-
-
-$$
-\mathcal M_A=
-\operatorname{diag}
-\left(
-\frac{\rho t^3}{12},
-\frac{\rho t^3}{12},
-\alpha_d\frac{\rho t^3}{12},
-\rho t,\rho t,\rho t
-\right)m_s,
-$$
-
-
-
-$$
-T(q,\dot q)=\frac12\int_\Omega\eta^T\mathcal M_A\eta\,dA,
-$$
-
-$$
+\boxed{
 M(q)=\sum_gw_gZ_g^T\mathcal M_AZ_g.
-$$
-
-
-$$
-c(q,\dot q)=
-\sum_gw_gZ_g^T
-\left[
-\mathcal M_A\dot Z_g\dot q
--\operatorname{ad}_{\eta_g}^T\mathcal M_A\eta_g
-\right].
-$$
-
-
-$$
-\boxed{
-M(q)\ddot q+c(q,\dot q)+f_{\mathrm{int}}(q)
-=f_{\mathrm{ext}}.
 }
 $$
 
-
-
-
-
-
-```text
-Rigid3d frames -> Frames2StrainCosseratMapping
-             -> rod strain -> StrainAssemblyMapping -> shell q.
-```
-
-
-$$
-\delta W=f_{\mathrm{frame}}^T\delta x_{\mathrm{frame}}
-=f_q^T\delta q,
-$$
-
-
-$$
-f_{\mathrm{parent}}=J^Tf_{\mathrm{child}}.
-$$
-
-
-
-$$
-f_{g,i}=m_i g.
-$$
-
-$$
-a_{g,b}^{(g)}=
-\begin{bmatrix}
-0\\
-R_g^Tg
-\end{bmatrix},
-\qquad
-f_g(q)=\sum_g w_g\zeta_g(q)\mathcal M_Aa_{g,b}^{(g)}.
-$$
-
-
-## 10. Base state
-
-
-$$
-\zeta_a(0)=0.
-$$
-
-
-$$
-R(q)=\frac{\partial E(q,G^0)}{\partial q},
-\qquad
-M(q)=\sum_g w_g Z_g(q)^T\mathcal M_AZ_g(q).
-$$
-
-
-$$
-g_a(X^1)=G_aF_a(X^1;q_a).
-$$
-
-
-$$
-\zeta_g=Z_g\,\delta q+J_{G,g}\,\beta,
-\qquad
-\eta_g=Z_g\dot q+J_{G,g}\nu_G.
-$$
-
-
-$$
-R_Q=
-\begin{bmatrix}R_G\\R_q\end{bmatrix}
-=
-\sum_g w_g
-\begin{bmatrix}J_{G,g}^T\\Z_g^T\end{bmatrix}
-S_g,
-$$
-
-$$
-M_Q=
-\sum_g w_g
-\begin{bmatrix}J_{G,g}^T\\Z_g^T\end{bmatrix}
-\mathcal M_A
-\begin{bmatrix}J_{G,g}&Z_g\end{bmatrix}.
-$$
-
-
-```text
-useBaseFrameStatesInAssembly = true
-baseFrameStatesAreIndependent = true
-assembleBaseFrameForces / assembleBaseFrameMass = true
-```
-
-
-
-
-
-$$
-c_a(Q)=
-\begin{bmatrix}
-r_a(L)-r_a^0(L)\\
-\log\!\left(R_a(L)R_a^0(L)^T\right)
-\end{bmatrix}.
-$$
-
-
-$$
-J_{c,a}=\frac{\partial c_a}{\partial Q}.
-$$
-
-
-$$
-M_Q\ddot Q+C_Q(Q,\dot Q)+R_Q(Q)=F_{\mathrm{ext}}+J_c^T\lambda,
-\qquad c(Q)=0.
-$$
-
-
-$$
-J_c\,\delta Q=0,
-$$
-
-
-
-
-
-
-```text
-global Vec6d shell state q + independent Rigid3d bases G_a
-  -> Strain2RigidCosseratMapping (physical PCS mode)
-mapped Rigid3d rod frames
-  -> ShellFrameMapping -> collision / sampled surface
-
-global Vec6d shell state q
-  -> ShellHookeLawForceField
-  -> CosseratMass
-
-global Vec6d shell state q
-  -> ShellGaussPointMapping -> diagnostic sampled surface only
-```
-
-
-
-| ------------------------------ | ------------------------ | ------------------------------------------------------------------- |
-
-
-
-
-
-
-
-
-$$
-B=\alpha_M M+\alpha_KK
-$$
-
-
-
-```text
-src/Cosserat/utils/ShellKinematics.h
-src/Cosserat/utils/ShellConstitutive.h
-src/Cosserat/utils/ShellSO3Differential.h
-src/Cosserat/utils/ShellAssemblyCommon.h
-
-src/Cosserat/forcefield/standard/ShellHookeLawForceField*.inl
-src/Cosserat/mass/CosseratMass*.inl
-src/Cosserat/forcefield/standard/ShellFrameGravityForceField.cpp
-src/Cosserat/forcefield/standard/ShellPointWrenchForceField.cpp
-src/Cosserat/mapping/ShellGaussPointMapping.inl
-```
-
-
-
-
-
-
-
-
-
-$$
-\eta=(g^{-1}\dot g)^\vee,
-\qquad
-\zeta=(g^{-1}\delta g)^\vee.
-$$
-
-
-$$
-\eta=
-\begin{bmatrix}\omega\\v\end{bmatrix},
-\qquad
-\zeta=
-\begin{bmatrix}\delta\theta\\\delta u\end{bmatrix}.
-$$
-
-
-$$
-\xi_\alpha=(g^{-1}\partial_\alpha g)^\vee,
-\qquad \alpha=1,2.
-$$
-
-
-$$
-\delta\xi_\alpha
-=
-\partial_\alpha\zeta+
-\operatorname{ad}_{\xi_\alpha}\zeta,
-$$
-
-$$
-\delta\eta
-=
-\dot\zeta+\operatorname{ad}_{\eta}\zeta,
-$$
-
-
-$$
-\partial_1\zeta
-=
-\delta\xi_1-
-\operatorname{ad}_{\xi_1}\zeta.
-$$
-
-
-
-
-$$
-S=H(\Xi-\Xi_0)
-=
-\begin{bmatrix}S_1\\S_2\end{bmatrix},
-\qquad S_\alpha\in\mathbb{R}^6.
-$$
-
-
-$$
-\delta E_{\rm int}
-=
-\int_\Omega
-S_1^T\delta\xi_1+S_2^T\delta\xi_2\,dA.
-$$
-
-
-$$
-\delta E_{\rm int}
-=
-\int_\Omega
-\sum_{\alpha=1}^2
-S_\alpha^T
-\left(
-\partial_\alpha\zeta+
-\operatorname{ad}_{\xi_\alpha}\zeta
-\right)dA.
-$$
-
-
-$$
-f_{\rm int}^{\rm cont}
-=
-\sum_{\alpha=1}^2
-\left(
--\partial_\alpha S_\alpha+
-\operatorname{ad}_{\xi_\alpha}^T S_\alpha
-\right).
-$$
-
-
-
-
-$$
-T=
-\frac12\int_\Omega \eta^T\mathcal M_A\eta\,dA.
-$$
-
-
-$$
-\dot\mu-
-\operatorname{ad}_\eta^T\mu.
-$$
-
-
-
-$$
-\dot\eta=Z(q)\ddot q+\dot Z(q,\dot q)\dot q.
-$$
-
-
-$$
-M(q)\ddot q+c(q,\dot q)+f_{\rm int}(q)=f_{\rm ext},
-$$
-
-
-$$
-M(q)=\sum_gw_gZ_g^T\mathcal M_AZ_g,
-$$
-
-$$
-c(q,\dot q)=
-\sum_gw_gZ_g^T
-\left[
-\mathcal M_A\dot Z_g\dot q
--
-\operatorname{ad}_{\eta_g}^T\mathcal M_A\eta_g
-\right].
-$$
-
-
-
-
-
-$$
-\frac{\partial c}{\partial q}\delta q+
-\frac{\partial c}{\partial\dot q}\delta\dot q.
-$$
-
-
-
-
-
-
-$$
-g_1,g_2,\ldots,g_{N_s}.
-$$
-
-
-$$
-g_{i-1,i}=g_{i-1}^{-1}g_i,
-$$
-
-$$
-q_i=\xi_i=
-\frac{1}{\ell_i}
-\log(g_{i-1,i})^\vee.
-$$
-
-
-
-
-
-$$
-\Omega_i=\ell_i\xi_i.
-$$
-
-
-$$
-\dot\xi_i=J_{i,a}\eta_a+J_{i,b}\eta_b,
-$$
-
-$$
-J_{i,b}=
-\frac{1}{\ell_i}T^{-1}(-\Omega_i),
-$$
-
-$$
-J_{i,a}=
--\frac{1}{\ell_i}T^{-1}(-\Omega_i)
-\operatorname{Ad}_{\exp(-\Omega_i)}.
-$$
-
-
-
-$$
-f_a\mathrel{+}=J_{i,a}^Tf_{\xi_i},
-$$
-
-$$
-f_b\mathrel{+}=J_{i,b}^Tf_{\xi_i}.
-$$
-
-
-$$
-f_{\xi_i}^T\dot\xi_i
-=
-f_a^T\eta_a+f_b^T\eta_b.
-$$
-
-
-
-
-$$
-q^{(a)}=
-\begin{bmatrix}
-\xi_{a,0}\\\vdots\\\xi_{a,N_s-1}
-\end{bmatrix}.
-$$
-
-
-$$
-q=
-\begin{bmatrix}
-q^{(0)}\\q^{(1)}\\\vdots\\q^{(N_r-1)}
-\end{bmatrix}.
-$$
-
-
-$$
-J_A=
-\begin{bmatrix}I&0&\cdots\\0&I&\cdots\\\vdots\end{bmatrix},
-$$
-
-
-
-
-$$
-p_0=(1-a)r_{0,k}+ar_{0,k+1},
-$$
-
-$$
-p_1=(1-a)r_{1,k}+ar_{1,k+1},
-$$
-
-$$
-p=(1-\lambda)p_0+\lambda p_1.
-$$
-
-
-
-$$
-J_{\rm ShellGauss}=0,
-\qquad
-J_{\rm ShellGauss}^T=0.
-$$
-
-
-
-
-
-$$
-g=(s,k,i,j).
-$$
-
-
-$$
-w_g=w_i^{(1)}w_j^{(2)}J_{s,k},
-$$
-
-
-
-```text
-```
-
-
-
-
-$$
-r_{\rm int}=\frac{\partial E_{\rm int}}{\partial q}
-=
-\sum_gw_gB_g^TH_g(\Xi_g-\Xi_{0,g}).
-$$
-
-
-$$
-f_{\rm SOFA}^{\rm shell}=-r_{\rm int}.
-$$
-
-
-
-
-$$
-K_{\rm mat}=\sum_gw_gB_g^TH_gB_g.
-$$
-
-
-$$
-K_{\rm exact}=K_{\rm mat}+K_{\rm geo},
-$$
-
-$$
-K_{\rm geo}=
-\sum_gw_g
-\sum_{m=1}^{12}
-\left[H_g(\Xi_g-\Xi_{0,g})\right]_m
-\frac{\partial^2\Xi_{g,m}}{\partial q^2}.
-$$
-
-
-$$
-\delta f_{\rm SOFA}=-K\,\delta q.
-$$
-
-
-
-| --------------------- | ------------------------------------------------ | ------------------------ |
-
-
-
-
-
-| -------------------- | ------------------------------------------------------------------------------ |
-
-
-
-
-$$
-\mathcal M_A=
-\operatorname{diag}
-\left(
-I_\omega,I_\omega,\alpha_dI_\omega,
-\rho t,\rho t,\rho t
-\right)m_s,
-$$
-
-$$
-I_\omega=\frac{\rho t^3}{12}.
-$$
-
-
-
-
-$$
-\zeta_g=Z_g\delta q.
-$$
-
-
-$$
-\eta_g=Z_g\dot q.
-$$
-
-
-### 19.3 SOFA mass API
-
-
-| ------------------ | ------------------------------------------ |
-| `addMDx`           | $f\mathrel{+}=M(q)\,dx$                    |
-
-
-
-
-$$
-C_R=\alpha_M M+\alpha_KK
-$$
-
-
-
-
-
-$$
-f_{\rm frame}
-\xrightarrow{J_{F\to\xi}^T}
-f_{\rm rod\ strain}
-\xrightarrow{J_A^T}
-f_q.
-$$
-
-
-$$
-\delta W=f_q^T\delta q.
-$$
-
-
-
-
-$$
-f_i=m_i g,
-\qquad
-\sum_i m_i=m_{\rm total}.
-$$
-
-
-$$
-V_g=-\sum_i m_i g^Tr_i.
-$$
-
-
-
-
-```python
-enableConsistentGravity=True
-```
-
-
-$$
-a_{g,b}=\begin{bmatrix}0&R_g^Tg\end{bmatrix}^T,
-$$
-
-
-$$
-f_g=\sum_gw_g\zeta_g\mathcal M_Aa_{g,b}.
-$$
-
-
-
-
-```text
-collision point force
-  -> ShellFrameMapping::applyJT
-  -> Rigid3d frame wrench
-  -> Frames2StrainCosseratMapping::applyJT
-  -> rod strain force
-  -> StrainAssemblyMapping::applyJT
-  -> shell generalized force
-```
-
-
-
-
-
-
-$$
-s_g=\|\Xi_g-\Xi_{0,g}\|,
-$$
-
-
-$$
-s_g=\frac12(\Xi_g-\Xi_{0,g})^TH(\Xi_g-\Xi_{0,g}).
-$$
-
-
-$$
-s_i^{\rm node}=
-\frac12
-\left(s_{i^-}+s_{i^+}\right)
-$$
-
-
-$$
-s_{\rm draw}(a)=(1-a)s_k^{\rm node}+a s_{k+1}^{\rm node}.
-$$
-
-
-
-
-
-
-$$
-\Delta\Xi_g=0,
-\qquad
-E_{\rm int}=0,
-\qquad
-r_{\rm int}=0
-$$
-
-
-
-
-$$
-\frac{E(q+\varepsilon d)-E(q-\varepsilon d)}{2\varepsilon}
-$$
-
-
-$$
-d^Tr_{\rm int}(q).
-$$
-
-
-
-$$
-\frac{r_{\rm int}(q+\varepsilon d)-r_{\rm int}(q-\varepsilon d)}{2\varepsilon}
-$$
-
-
-
-
-$$
-\sum_i f_i=m_{\rm total}g.
-$$
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-```text
-Rigid3d FramesMO
-  -> Frames2StrainCosseratMapping
-  -> rod Vec6d strain
-  -> StrainAssemblyMapping
-  -> shell Vec6d q
-  -> ShellHookeLawForceField + CosseratMass
-```
-
-
-```text
-Rigid3d FramesMO
-  -> ShellFrameMapping
-  -> Vec3d sampled surface points
-  -> MeshTopology + TriangleCollisionModel
-```
-
-
-
-
-$$
-x\in[0,L],\qquad \lambda\in[0,1]
-$$
-
-
-
-$$
-x=X_k+\alpha L_k,
-\qquad 0\leq\alpha\leq1.
-$$
-
-
-$$
-g_{a,k},\quad g_{a,k+1},\quad
-g_{a+1,k},\quad g_{a+1,k+1}.
-$$
-
-
-$$
-g_a(x)=g_{a,k}
-\exp\left[
-\alpha\log\left(g_{a,k}^{-1}g_{a,k+1}\right)
-\right],
-$$
-
-$$
-g_{a+1}(x)=g_{a+1,k}
-\exp\left[
-\alpha\log\left(g_{a+1,k}^{-1}g_{a+1,k+1}\right)
-\right].
-$$
-
-
-$$
-r_a(x)=\operatorname{trans}\bigl(g_a(x)\bigr),
-\qquad
-r_{a+1}(x)=\operatorname{trans}\bigl(g_{a+1}(x)\bigr).
-$$
-
-
-$$
-\boxed{
-p_{a}(x,\lambda)
-=(1-\lambda)r_a(x)+\lambda r_{a+1}(x).
-}
-$$
-
-
-$$
-(a,a+1)=(N_r-1,0).
-$$
-
-
-
-
-$$
-g(\alpha)=g_0\exp\left(\alpha\log(g_0^{-1}g_1)\right).
-$$
-
-
-
-
-$$
-v_i=
-\begin{bmatrix}
-u_i\\\omega_i
-\end{bmatrix}\in\mathbb{R}^6.
-$$
-
-
-$$
-\dot p=J_p(q_{\rm frame})\,v_{\rm frame}.
-$$
-
-
-$$
-\dot p=J_0(a,b,\alpha)v_0+J_1(a,b,\alpha)v_1.
-$$
-
-
-
-$$
-\dot p_a(x,\lambda)
-=(1-\lambda)\dot r_a(x)+\lambda\dot r_{a+1}(x).
-$$
-
-
-
-
-$$
-f_p^T\delta p
-=w_{\rm frame}^T\delta q_{\rm frame}.
-$$
-
-
-$$
-\delta p=J_p\delta q_{\rm frame},
-$$
-
-
-$$
-\boxed{
-w_{\rm frame}=J_p^Tf_p.
-}
-$$
-
-
-
-$$
-w_{\rm left}=(1-\lambda)J_{\rm left}^Tf_p,
-$$
-
-$$
-w_{\rm right}=\lambda J_{\rm right}^Tf_p
-$$
-
-
-$$
-w_k=J_k^Tf_p,
-\qquad
-w_{k+1}=J_{k+1}^Tf_p.
-$$
-
-
-$$
-w_i=
-\begin{bmatrix}
-f_i\\m_i
-\end{bmatrix},
-$$
-
-
-
-$$
-\boxed{
-\delta W_{\rm point}
-=f_p^T\delta p
-=\sum_i\left(f_i^T\delta r_i+m_i^T\delta\theta_i\right).
-}
-$$
-
-
-
-$$
-\phi_n(q)=n^T\left(p_B(q)-p_A(q)\right)-d_0.
-$$
-
-
-$$
-\phi_n\geq0,
-\qquad
-\lambda_n\geq0,
-\qquad
-\lambda_n\phi_n=0.
-$$
-
-
-$$
-J_n\dot q\geq0.
-$$
-
-
-$$
-J_n=
-\frac{\partial\phi_n}{\partial q}
-=n^T\left(J_B-J_A\right).
-$$
-
-
-```text
-ShellFrameMapping constraint applyJT
- -> frame constraint rows
- -> Frames2StrainCosseratMapping constraint applyJT
- -> rod-strain constraint rows
- -> StrainAssemblyMapping constraint applyJT
- -> shell q constraint rows
-```
-
-
-
-$$
-\|\lambda_t\|\leq\mu\lambda_n.
-$$
-
-
-
-
-
-
-```python
-samplesPerSection
-samplesPerStrip
-```
-
-
-$$
-N_{\rm surface}
-\sim N_{\rm strips}
-(N_s\,n_{\rm axial}+1)
-(n_{\rm transverse}+1).
-$$
-
-
-$$
-N_{\rm rod},\qquad N_{\rm sections},\qquad \dim q.
-$$
-
-
-### 24.8 self-collision
-
-
-
-
-
-
-$$
-q\mapsto p_g(q).
-$$
-
-
-$$
-\boxed{
-\quad
-}
-$$
-
-
-
-
-
-
-
-
-
-
-$$
-g_0=(R_0,r_0),\qquad g_1=(R_1,r_1),
-$$
-
-
-$$
-\lambda=\frac{X^2}{h},\qquad 0\leq\lambda\leq1.
-$$
-
-
-
-
-
-~~~text
-transverseInterpolation = "affine"
-~~~
-
-
-$$
-C=R_0^TR_1,\qquad
-\theta=\log(C)^\vee,
-$$
-
-$$
-r_\lambda^{\mathrm{aff}}
-=(1-\lambda)r_0+\lambda r_1,
-$$
-
-$$
-R_\lambda^{\mathrm{aff}}
-=R_0\exp(\lambda\widehat\theta).
-$$
-
-
-$$
-\kappa_2^{\mathrm{aff}}=\frac{\theta}{h},
-$$
-
-$$
-\Gamma_2^{\mathrm{aff}}
-=
-\left(R_\lambda^{\mathrm{aff}}\right)^T
-\frac{r_1-r_0}{h},
-$$
-
-$$
-\boxed{
-\xi_2^{\mathrm{aff}}
-=
-\begin{bmatrix}
-\theta/h\\
-\left(R_0\exp(\lambda\widehat\theta)\right)^T(r_1-r_0)/h
-\end{bmatrix}.
-}
-$$
-
-
-
-
-
-~~~text
-transverseInterpolation = "se3_geodesic"
-~~~
-
-
-$$
-\Delta g=g_0^{-1}g_1,\qquad
-\zeta=\log(\Delta g)^\vee\in\mathbb{R}^6.
-$$
-
-
-$$
-\boxed{
-g_\lambda^{\mathrm{se3}}
-=g_0\exp(\lambda\widehat\zeta).
-}
-$$
-
-
-$$
-\left(g_\lambda^{\mathrm{se3}}\right)^{-1}
-\frac{\partial g_\lambda^{\mathrm{se3}}}{\partial X^2}
-=\frac{\widehat\zeta}{h},
-$$
-
-
-$$
-\boxed{
-\xi_2^{\mathrm{se3}}=\frac{\zeta}{h}.
-}
-$$
-
-
-
-
-$$
-E=\sum_g\frac12w_g
-\Delta\Xi_g^TH_g\Delta\Xi_g,
-\qquad
-\Delta\Xi_g=\Xi_g-\Xi_{0,g}.
-$$
-
-
-$$
-B_g=\frac{\partial\Xi_g}{\partial q}
-$$
-
-
-$$
-r_{\mathrm{int}}
-=\sum_gw_gB_g^TH_g\Delta\Xi_g
-$$
-
-
-$$
-f_{\mathrm{int}}=-r_{\mathrm{int}}.
-$$
-
-
-
-
-$$
-\eta_g=Z_g(q)\dot q,
-$$
-
-
-$$
-M(q)=\sum_gw_gZ_g^TM_AZ_g.
-$$
-
-
-$$
-Z_g^{\mathrm{aff}}
-=(1-\lambda)Z_{0,g}+\lambda Z_{1,g}.
-$$
-
-
-$$
-A_-=\operatorname{Ad}_{\exp(-\widehat\zeta_g)},
-$$
-
-$$
-A_\lambda
-=\operatorname{Ad}_{\exp(-\lambda\widehat\zeta_g)},
-$$
-
-$$
-T_\lambda
-=
-\lambda J_r^{SE(3)}(\lambda\zeta_g)
-\left(J_r^{SE(3)}(\zeta_g)\right)^{-1},
-$$
-
-
-$$
-L_\lambda=A_\lambda-T_\lambda A_-,
-\qquad
-R_\lambda=T_\lambda,
-$$
-
-$$
-\boxed{
-Z_g^{\mathrm{se3}}
-=L_\lambda Z_{0,g}+R_\lambda Z_{1,g}.
-}
-$$
-
-
-$$
-M(q)\ddot q+c_Z(q,\dot q),
-$$
-
+The mass uses the same reference weights $w_g$ as the elastic energy. It is
+configuration dependent through $Z_g(q)$ and is not frozen or diagonally
+lumped.
+
+The convective inertia contains both the change of the kinematic Jacobian and
+the body-frame coadjoint term:
 
 $$
 c_Z
-=\sum_gw_gZ_g^TM_A\dot Z_g\dot q.
+=\sum_gw_gZ_g^T\mathcal M_A\dot Z_g\dot q,
 $$
 
+$$
+c_{\mathrm{ad}}
+=-\sum_gw_gZ_g^T
+\operatorname{ad}_{\eta_g}^T\mathcal M_A\eta_g.
+$$
 
+The reduced dynamics are
 
+$$
+\boxed{
+M(q)\ddot q+c_Z(q,\dot q)+c_{\mathrm{ad}}(q,\dot q)
++d(q,\dot q)+r_{\mathrm{int}}(q)=Q_{\mathrm{ext}}.
+}
+$$
 
-| ----------------------- | ------------------------------ | ----------------------------------- |
+## 9. Consistent gravity
 
+For world gravity $g_w$, the body-frame acceleration at a Gauss point is
 
+$$
+a_g^b=
+\begin{bmatrix}
+0\\R_g^Tg_w
+\end{bmatrix}.
+$$
 
+The consistent generalized gravity is
 
+$$
+\boxed{
+Q_g(q)=\sum_gw_gZ_g(q)^T\mathcal M_Aa_g^b.
+}
+$$
 
-~~~python
-TRANSVERSE_INTERPOLATION = "affine"
-~~~
+It uses the same $Z_g$, area inertia, and reference quadrature as the mass.
+Scene authors must not add an independent frame `UniformMass` gravity for the
+same shell material when consistent shell gravity is enabled.
 
+## 10. Frame, visual, load, and collision mappings
 
-~~~python
-TRANSVERSE_INTERPOLATION = "se3_geodesic"
-~~~
+The mechanical chain is
+
+```text
+Rigid frame states
+    -> Frames2StrainCosseratMapping
+rod strain states
+    -> StrainAssemblyMapping
+shell generalized strain q
+    -> ShellHookeLawForceField and CosseratMass
+```
+
+`ShellFrameMapping` reconstructs world-space surface points from the rod frame
+states for visualization, picking, and collision. It does not create an
+independent deformable body.
+
+For a mapped point position $p_c(q)$,
+
+$$
+\delta p_c=J_c(q)\delta q.
+$$
+
+World-space forces and contact reactions are transferred by the transpose
+mapping,
+
+$$
+\boxed{Q_c=J_c^Tf_c,}
+$$
+
+which preserves virtual work:
+
+$$
+\boxed{
+\delta q^TQ_c=\delta p_c^Tf_c.
+}
+$$
+
+The collision mapping uses the same analytical surface reconstruction as the
+visual mapping. Open shells connect adjacent rods only; closed shells also
+connect the last rod to the first. Collision topology refinement changes the
+contact discretization but does not add mechanical shell degrees of freedom.
+
+## 11. SOFA implicit time step
+
+SOFA's Euler implicit solver performs one linearization at the current state
+for each time step. In the usual notation, the assembled increment system has
+the form
+
+$$
+\boxed{
+\left(M+hB+h^2K\right)\Delta v
+=h\left(f_{\mathrm{ext}}-f_{\mathrm{int}}\right)-h^2Kv_n,
+}
+$$
+
+subject to SOFA's sign conventions for force derivatives and Rayleigh terms.
+The shell contributes its force through `addForce()`, its stiffness action
+through `addDForce()` or `addKToMatrix()`, and its mass and convective terms
+through `CosseratMass`.
+
+This is not a fully converged Newton solve inside each time step. Large time
+steps or large within-step configuration changes can therefore produce
+linearization error even when the underlying force residual is energy
+consistent.
+
+## 12. Implementation map
+
+| Mathematical responsibility | Main implementation |
+|---|---|
+| $SE(3)$ operations and rod reconstruction | `src/Cosserat/utils/ShellKinematics.h` |
+| Reference metric $T_g,J_{0,g}$ | `src/Cosserat/utils/ShellAssemblyCommon.h` |
+| Material matrix $H$ | `src/Cosserat/utils/ShellConstitutive.h` |
+| Shell energy and residual assembly | `ShellHookeLawForceFieldAssembly.inl` |
+| Analytical strain Jacobian $B_g$ | `ShellHookeLawForceFieldKinematics.inl` |
+| Material tangent | `ShellHookeLawForceFieldTangent.inl` |
+| Mass, convective inertia, gravity | `src/Cosserat/mass/CosseratMass*.inl` |
+| Surface and collision mapping | `src/Cosserat/mapping/ShellFrameMapping.*` |
+
+## 13. Validation
+
+The focused automated checks include:
+
+- plugin loading and component registration;
+- open and closed shell indexing;
+- `ShellFrameMapping::applyJ` consistency;
+- `applyJ`/`applyJT` virtual-work consistency;
+- $SE(3)$ exponential/logarithm consistency;
+- reference zero energy and zero residual for unequal rod lengths;
+- finite-difference energy-gradient agreement in a deformed unequal-rod state;
+- reference material-tangent agreement;
+- mass, convective inertia, and consistent-gravity regression values;
+- representative plate, cylinder, and custom shell scenes.
+
+The unequal-rod regression is intentionally deformed before checking the
+energy derivative. The complete residual Hessian is not asserted away from the
+reference state because the implemented tangent deliberately omits
+$K_{\mathrm{geo}}$.
+
+## 14. Known limitations
+
+- PCS produces section-wise constant axial strain and corresponding derivative
+  discontinuities at section boundaries.
+- The linear normalized correspondence $s_a=uL_a$ must match the intended
+  material layout. A nonuniform physical correspondence requires
+  $s_a=\phi_a(u)$.
+- The supplied constitutive model does not include hyperelasticity,
+  viscoelasticity, plasticity, or hysteresis.
+- Cable-guide friction, fluid loading, and quantitative self-contact
+  validation are outside the current model.
+- The implicit solver uses one current-state linearization per step, and the
+  shell tangent does not include the complete geometric Hessian.
 

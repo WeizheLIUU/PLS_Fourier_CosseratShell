@@ -30,6 +30,42 @@
 		}
 	}
 
+	public:
+	void buildReferenceWeights(const VecCoord &rest,
+							   const std::vector<Transform> &referenceBases)
+	{
+		if (rest.size() != stateEntryCount() || referenceBases.size() != nRods)
+			return;
+		const SectionStrains q = toSectionStrains(rest, nRods, nSections);
+		const StartPoses starts = Cosserat::shell::rodStartPoses(q, referenceBases, rodXNodes);
+		for (auto &gp : gaussPoints) {
+			const auto [left, right] = stripPair(gp.strip);
+			const RodState stLeft = rodStateAtSectionS(
+				q, starts, left, gp.section, localS(gp, left));
+			const RodState stRight = rodStateAtSectionS(
+				q, starts, right, gp.section, localS(gp, right));
+			const Transform relative = multiply(inverseTransform(stLeft.g), stRight.g);
+			const Vec6d transverseLog = se3Log(relative);
+			const Mat6d relativeInverseAdjoint = adjointSE3(inverseTransform(relative));
+			const Vec6d transverseLogU = rightJacobianSE3(transverseLog).inverse()
+				* (rodLength(right) * stRight.xi
+				   - relativeInverseAdjoint * (rodLength(left) * stLeft.xi));
+			const Transform transverseStep = se3Exp(transverseLog, gp.lambda);
+			const Transform shell = multiply(stLeft.g, transverseStep);
+			const Vec6d xiU = adjointSE3(inverseTransform(transverseStep))
+				* (rodLength(left) * stLeft.xi)
+				+ rightJacobianSE3(gp.lambda * transverseLog)
+					* (gp.lambda * transverseLogU);
+			const auto metric = Cosserat::shell::shellReferenceMetric(
+				shell, xiU, transverseLog);
+			gp.weight = metric.valid
+				? metric.areaJacobian / (4.0 * static_cast<double>(nSections))
+				: 0.0;
+		}
+		invalidateCaches();
+	}
+	private:
+
 	Mat6d areaInertiaMatrix() const
 	{
 		Mat6d M = Mat6d::Zero();

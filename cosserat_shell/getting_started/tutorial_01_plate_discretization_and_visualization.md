@@ -7,7 +7,7 @@ frames and surface interpolation. It does not include gravity, mass, contact,
 or external loading.
 
 ```bash
-cd /home/weizliu/sofa2/build
+cd /home/weizliu/sofa3/build
 ./bin/runSofa ../external/Cosserat/cosserat_shell/getting_started/tutorial_01_plate_discretization_and_visualization.py
 ```
 

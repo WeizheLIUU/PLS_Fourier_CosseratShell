@@ -5,7 +5,7 @@
 From the parent SOFA repository:
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 cmake -S src -B build \
   -DCOSSERAT_BUILD_TESTS=ON \
   -DCOSSERAT_BUILD_EXTENDED_TESTS=OFF \
@@ -16,7 +16,7 @@ cmake --build build --target Cosserat -j2
 ```
 
 The test CTest directory in an in-tree SOFA build is
-`build/external_directories/Cosserat/tests`.
+`build/external_directories/Cosserat`.
 
 These commands reuse the existing SOFA build. A separate clean build is useful
 for release or compatibility auditing, but it is not required for normal plugin
@@ -33,7 +33,7 @@ cmake --build build --target Cosserat_fast_tests
 Equivalent direct CTest command:
 
 ```bash
-ctest --test-dir build/external_directories/Cosserat/tests \
+ctest --test-dir build/external_directories/Cosserat \
   --label-regex fast --output-on-failure
 ```
 
@@ -60,7 +60,7 @@ cmake --build build --target Cosserat_regression_tests
 Equivalent direct CTest command:
 
 ```bash
-ctest --test-dir build/external_directories/Cosserat/tests \
+ctest --test-dir build/external_directories/Cosserat \
   --label-regex regression --output-on-failure
 ```
 
@@ -69,9 +69,8 @@ The selected regressions are:
 | Test | Validation |
 |---|---|
 | `Cosserat.Regression.ShellHookeLaw` | Shell energy, residual, and addDForce/tangent consistency |
+| `Cosserat.Regression.UnequalRodMetric` | Stress-free unequal-rod geometry and reference-metric consistency |
 | `Cosserat.Regression.CosseratMass` | Mass recurrence, convective contribution, and gravity recurrence |
-| `Cosserat.Regression.CoupledMass` | Three-step coupled mass trajectory |
-| `Cosserat.Regression.CoupledShellHookeLaw` | Three-step coupled shell force-field trajectory |
 
 The regression scenes use their existing tolerances. They are not benchmark
 replacements and do not retune any physical parameter.
@@ -102,12 +101,12 @@ not run by normal CI.
 Representative manual commands are:
 
 ```bash
-cd /home/weizliu/sofa2
+cd /home/weizliu/sofa3
 ./build/bin/runSofa \
   external/Cosserat/tutorials/getting_started/tutorial_06_collision_and_contact.py
 
 ./build/bin/runSofa \
-  external/Cosserat/cosserat_shell/example/Example_plate_sphere_with_collision2.py
+  external/Cosserat/cosserat_shell/example/Example_plate_sphere_with_collision.py
 ```
 
 Benchmark-specific run and plotting instructions remain with the benchmark files
