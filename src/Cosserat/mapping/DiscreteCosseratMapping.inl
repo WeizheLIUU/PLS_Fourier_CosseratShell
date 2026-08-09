@@ -88,8 +88,7 @@ namespace Cosserat::mapping {
 
     template <class TIn1, class TIn2, class TOut>
     void DiscreteCosseratMapping<TIn1, TIn2, TOut>::doBaseCosseratInit() {
-        m_colorMap.setColorScheme("Blue to Red");
-        m_colorMap.reinit();
+        m_colorMap = sofa::helper::ColorMap(256, "Blue to Red");
     }
 
     template <class TIn1, class TIn2, class TOut>
@@ -709,7 +708,9 @@ namespace Cosserat::mapping {
                 minBBox[c] = p[c];
             }
         }
-        this->f_bbox.setValue(sofa::type::TBoundingBox<SReal>(minBBox, maxBBox));
+        this->f_bbox.setValue(sofa::type::BoundingBox(
+            sofa::type::Vec3(minBBox[0], minBBox[1], minBBox[2]),
+            sofa::type::Vec3(maxBBox[0], maxBBox[1], maxBBox[2])));
     }
 
     template <class TIn1, class TIn2, class TOut>

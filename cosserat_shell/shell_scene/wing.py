@@ -28,6 +28,7 @@ class WingGeometryParameters:
     span_distribution_exponent: float
     base_positions: tuple[float, ...] = ()
     rod_lengths: tuple[float, ...] = ()
+    tip_positions: tuple[float, ...] = ()
     samples_per_strip: int = 2
     samples_per_section: int = 2
 
@@ -147,6 +148,11 @@ class WingShellGeometry:
         return lengths
 
     def rod_lengths(self):
+        if len(self.parameters.tip_positions) >= 3 * self.n_rods:
+            return [
+                math.dist(self.rod_base_position(rod), self.rod_tip_position(rod))
+                for rod in range(self.n_rods)
+            ]
         if len(self.parameters.rod_lengths) == self.n_rods:
             return [float(value) if float(value) > 1.0e-12 else self.length for value in self.parameters.rod_lengths]
         if self.parameters.layout_enabled and self.mode == "custom":
@@ -174,14 +180,40 @@ class WingShellGeometry:
         angle = 2.0 * math.pi * rod_index / self.n_rods
         return [0.0, self.radius * math.cos(angle), self.radius * math.sin(angle)]
 
+    def has_explicit_tip_positions(self):
+        return len(self.parameters.tip_positions) >= 3 * self.n_rods
+
+    def rod_tip_position(self, rod_index):
+        if self.has_explicit_tip_positions():
+            offset = 3 * rod_index
+            return list(self.parameters.tip_positions[offset:offset + 3])
+        base = self.rod_base_position(rod_index)
+        return [base[0] + self.rod_length(rod_index), base[1], base[2]]
+
+    def rod_direction(self, rod_index):
+        base = self.rod_base_position(rod_index)
+        tip = self.rod_tip_position(rod_index)
+        length = max(1.0e-12, math.dist(base, tip))
+        return [(tip[axis] - base[axis]) / length for axis in range(3)]
+
     def rod_frame_positions(self, rod_index, sections=None):
         count = self.sections if sections is None else sections
-        x0, y0, z0 = self.rod_base_position(rod_index)
-        length = self.rod_length(rod_index)
+        base = self.rod_base_position(rod_index)
+        tip = self.rod_tip_position(rod_index)
         orientation = self.rod_frame_orientation(rod_index)
-        return [[x0 + length * i / count, y0, z0, *orientation] for i in range(count + 1)]
+        return [
+            [
+                *(base[axis] + (tip[axis] - base[axis]) * i / count for axis in range(3)),
+                *orientation,
+            ]
+            for i in range(count + 1)
+        ]
 
     def rod_frame_orientation(self, rod_index):
+        if self.has_explicit_tip_positions():
+            direction = self.rod_direction(rod_index)
+            yaw = math.atan2(direction[1], direction[0])
+            return [0.0, 0.0, math.sin(0.5 * yaw), math.cos(0.5 * yaw)]
         if self.mode == "plate" or self.n_rods < 2:
             return [0.0, 0.0, 0.0, 1.0]
         left = self.rod_base_position(rod_index)
@@ -198,6 +230,25 @@ class WingShellGeometry:
             return [0.0, 0.0, 0.0, 1.0]
         angle = math.atan2(dz, dy)
         return [math.sin(0.5 * angle), 0.0, 0.0, math.cos(0.5 * angle)]
+
+    def base_rotation_matrices(self):
+        """Row-major local-to-world base rotations for shell reconstruction."""
+        matrices = []
+        for rod in range(self.n_rods):
+            if self.has_explicit_tip_positions():
+                direction = self.rod_direction(rod)
+                yaw = math.atan2(direction[1], direction[0])
+                cosine = math.cos(yaw)
+                sine = math.sin(yaw)
+                matrices.extend((cosine, -sine, 0.0, sine, cosine, 0.0, 0.0, 0.0, 1.0))
+                continue
+            qx, qy, qz, qw = self.rod_frame_orientation(rod)
+            matrices.extend((
+                1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw),
+                2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw),
+                2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy),
+            ))
+        return matrices
 
     def curv_abs(self, rod_index=None):
         length = self.length if rod_index is None else self.rod_length(rod_index)

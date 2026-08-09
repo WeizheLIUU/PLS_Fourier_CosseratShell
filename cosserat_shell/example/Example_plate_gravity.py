@@ -5,8 +5,13 @@ from pathlib import Path as _ShellRootPath
 sys.path.insert(0, str(_ShellRootPath(__file__).resolve().parents[1]))
 import Sofa
 
-from shell_scene.builders import add_linear_solver, add_required_plugins
-from shell_scene.mechanics import material_value
+from shell_scene.builders import (
+    add_linear_solver,
+    add_required_plugins,
+    add_shell_gauss_mapping,
+    add_shell_mass,
+    add_shell_material,
+)
 from shell_scene.parameters import (
     BoundaryParameters,
     DynamicsParameters,
@@ -65,13 +70,6 @@ BOUNDARY = BoundaryParameters(
     mouse_stiffness=300.0,
     mouse_arrow_size=0.01,
 )
-BASE = {
-    "states_are_independent": True,
-    "clamp_stiffness": 1.0e10,
-    "assemble_forces": False,
-    "assemble_tangent": False,
-    "assemble_mass": False,
-}
 VISUAL = VisualParameters(
     show_rigid_frames=True,
     show_rod_centerlines=True,
@@ -118,8 +116,6 @@ def createScene(root):
     rod_state_paths = []
     base_state_paths = []
 
-    mass_scale = material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale)
-
     for rod in range(GEOMETRY.n_rods):
         rod_node = solver.addChild(f"rod_{rod}_strain")
 
@@ -140,8 +136,8 @@ def createScene(root):
             base_node.addObject(
                 "RestShapeSpringsForceField",
                 name="base_spring",
-                stiffness=BASE["clamp_stiffness"],
-                angularStiffness=BASE["clamp_stiffness"],
+                stiffness=BOUNDARY.clamp_stiffness,
+                angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
                 mstate="@base_mo",
                 points=[0],
@@ -162,8 +158,8 @@ def createScene(root):
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_base_spring",
-                stiffness=BASE["clamp_stiffness"],
-                angularStiffness=BASE["clamp_stiffness"],
+                stiffness=BOUNDARY.clamp_stiffness,
+                angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
                 mstate="@FramesMO",
                 points=[0],
@@ -201,52 +197,15 @@ def createScene(root):
     )
     shell_q.addObject("StrainAssemblyMapping", input=" ".join(rod_state_paths), output=shell_q_mo.getLinkPath())
 
-    shell_q.addObject(
-        "ShellHookeLawForceField",
-        template="Vec6d",
-        name="shell_force",
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        rodLengths=GEOMETRY.rod_lengths(),
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
-        closed=GEOMETRY.is_closed,
-        youngModulus=material_value(GEOMETRY, cylinder=MATERIAL.cylinder_young_modulus, plate=MATERIAL.plate_young_modulus),
-        poissonRatio=MATERIAL.poisson_ratio,
-        shellThickness=MATERIAL.thickness,
-        shearCorrection=MATERIAL.shear_correction,
-        drillingCorrection=MATERIAL.drilling_correction,
-        useBaseFrameStatesInAssembly=BASE["states_are_independent"],
-        baseFrameStatesAreIndependent=BASE["states_are_independent"],
-        assembleBaseFrameForces=BASE["assemble_forces"],
-        assembleBaseFrameTangent=BASE["assemble_tangent"],
-        baseFrameStates=" ".join(base_state_paths),
+    add_shell_material(
+        shell_q,
+        geometry=GEOMETRY,
+        material=MATERIAL,
     )
-    shell_q.addObject(
-        "CosseratMass",
-        template="Vec6d",
-        name="cosserat_mass",
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        rodLengths=GEOMETRY.rod_lengths(),
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
-        closed=GEOMETRY.is_closed,
-        density=MASS.density,
-        shellThickness=MASS.thickness,
-        drillingAlpha=MASS.drilling_alpha,
-        massScale=mass_scale,
-        enableConsistentGravity=MASS.consistent_shell_gravity,
-        useBaseFrameStatesInAssembly=BASE["states_are_independent"],
-        baseFrameStatesAreIndependent=BASE["states_are_independent"],
-        assembleBaseFrameMass=BASE["assemble_mass"],
-        baseFrameStates=" ".join(base_state_paths),
+    add_shell_mass(
+        shell_q,
+        geometry=GEOMETRY,
+        mass=MASS,
     )
 
     shell = solver.addChild("shell_surface")
@@ -260,24 +219,12 @@ def createScene(root):
         showObjectScale=0.1,
         tags="NoPicking",
     )
-    shell.addObject(
-        "ShellGaussPointMapping",
-        template="Vec6d,Vec3d",
-        input=shell_q_mo.getLinkPath(),
-        output=shell_mo.getLinkPath(),
+    add_shell_gauss_mapping(
+        shell,
+        input_state=shell_q_mo,
+        output_state=shell_mo,
+        geometry=GEOMETRY,
         baseFrameStates=" ".join(base_state_paths),
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        rodLengths=GEOMETRY.rod_lengths(),
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
-        samplesPerStrip=GEOMETRY.samples_per_strip,
-        samplesPerSection=GEOMETRY.samples_per_section,
-        closed=GEOMETRY.is_closed,
-        drawPoints=False,
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

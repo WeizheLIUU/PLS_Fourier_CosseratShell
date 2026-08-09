@@ -49,8 +49,17 @@ def add_required_plugins(root, plugins=REQUIRED_PLUGINS):
 
 
 def add_linear_solver(parent):
-    """Add the Eigen sparse LU solver used by the standard shell scenes."""
-    return parent.addObject("EigenSparseLU", name="linear_solver", template="CompressedRowSparseMatrixd")
+    """Add Eigen sparse LU with deterministic cached mapped-matrix assembly."""
+    linear_system = parent.addObject(
+        "CosseratMatrixLinearSystem",
+        name="linear_system",
+    )
+    return parent.addObject(
+        "EigenSparseLU",
+        name="linear_solver",
+        template="CompressedRowSparseMatrixd",
+        linearSystem=linear_system.getLinkPath(),
+    )
 
 
 def add_solver(parent, *, dt, first_order, rayleigh_mass, rayleigh_stiffness,
@@ -110,17 +119,48 @@ def add_visual_style(root, *, show_mappings=False):
     root.addObject("VisualStyle", displayFlags=flags)
 
 
+def _parameter(source, name, default=None):
+    if isinstance(source, dict):
+        return source.get(name, default)
+    return getattr(source, name, default)
+
+
 def _geometry_kwargs(geometry):
-    return {
-        "nRods": geometry["n_rods"],
-        "nSections": geometry["n_sections"],
-        "length": geometry["length"],
-        "radius": geometry["radius"],
-        "geometryMode": geometry["mode"],
-        "width": geometry["width"],
-        "basePositions": geometry["base_positions"],
-        "closed": geometry["closed"],
+    """Return the common C++ geometry fields from a geometry object or dict."""
+    values = {
+        "nRods": _parameter(geometry, "n_rods"),
+        "nSections": _parameter(geometry, "sections", _parameter(geometry, "n_sections")),
+        "length": _parameter(geometry, "length"),
+        "radius": _parameter(geometry, "radius"),
+        "geometryMode": _parameter(geometry, "mode"),
+        "width": _parameter(geometry, "width"),
+        "basePositions": _parameter(geometry, "base_positions", ()),
+        "closed": _parameter(geometry, "is_closed", _parameter(geometry, "closed")),
     }
+    rod_lengths = getattr(geometry, "rod_lengths", None)
+    if callable(rod_lengths):
+        values["rodLengths"] = rod_lengths()
+    elif isinstance(geometry, dict) and geometry.get("rod_lengths"):
+        values["rodLengths"] = geometry["rod_lengths"]
+    return values
+
+
+def _young_modulus(geometry, material):
+    direct = _parameter(material, "young_modulus")
+    if direct is not None:
+        return direct
+    if _parameter(geometry, "mode") == "plate":
+        return _parameter(material, "plate_young_modulus")
+    return _parameter(material, "cylinder_young_modulus")
+
+
+def _mass_scale(geometry, mass):
+    direct = _parameter(mass, "scale")
+    if direct is not None:
+        return direct
+    if _parameter(geometry, "mode") == "plate":
+        return _parameter(mass, "plate_scale")
+    return _parameter(mass, "cylinder_scale")
 
 
 def add_shell_material(parent, *, geometry, material, name="shell_force", **extra):
@@ -131,18 +171,19 @@ def add_shell_material(parent, *, geometry, material, name="shell_force", **extr
     as benchmark-specific tangent options; it must not contain a second geometry
     or material attribute.
     """
-    return parent.addObject(
-        "ShellHookeLawForceField",
-        template="Vec6d",
-        name=name,
+    parameters = {
         **_geometry_kwargs(geometry),
-        youngModulus=material["young_modulus"],
-        poissonRatio=material["poisson_ratio"],
-        shellThickness=material["thickness"],
-        shearCorrection=material["shear_correction"],
-        drillingCorrection=material["drilling_correction"],
+        "youngModulus": _young_modulus(geometry, material),
+        "poissonRatio": _parameter(material, "poisson_ratio"),
+        "shellThickness": _parameter(material, "thickness"),
+        "shearCorrection": _parameter(material, "shear_correction"),
+        "drillingCorrection": _parameter(material, "drilling_correction"),
         **extra,
-    )
+    }
+    constitutive_model = _parameter(material, "constitutive_model", "six_parameter")
+    if constitutive_model != "six_parameter":
+        parameters["constitutiveModel"] = constitutive_model
+    return parent.addObject("ShellHookeLawForceField", template="Vec6d", name=name, **parameters)
 
 
 def add_shell_mass(parent, *, geometry, mass, name="cosserat_mass", **extra):
@@ -157,10 +198,45 @@ def add_shell_mass(parent, *, geometry, mass, name="cosserat_mass", **extra):
         template="Vec6d",
         name=name,
         **_geometry_kwargs(geometry),
-        density=mass["density"],
-        shellThickness=mass["thickness"],
-        drillingAlpha=mass["drilling_alpha"],
-        massScale=mass["scale"],
-        enableConsistentGravity=mass.get("consistent_shell_gravity", True),
+        density=_parameter(mass, "density"),
+        shellThickness=_parameter(mass, "thickness"),
+        drillingAlpha=_parameter(mass, "drilling_alpha"),
+        massScale=_mass_scale(geometry, mass),
+        enableConsistentGravity=_parameter(mass, "consistent_shell_gravity", True),
+        **extra,
+    )
+
+
+def add_shell_gauss_mapping(parent, *, input_state, output_state, geometry,
+                            name="shell_mapping", **extra):
+    """Map the assembled shell strain state to sampled surface points."""
+    return parent.addObject(
+        "ShellGaussPointMapping",
+        template="Vec6d,Vec3d",
+        name=name,
+        input=input_state.getLinkPath(),
+        output=output_state.getLinkPath(),
+        **_geometry_kwargs(geometry),
+        samplesPerStrip=_parameter(geometry, "samples_per_strip", 1),
+        samplesPerSection=_parameter(geometry, "samples_per_section", 1),
+        **extra,
+    )
+
+
+def add_shell_frame_mapping(parent, *, frame_states, output_state, geometry,
+                            name="frame_to_surface", **extra):
+    """Map rod ``Rigid3d`` frames to visual or collision surface points."""
+    return parent.addObject(
+        "ShellFrameMapping",
+        template="Rigid3d,Vec3d",
+        name=name,
+        input=" ".join(
+            state.getLinkPath() if hasattr(state, "getLinkPath") else str(state)
+            for state in frame_states
+        ),
+        output=output_state.getLinkPath(),
+        samplesPerStrip=_parameter(geometry, "samples_per_strip", 1),
+        samplesPerSection=_parameter(geometry, "samples_per_section", 1),
+        closed=_parameter(geometry, "is_closed", _parameter(geometry, "closed")),
         **extra,
     )

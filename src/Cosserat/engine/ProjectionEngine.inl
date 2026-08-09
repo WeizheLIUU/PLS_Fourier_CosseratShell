@@ -25,7 +25,6 @@
 #include "ProjectionEngine.h"
 
 #include <sofa/core/visual/VisualParams.h>
-#include <sofa/core/behavior/BaseConstraint.h>
 #include <sofa/type/RGBAColor.h>
 #include <sofa/type/Vec.h>
 

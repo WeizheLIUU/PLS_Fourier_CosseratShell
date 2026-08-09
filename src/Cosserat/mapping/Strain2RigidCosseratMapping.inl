@@ -359,8 +359,7 @@ namespace Cosserat::mapping {
 	template<class TIn1, class TIn2, class TOut>
 	void Strain2RigidCosseratMapping<TIn1, TIn2, TOut>::doBaseCosseratInit() {
 		// Initialize colormap for visualization
-		m_colorMap.setColorScheme("Blue to Red");
-		m_colorMap.reinit();
+		m_colorMap = sofa::helper::ColorMap(256, "Blue to Red");
 
 		msg_info() << "Strain2RigidCosseratMapping initialized with liegroups SE(3) integration";
 	}

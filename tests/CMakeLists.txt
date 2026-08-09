@@ -1,92 +1,78 @@
 cmake_minimum_required(VERSION 3.12)
-project(Cosserat_tests VERSION 1.0)
+
+project(Cosserat_tests LANGUAGES CXX)
+
 find_package(Sofa.Testing REQUIRED)
-sofa_find_package(Sofa.SimpleApi REQUIRED)
 
-set(
-    HEADER_FILES
-    unit/Example.h
-    unit/ClassName.h
-    unit/Constraint.h
+add_executable(Cosserat_fast_cpp_tests
+  fast/ShellFrameMappingConsistencyTest.cpp
 )
+target_link_libraries(Cosserat_fast_cpp_tests PRIVATE Cosserat Sofa.Testing)
+target_include_directories(Cosserat_fast_cpp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
-set(SOURCE_FILES
-    unit/HookeSeratDiscretMappingTest.cpp
-)
+add_test(NAME Cosserat.Fast.Cpp COMMAND Cosserat_fast_cpp_tests)
+set_tests_properties(Cosserat.Fast.Cpp PROPERTIES LABELS "fast" TIMEOUT 60)
 
-    add_executable(${PROJECT_NAME} ${HEADER_FILES} ${SOURCE_FILES})
-    target_link_libraries(${PROJECT_NAME} Sofa.Testing Cosserat)
-    target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-    # target_link_libraries(${PROJECT_NAME} gtest gtest_main)
-    # target_link_libraries(${PROJECT_NAME} SofaGTestMain)
-
-if(APPLE)
-    target_link_libraries(${PROJECT_NAME} "-framework Cocoa")
-endif()
-
-add_test(NAME ${PROJECT_NAME} COMMAND ${PROJECT_NAME})
-
-# Add integration tests if enabled
-if (INTEGRATION_TEST)
-    # Set up integration tests
-    set(INTEGRATION_SOURCE_FILES
-            ../src/liegroups/Tests/integration/LieGroupIntegrationTest.cpp
-    )
-
-    add_executable(${PROJECT_NAME}_integration ${INTEGRATION_SOURCE_FILES})
-    target_link_libraries(${PROJECT_NAME}_integration Cosserat_SRC)
-    target_link_libraries(${PROJECT_NAME}_integration gtest gtest_main)
-    target_link_libraries(${PROJECT_NAME}_integration SofaGTestMain)
-
-    if(APPLE)
-        target_link_libraries(${PROJECT_NAME}_integration "-framework Cocoa")
-    endif()
-
-    add_test(NAME ${PROJECT_NAME}_integration COMMAND ${PROJECT_NAME}_integration)
-endif()
-
-# Add Python binding tests if Python is available
-find_package(Python3 COMPONENTS Interpreter)
-if(Python3_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_cosserat_bindings.py")
-    # Add Python test
-    add_test(
-        NAME CosseratPythonBindings
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_cosserat_bindings.py
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-
-    # Set environment for Python tests
-    set_tests_properties(CosseratPythonBindings PROPERTIES
-        ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/lib/python3/site-packages:$ENV{PYTHONPATH}"
-    )
-
-    message(STATUS "Added Python binding tests")
+if(TARGET runSofa)
+  set(COSSERAT_RUNSOFA_EXECUTABLE "$<TARGET_FILE:runSofa>")
 else()
-    message(STATUS "Python interpreter not found or test file missing - Python tests disabled")
+  find_program(COSSERAT_RUNSOFA_EXECUTABLE NAMES runSofa REQUIRED)
 endif()
 
-# Add benchmarks subdirectory if benchmarks are enabled
-if(COSSERAT_BUILD_BENCHMARKS)
-    # Create benchmarks CMakeLists.txt if it doesn't exist
-    if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/CMakeLists.txt)
-        file(WRITE ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/CMakeLists.txt
-"cmake_minimum_required(VERSION 3.12)
+function(cosserat_add_runsofa_test test_name scene_file steps labels)
+  add_test(
+    NAME ${test_name}
+    COMMAND "${COSSERAT_RUNSOFA_EXECUTABLE}" -g batch -n ${steps} "${scene_file}"
+  )
+  set_tests_properties(${test_name} PROPERTIES LABELS "${labels}" TIMEOUT 90)
+endfunction()
 
-project(Cosserat_benchmarks)
+set(COSSERAT_TEST_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
+set(COSSERAT_TUTORIAL_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../tutorials)
+set(COSSERAT_SHELL_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../cosserat_shell)
 
-set(SOURCE_FILES
-    LieGroupBenchmark.cpp
+cosserat_add_runsofa_test(
+  Cosserat.Fast.ComponentRegistration
+  ${COSSERAT_TEST_ROOT}/fast/TestComponentRegistration.py
+  1
+  fast
+)
+cosserat_add_runsofa_test(
+  Cosserat.Fast.ShellFrameMappingJacobian
+  ${COSSERAT_TEST_ROOT}/TestShellFrameMapping.py
+  0
+  fast
+)
+cosserat_add_runsofa_test(
+  Cosserat.Fast.RodScene
+  ${COSSERAT_TUTORIAL_ROOT}/getting_started/tutorial_01_discretization_and_visualization.py
+  1
+  fast
+)
+cosserat_add_runsofa_test(
+  Cosserat.Fast.ShellScene
+  ${COSSERAT_SHELL_ROOT}/getting_started/tutorial_01_plate_discretization_and_visualization.py
+  1
+  fast
 )
 
-add_executable(${PROJECT_NAME} ${SOURCE_FILES})
-target_link_libraries(${PROJECT_NAME} Cosserat_SRC)
-target_link_libraries(${PROJECT_NAME} benchmark::benchmark_main)
-
-if(APPLE)
-    target_link_libraries(${PROJECT_NAME} \"-framework Cocoa\")
-endif()
-")
-    endif()
-
-    add_subdirectory(benchmarks)
+cosserat_add_runsofa_test(
+  Cosserat.Regression.ShellHookeLaw
+  ${COSSERAT_TEST_ROOT}/TestShellHookeLawRegression.py
+  1
+  regression
+)
+cosserat_add_runsofa_test(
+  Cosserat.Regression.CosseratMass
+  ${COSSERAT_TEST_ROOT}/TestCosseratMassRecurrence.py
+  1
+  regression
+)
+option(COSSERAT_BUILD_LEGACY_CPP_TESTS "Build pre-audit legacy Cosserat C++ tests" OFF)
+if(COSSERAT_BUILD_LEGACY_CPP_TESTS)
+  add_executable(Cosserat_legacy_tests unit/HookeSeratDiscretMappingTest.cpp)
+  target_link_libraries(Cosserat_legacy_tests PRIVATE Cosserat Sofa.Testing)
+  target_include_directories(Cosserat_legacy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+  add_test(NAME Cosserat.Legacy.Cpp COMMAND Cosserat_legacy_tests)
+  set_tests_properties(Cosserat.Legacy.Cpp PROPERTIES LABELS "manual;legacy" TIMEOUT 120)
 endif()

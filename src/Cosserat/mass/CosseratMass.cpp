@@ -47,7 +47,7 @@ using SectionStrains = Cosserat::shell::SectionStrains;
 using StartPoses = Cosserat::shell::StartPoses;
 using Transform = Cosserat::shell::Transform;
 using Cosserat::shell::adSE3;
-using Cosserat::shell::rightJacobianDirectionalSE3;
+using Cosserat::shell::rightJacobianDirectionalActionSE3;
 using Cosserat::shell::rightJacobianSE3;
 using Cosserat::shell::addDenseBlock;
 using Cosserat::shell::addSectionDxiNT;
@@ -72,16 +72,6 @@ struct GaussPoint {
 	double alpha = 0.0;
 	double lambda = 0.0;
 	double weight = 0.0;
-};
-
-struct ZetaFirst {
-	MatX6d zeta;
-	MatX6d zetaStart;
-};
-
-struct ZetaDirectional {
-	MatX6d zeta;
-	MatX6d zetaDot;
 };
 
 std::size_t expectedEntryCount(const unsigned int nRods,
@@ -292,92 +282,25 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 }
 
 template<typename DataTypes>
-void CosseratMass<DataTypes>::buildMassMatrixForStates(
-		sofa::core::behavior::MassMatrixAccumulator *matrices,
-		sofa::core::behavior::BaseMechanicalState *state1,
-		sofa::core::behavior::BaseMechanicalState *state2)
+void CosseratMass<DataTypes>::buildMassMatrix(
+		sofa::core::behavior::MassMatrixAccumulator *matrices)
 {
-	if (!matrices || !this->mstate || state1 == nullptr || state2 == nullptr)
+	if (!matrices || !this->mstate)
 		return;
 
-	const auto *qState = this->mstate.get();
-	if (!m_impl->shouldAssembleBaseMass(*this)) {
-		if (state1 == qState && state2 == qState) {
-			const VecCoord &x = qState->read(sofa::core::vec_id::read_access::position)->getValue();
-			const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
-			if (x.size() == expected) {
-				const auto &mass = m_impl->assembleMassCached(x);
-				for (Eigen::Index row = 0; row < mass.rows(); ++row)
-					for (Eigen::Index col = 0; col < mass.cols(); ++col)
-						if (mass(row, col) != 0.0)
-							matrices->add(static_cast<sofa::SignedIndex>(row),
-											 static_cast<sofa::SignedIndex>(col), mass(row, col));
-			}
-		}
-		return;
-	}
-
-	const VecCoord &x = qState->read(sofa::core::vec_id::read_access::position)->getValue();
-	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
+	const VecCoord &x = this->mstate->read(
+			sofa::core::vec_id::read_access::position)->getValue();
+	const std::size_t expected = expectedEntryCount(
+			d_nRods.getValue(), d_nSections.getValue());
 	if (x.size() != expected)
 		return;
 
-	const std::vector<Transform> bases = m_impl->currentRodBases(*this, true);
-	const auto &blocks = m_impl->assembleCoupledMassBlocksCached(x, bases);
-	const auto addBlock = [matrices](const Eigen::Index row0,
-									const Eigen::Index col0,
-									const auto &block) {
-		for (Eigen::Index row = 0; row < block.rows(); ++row)
-			for (Eigen::Index col = 0; col < block.cols(); ++col) {
-				const double value = block(row, col);
-				if (value != 0.0)
-					matrices->add(static_cast<sofa::SignedIndex>(row0 + row),
-									 static_cast<sofa::SignedIndex>(col0 + col), value);
-		}
-	};
-
-	if (state1 == qState && state2 == qState) {
-		addBlock(0, 0, m_impl->denseMassFromBlocks(blocks.q));
-		return;
-	}
-
-	if (l_baseFrameStates.size() == 1) {
-		const auto *baseState = l_baseFrameStates[0];
-		if (baseState == nullptr || (state1 != baseState && state2 != baseState))
-			return;
-		if (state1 == qState && state2 == baseState) {
-			addBlock(0, 0, blocks.qBase);
-			return;
-		}
-		if (state1 == baseState && state2 == qState) {
-			addBlock(0, 0, blocks.qBase.transpose());
-			return;
-		}
-		if (state1 == baseState && state2 == baseState) {
-			addBlock(0, 0, blocks.baseBase);
-			return;
-		}
-		return;
-	}
-
-	const auto baseIndex = [this](const sofa::core::behavior::BaseMechanicalState *state) {
-		for (unsigned int rod = 0; rod < d_nRods.getValue() && rod < l_baseFrameStates.size(); ++rod)
-			if (l_baseFrameStates[rod] == state)
-				return static_cast<int>(rod);
-		return -1;
-	};
-	const int rod1 = baseIndex(state1);
-	const int rod2 = baseIndex(state2);
-	if (state1 == qState && rod2 >= 0) {
-		addBlock(0, 0, blocks.qBase.middleCols(6 * rod2, 6));
-		return;
-	}
-	if (rod1 >= 0 && state2 == qState) {
-		addBlock(0, 0, blocks.qBase.middleCols(6 * rod1, 6).transpose());
-		return;
-	}
-	if (rod1 >= 0 && rod2 >= 0)
-		addBlock(0, 0, blocks.baseBase.block(6 * rod1, 6 * rod2, 6, 6));
+	const MatXd &mass = m_impl->assembleMassCached(x);
+	for (Eigen::Index row = 0; row < mass.rows(); ++row)
+		for (Eigen::Index col = 0; col < mass.cols(); ++col)
+			if (mass(row, col) != 0.0)
+				matrices->add(static_cast<sofa::SignedIndex>(row),
+							  static_cast<sofa::SignedIndex>(col), mass(row, col));
 }
 
 template<typename DataTypes>
@@ -541,7 +464,7 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 										 const DataVecDeriv &d_v)
 {
 	SOFA_UNUSED(mparams);
-	if (!d_enableConvectiveInertia.getValue())
+	if (!d_enableConvectiveInertia.getValue() && !d_enableConsistentGravity.getValue())
 		return;
 	const VecCoord &x = d_x.getValue();
 	const std::size_t expected = expectedEntryCount(d_nRods.getValue(), d_nSections.getValue());
@@ -552,21 +475,15 @@ void CosseratMass<DataTypes>::addForce(const sofa::core::MechanicalParams *mpara
 		d_lastDofCount.setValue(static_cast<unsigned int>(M.rows()));
 		writeMatrixData(d_lastMassMatrix, M);
 	}
-	Eigen::VectorXd force = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size()));
-	const Eigen::VectorXd convective = m_impl->assembleConvectiveInertia(x, d_v.getValue());
-	force -= convective;
-	if (d_enableConsistentGravity.getValue()) {
-		const auto &g = this->getContext()->getGravity();
-		const Eigen::VectorXd gravity = m_impl->assembleConsistentGravity(x, Vec3d(g[0], g[1], g[2]));
-		force += gravity;
-		if (d_enableDiagnostics.getValue())
-			writeVectorData(d_lastGravityForce, gravity);
-	} else if (d_enableDiagnostics.getValue()) {
-		writeVectorData(d_lastGravityForce,
-						Eigen::VectorXd::Zero(static_cast<Eigen::Index>(6 * x.size())));
+	const auto &g = this->getContext()->getGravity();
+	const auto terms = m_impl->assembleGeneralizedForceTerms(
+		x, d_v.getValue(), Vec3d(g[0], g[1], g[2]),
+		d_enableConvectiveInertia.getValue(), d_enableConsistentGravity.getValue());
+	const Eigen::VectorXd force = terms.gravity - terms.convective;
+	if (d_enableDiagnostics.getValue()) {
+		writeVectorData(d_lastConvectiveInertia, terms.convective);
+		writeVectorData(d_lastGravityForce, terms.gravity);
 	}
-	if (d_enableDiagnostics.getValue())
-		writeVectorData(d_lastConvectiveInertia, convective);
 
 	VecDeriv &f = *d_f.beginEdit();
 	f.resize(x.size());

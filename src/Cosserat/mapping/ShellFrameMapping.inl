@@ -5,8 +5,7 @@
 
 #include <Cosserat/mapping/ShellFrameMapping.h>
 
-#include <Cosserat/utils/ShellSO3Differential.h>
-
+#include <Cosserat/utils/ShellAssemblyCommon.h>
 #include <sofa/core/visual/VisualParams.h>
 #include <sofa/helper/logging/Message.h>
 
@@ -300,6 +299,28 @@ ShellFrameMapping<TIn, TOut>::inVecFromSE3Vector(const SE3Vector3 &v) const
 }
 
 template<class TIn, class TOut>
+typename ShellFrameMapping<TIn, TOut>::SpatialVector
+ShellFrameMapping<TIn, TOut>::derivToSpatialVector(const InDeriv &value) const
+{
+	const auto &linear = TIn::getDPos(value);
+	const auto &angular = TIn::getDRot(value);
+	SpatialVector result;
+	result << linear[0], linear[1], linear[2], angular[0], angular[1], angular[2];
+	return result;
+}
+
+template<class TIn, class TOut>
+typename ShellFrameMapping<TIn, TOut>::InDeriv
+ShellFrameMapping<TIn, TOut>::spatialVectorToDeriv(const SpatialVector &value) const
+{
+	InDeriv result;
+	result.clear();
+	TIn::setDPos(result, inVecFromSE3Vector(value.template head<3>()));
+	TIn::setDRot(result, inVecFromSE3Vector(value.template tail<3>()));
+	return result;
+}
+
+template<class TIn, class TOut>
 typename ShellFrameMapping<TIn, TOut>::SE3Type
 ShellFrameMapping<TIn, TOut>::interpolateFrameTransform(const SE3Type &a,
 																const SE3Type &b,
@@ -328,95 +349,89 @@ ShellFrameMapping<TIn, TOut>::interpolateFrameTranslation(const SE3Type &a,
 }
 
 template<class TIn, class TOut>
-void ShellFrameMapping<TIn, TOut>::interpolateFrameJacobians(const InCoord &a,
-																 const InCoord &b,
-																 const double alpha,
-																 SpatialJacobian &ja,
-																 SpatialJacobian &jb) const
+void ShellFrameMapping<TIn, TOut>::interpolatePoseJacobians(
+	const SE3Type &a,
+	const SE3Type &b,
+	const double alpha,
+	PoseJacobian &ja,
+	PoseJacobian &jb) const
 {
 	ja.setZero();
 	jb.setZero();
 	if (alpha <= 0.0) {
-		ja.template block<3, 3>(0, 0).setIdentity();
+		ja.setIdentity();
 		return;
 	}
 	if (alpha >= 1.0) {
-		jb.template block<3, 3>(0, 0).setIdentity();
+		jb.setIdentity();
 		return;
 	}
 
-	const auto ga = coordToSE3(a);
-	const auto gb = coordToSE3(b);
-	const auto r0 = ga.rotation().matrix();
-	const auto r0T = r0.transpose();
-	const auto separation = gb.translation() - ga.translation();
-	const auto localSeparation = r0T * separation;
-	const auto rotationLog = (ga.inverse() * gb).computeLog().template head<3>();
+	const auto relative = a.inverse() * b;
+	const auto xi = relative.computeLog();
+	const auto increment = SE3Type::computeExp(alpha * xi);
+	const auto interpolated = a * increment;
+	const auto jr = Cosserat::shell::rightJacobianSE3(xi);
+	const auto jrAlpha = Cosserat::shell::rightJacobianSE3(alpha * xi);
+	const PoseJacobian identity = PoseJacobian::Identity();
+	const Eigen::FullPivLU<PoseJacobian> decomposition(jr);
+	const PoseJacobian jrInverse = decomposition.solve(identity);
+	const PoseJacobian logToIncrement = alpha * jrAlpha * jrInverse;
 
-	// p(alpha) = p0 + R0 P(alpha, phi) rho,
-	// P = alpha J_l(alpha phi), rho = J_l(phi)^-1 R0^T (p1 - p0).
-	// The SOFA Rigid3 rotation is a spatial rotation about its own centre, so
-	// differentiating this expression directly is required; a generic SE(3)
-	// left perturbation would use a different translation convention.
-	const auto jlInv = Cosserat::shell::so3RightJacobianInv(-rotationLog);
-	const auto p = alpha * Cosserat::shell::so3RightJacobian(-alpha * rotationLog);
-	const auto rho = jlInv * localSeparation;
-	const auto translationB = r0 * p * jlInv * r0T;
-	ja.template block<3, 3>(0, 0) = Eigen::Matrix3d::Identity() - translationB;
-	jb.template block<3, 3>(0, 0) = translationB;
+	const PoseJacobian bodyA = increment.inverse().computeAdjoint()
+		- logToIncrement * relative.inverse().computeAdjoint();
+	const PoseJacobian bodyB = logToIncrement;
 
-	const auto logCache = Cosserat::shell::makeSO3RightJacobianDerivativeCache(-rotationLog);
-	const auto interpolationCache = Cosserat::shell::makeSO3RightJacobianDerivativeCache(-alpha * rotationLog);
-	for (int axis = 0; axis < 3; ++axis) {
-		const auto unit = Eigen::Vector3d::Unit(axis);
-		for (int endpoint = 0; endpoint < 2; ++endpoint) {
-			const auto dRotationLog = (endpoint == 0 ? -1.0 : 1.0) * jlInv * r0T * unit;
-			Eigen::Vector3d dLocalSeparation = Eigen::Vector3d::Zero();
-			if (endpoint == 0) {
-				dLocalSeparation = Cosserat::shell::hat3(localSeparation) * r0T * unit;
-			}
-			const auto dJInv = Cosserat::shell::dRightJacobianInvSO3Cached(logCache, -dRotationLog);
-			const auto dRho = jlInv * dLocalSeparation + dJInv * localSeparation;
-			const auto dP = alpha * Cosserat::shell::dRightJacobianSO3Cached(
-				interpolationCache, -alpha * dRotationLog);
-			Eigen::Vector3d derivative = r0 * (dP * rho + p * dRho);
-			if (endpoint == 0) {
-				derivative += unit.cross(r0 * p * rho);
-			}
-			(endpoint == 0 ? ja : jb).col(axis + 3) = derivative;
-		}
-	}
+	// SOFA Rigid3 derivatives are [centre velocity, spatial angular velocity],
+	// whereas the SE(3) differentials above use body twists [omega, v].
+	auto spatialToBody = [](const SE3Type &g) {
+		PoseJacobian result = PoseJacobian::Zero();
+		const Eigen::Matrix3d rt = g.rotation().matrix().transpose();
+		result.template block<3, 3>(0, 3) = rt;
+		result.template block<3, 3>(3, 0) = rt;
+		return result;
+	};
+	auto bodyToSpatial = [](const SE3Type &g) {
+		PoseJacobian result = PoseJacobian::Zero();
+		const Eigen::Matrix3d r = g.rotation().matrix();
+		result.template block<3, 3>(0, 3) = r;
+		result.template block<3, 3>(3, 0) = r;
+		return result;
+	};
+	const PoseJacobian outputConversion = bodyToSpatial(interpolated);
+	ja.noalias() = outputConversion * bodyA * spatialToBody(a);
+	jb.noalias() = outputConversion * bodyB * spatialToBody(b);
 }
 
 template<class TIn, class TOut>
-typename ShellFrameMapping<TIn, TOut>::OutCoord
-ShellFrameMapping<TIn, TOut>::interpolateFrameCenter(const InCoord &a,
-															 const InCoord &b,
-															 const double alpha) const
+void ShellFrameMapping<TIn, TOut>::pointJacobians(
+	const InCoord &left0,
+	const InCoord &left1,
+	const InCoord &right0,
+	const InCoord &right1,
+	const double axialAlpha,
+	const double lambda,
+	PointJacobians &jacobians) const
 {
-	return outCoordFromSE3Vector(interpolateFrameTranslation(coordToSE3(a), coordToSE3(b), alpha));
-}
-
-template<class TIn, class TOut>
-typename ShellFrameMapping<TIn, TOut>::OutCoord
-ShellFrameMapping<TIn, TOut>::interpolateFrameVelocity(const InCoord &a,
-															  const InCoord &b,
-															  const InDeriv &va,
-															  const InDeriv &vb,
-															  const double alpha) const
-{
-	const auto &v0 = TIn::getDPos(va);
-	const auto &v1 = TIn::getDPos(vb);
-	const auto &w0 = TIn::getDRot(va);
-	const auto &w1 = TIn::getDRot(vb);
-	SpatialJacobian ja;
-	SpatialJacobian jb;
-	interpolateFrameJacobians(a, b, alpha, ja, jb);
-	Eigen::Matrix<double, 6, 1> da;
-	Eigen::Matrix<double, 6, 1> db;
-	da << v0[0], v0[1], v0[2], w0[0], w0[1], w0[2];
-	db << v1[0], v1[1], v1[2], w1[0], w1[1], w1[2];
-	return outCoordFromSE3Vector(ja * da + jb * db);
+	const auto gLeft0 = coordToSE3(left0);
+	const auto gLeft1 = coordToSE3(left1);
+	const auto gRight0 = coordToSE3(right0);
+	const auto gRight1 = coordToSE3(right1);
+	PoseJacobian leftJ0;
+	PoseJacobian leftJ1;
+	PoseJacobian rightJ0;
+	PoseJacobian rightJ1;
+	interpolatePoseJacobians(gLeft0, gLeft1, axialAlpha, leftJ0, leftJ1);
+	interpolatePoseJacobians(gRight0, gRight1, axialAlpha, rightJ0, rightJ1);
+	const auto left = interpolateFrameTransform(gLeft0, gLeft1, axialAlpha);
+	const auto right = interpolateFrameTransform(gRight0, gRight1, axialAlpha);
+	PoseJacobian transverseLeft;
+	PoseJacobian transverseRight;
+	interpolatePoseJacobians(left, right, lambda, transverseLeft, transverseRight);
+	jacobians.left0.noalias() = transverseLeft.template topRows<3>() * leftJ0;
+	jacobians.left1.noalias() = transverseLeft.template topRows<3>() * leftJ1;
+	jacobians.right0.noalias() = transverseRight.template topRows<3>() * rightJ0;
+	jacobians.right1.noalias() = transverseRight.template topRows<3>() * rightJ1;
 }
 
 template<class TIn, class TOut>
@@ -502,37 +517,13 @@ ShellFrameMapping<TIn, TOut>::commonBaseConstraint(const InDeriv &effective,
 }
 
 template<class TIn, class TOut>
-void ShellFrameMapping<TIn, TOut>::addPCSPointForce(InDeriv &fa,
-														   InDeriv &fb,
-														   const InCoord &a,
-														   const InCoord &b,
-														   const OutDeriv &pointForce,
-														   const double alpha,
-														   const SReal weight) const
+void ShellFrameMapping<TIn, TOut>::addPointForce(
+	InDeriv &force,
+	const SpatialJacobian &jacobian,
+	const OutDeriv &pointForce) const
 {
-	if (weight == static_cast<SReal>(0)) {
-		return;
-	}
-
-	if (alpha <= 0.0) {
-		TIn::setDPos(fa, TIn::getDPos(fa) + weight * pointForce);
-		return;
-	}
-	if (alpha >= 1.0) {
-		TIn::setDPos(fb, TIn::getDPos(fb) + weight * pointForce);
-		return;
-	}
-
-	const SE3Vector3 force(pointForce[0], pointForce[1], pointForce[2]);
-	SpatialJacobian ja;
-	SpatialJacobian jb;
-	interpolateFrameJacobians(a, b, alpha, ja, jb);
-	const auto generalizedA = static_cast<double>(weight) * ja.transpose() * force;
-	const auto generalizedB = static_cast<double>(weight) * jb.transpose() * force;
-	TIn::setDPos(fa, TIn::getDPos(fa) + inVecFromSE3Vector(generalizedA.template head<3>()));
-	TIn::setDRot(fa, TIn::getDRot(fa) + inVecFromSE3Vector(generalizedA.template tail<3>()));
-	TIn::setDPos(fb, TIn::getDPos(fb) + inVecFromSE3Vector(generalizedB.template head<3>()));
-	TIn::setDRot(fb, TIn::getDRot(fb) + inVecFromSE3Vector(generalizedB.template tail<3>()));
+	const SE3Vector3 value(pointForce[0], pointForce[1], pointForce[2]);
+	force += spatialVectorToDeriv(jacobian.transpose() * value);
 }
 
 template<class TIn, class TOut>
@@ -657,9 +648,14 @@ void ShellFrameMapping<TIn, TOut>::applyJ(
 							 ? commonBaseVelocity(commonBase, commonVelocity, sample.rightRod)
 							 : dataVecInVel[endpoints.right0.model]->getValue()[endpoints.right0.index];
 		const auto &rightVel1 = dataVecInVel[endpoints.right1.model]->getValue()[endpoints.right1.index];
-		const auto v0 = interpolateFrameVelocity(leftPos0, leftPos1, leftVel0, leftVel1, sample.axialAlpha);
-		const auto v1 = interpolateFrameVelocity(rightPos0, rightPos1, rightVel0, rightVel1, sample.axialAlpha);
-		out[i] = static_cast<SReal>(1.0 - sample.lambda) * v0 + static_cast<SReal>(sample.lambda) * v1;
+		PointJacobians jacobians;
+		pointJacobians(leftPos0, leftPos1, rightPos0, rightPos1,
+				sample.axialAlpha, sample.lambda, jacobians);
+		const SE3Vector3 velocity = jacobians.left0 * derivToSpatialVector(leftVel0)
+			+ jacobians.left1 * derivToSpatialVector(leftVel1)
+			+ jacobians.right0 * derivToSpatialVector(rightVel0)
+			+ jacobians.right1 * derivToSpatialVector(rightVel1);
+		out[i] = outCoordFromSE3Vector(velocity);
 	}
 
 	dataVecOutVel[0]->endEdit();
@@ -722,12 +718,6 @@ void ShellFrameMapping<TIn, TOut>::applyJT(
 		const auto &f = childForces[i];
 		const auto endpoints = sampleEndpoints(
 			sample, hasBaseInputs, hasCommonBaseInput, hasSharedBaseInput, baseOffset);
-		auto &left0Forces = *parentForces[endpoints.left0.model];
-		auto &left1Forces = *parentForces[endpoints.left1.model];
-		auto &right0Forces = *parentForces[endpoints.right0.model];
-		auto &right1Forces = *parentForces[endpoints.right1.model];
-		const auto wl = static_cast<SReal>(1.0 - sample.lambda);
-		const auto wr = static_cast<SReal>(sample.lambda);
 		const auto leftPos0 = (hasCommonBaseInput && sample.axial0 == 0)
 							? commonBasePose(commonBase, sample.leftRod)
 							: this->getFromModels()[endpoints.left0.model]->read(sofa::core::vec_id::read_access::position)->getValue()[endpoints.left0.index];
@@ -736,23 +726,32 @@ void ShellFrameMapping<TIn, TOut>::applyJT(
 							 ? commonBasePose(commonBase, sample.rightRod)
 							 : this->getFromModels()[endpoints.right0.model]->read(sofa::core::vec_id::read_access::position)->getValue()[endpoints.right0.index];
 		const auto &rightPos1 = this->getFromModels()[endpoints.right1.model]->read(sofa::core::vec_id::read_access::position)->getValue()[endpoints.right1.index];
+		PointJacobians jacobians;
+		pointJacobians(leftPos0, leftPos1, rightPos0, rightPos1,
+				sample.axialAlpha, sample.lambda, jacobians);
+		InDeriv left0Force;
+		InDeriv left1Force;
+		InDeriv right0Force;
+		InDeriv right1Force;
+		left0Force.clear();
+		left1Force.clear();
+		right0Force.clear();
+		right1Force.clear();
+		addPointForce(left0Force, jacobians.left0, f);
+		addPointForce(left1Force, jacobians.left1, f);
+		addPointForce(right0Force, jacobians.right0, f);
+		addPointForce(right1Force, jacobians.right1, f);
 		if (hasCommonBaseInput && sample.axial0 == 0) {
-			InDeriv leftBaseForce;
-			InDeriv rightBaseForce;
-			leftBaseForce.clear();
-			rightBaseForce.clear();
-			addPCSPointForce(leftBaseForce, left1Forces[endpoints.left1.index],
-							 leftPos0, leftPos1, f, sample.axialAlpha, wl);
-			addPCSPointForce(rightBaseForce, right1Forces[endpoints.right1.index],
-							 rightPos0, rightPos1, f, sample.axialAlpha, wr);
-			addCommonBaseForce(left0Forces[endpoints.left0.index], leftBaseForce, commonBase, sample.leftRod);
-			addCommonBaseForce(right0Forces[endpoints.right0.index], rightBaseForce, commonBase, sample.rightRod);
+			addCommonBaseForce((*parentForces[endpoints.left0.model])[endpoints.left0.index],
+				left0Force, commonBase, sample.leftRod);
+			addCommonBaseForce((*parentForces[endpoints.right0.model])[endpoints.right0.index],
+				right0Force, commonBase, sample.rightRod);
 		} else {
-			addPCSPointForce(left0Forces[endpoints.left0.index], left1Forces[endpoints.left1.index],
-							 leftPos0, leftPos1, f, sample.axialAlpha, wl);
-			addPCSPointForce(right0Forces[endpoints.right0.index], right1Forces[endpoints.right1.index],
-							 rightPos0, rightPos1, f, sample.axialAlpha, wr);
+			(*parentForces[endpoints.left0.model])[endpoints.left0.index] += left0Force;
+			(*parentForces[endpoints.right0.model])[endpoints.right0.index] += right0Force;
 		}
+		(*parentForces[endpoints.left1.model])[endpoints.left1.index] += left1Force;
+		(*parentForces[endpoints.right1.model])[endpoints.right1.index] += right1Force;
 	}
 
 	for (std::size_t r = 0; r < inputCount; ++r) {
@@ -814,8 +813,6 @@ void ShellFrameMapping<TIn, TOut>::applyJT(
 			const auto sample = decodeSample(pointIndex, rodCount, axialCount);
 			const auto &constraint = colIt.val();
 
-			const auto wl = static_cast<SReal>(1.0 - sample.lambda);
-			const auto wr = static_cast<SReal>(sample.lambda);
 			const auto endpoints = sampleEndpoints(
 				sample, hasBaseInputs, hasCommonBaseInput, hasSharedBaseInput, baseOffset);
 			const auto leftPos0 = (hasCommonBaseInput && sample.axial0 == 0)
@@ -835,8 +832,13 @@ void ShellFrameMapping<TIn, TOut>::applyJT(
 			left1.clear();
 			right0.clear();
 			right1.clear();
-			addPCSPointForce(left0, left1, leftPos0, leftPos1, constraint, sample.axialAlpha, wl);
-			addPCSPointForce(right0, right1, rightPos0, rightPos1, constraint, sample.axialAlpha, wr);
+			PointJacobians jacobians;
+			pointJacobians(leftPos0, leftPos1, rightPos0, rightPos1,
+					sample.axialAlpha, sample.lambda, jacobians);
+			addPointForce(left0, jacobians.left0, constraint);
+			addPointForce(left1, jacobians.left1, constraint);
+			addPointForce(right0, jacobians.right0, constraint);
+			addPointForce(right1, jacobians.right1, constraint);
 			if (hasCommonBaseInput && sample.axial0 == 0) {
 				auto baseRow = parentMatrices[baseOffset]->writeLine(rowIt.index());
 				baseRow.addCol(0, commonBaseConstraint(left0, commonBase, sample.leftRod));

@@ -210,7 +210,6 @@ def createScene(root):
         samplesPerStrip=GEOMETRY.samples_per_strip,
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=GEOMETRY.is_closed,
-        drawPoints=False,
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

@@ -48,15 +48,13 @@ using Mat3d = Eigen::Matrix3d;
 using Mat6d = Eigen::Matrix<double, 6, 6>;
 using Mat12d = Eigen::Matrix<double, 12, 12>;
 using Mat12x = Eigen::Matrix<double, 12, Eigen::Dynamic>;
+using Mat6x = Eigen::Matrix<double, 6, Eigen::Dynamic>;
 using MatX6d = Eigen::Matrix<double, Eigen::Dynamic, 6>;
 using MatXd = Eigen::MatrixXd;
 using RodState = Cosserat::shell::RodState;
 using SectionStrains = Cosserat::shell::SectionStrains;
 using StartPoses = Cosserat::shell::StartPoses;
 using Transform = Cosserat::shell::Transform;
-using Cosserat::shell::adjointExpSE3;
-using Cosserat::shell::activeDofs;
-using Cosserat::shell::addLocalDxiNT;
 using Cosserat::shell::addDenseBlock;
 using Cosserat::shell::addSectionDxiNT;
 using Cosserat::shell::inverseTransform;
@@ -65,15 +63,6 @@ using Cosserat::shell::multiply;
 using Cosserat::shell::rightJacobianSE3;
 using Cosserat::shell::rodStateAtSectionS;
 using Cosserat::shell::se3Exp;
-using Cosserat::shell::so3Exp;
-using Cosserat::shell::so3Log;
-using Cosserat::shell::SO3RightJacobianDerivativeCache;
-using Cosserat::shell::makeSO3RightJacobianDerivativeCache;
-using Cosserat::shell::so3RightJacobian;
-using Cosserat::shell::so3RightJacobianInv;
-using Cosserat::shell::dRightJacobianSO3Cached;
-using Cosserat::shell::dRightJacobianInvSO3Cached;
-using Cosserat::shell::isExactlyZero;
 using Cosserat::shell::toSectionStrains;
 using Cosserat::shell::vec6ToDerivSubtract;
 using Cosserat::shell::writeMatrixData;
@@ -106,36 +95,58 @@ struct ShellState {
 	Vec6d xi1 = Vec6d::Zero();
 	Vec6d xi2 = Vec6d::Zero();
 	Vec12d Xi = Vec12d::Zero();
+	Transform relative;
+	Vec6d transverseLog = Vec6d::Zero();
+	Mat6d relativeInverseAdjoint = Mat6d::Identity();
+	Mat6d logJacobianInverse = Mat6d::Identity();
+	Mat6d geodesicInverseAdjoint = Mat6d::Identity();
+	Mat6d geodesicJacobian = Mat6d::Identity();
+	Mat6d relativeAdjointDerivative = Mat6d::Zero();
+	Mat6d logJacobianDerivative = Mat6d::Zero();
+	Mat6d geodesicAdjointDerivative = Mat6d::Zero();
+	Mat6d geodesicJacobianDerivative = Mat6d::Zero();
+	Vec6d transverseLogX = Vec6d::Zero();
+};
+
+struct TransversePairState {
+	unsigned int strip = 0;
+	unsigned int leftRod = 0;
+	unsigned int rightRod = 0;
+	RodState left;
+	RodState right;
+	Transform relative;
+	Vec6d transverseLog = Vec6d::Zero();
+	Mat6d relativeInverseAdjoint = Mat6d::Identity();
+	Mat6d logJacobianInverse = Mat6d::Identity();
+	Mat6d relativeAdjointDerivative = Mat6d::Zero();
+	Mat6d logJacobianDerivative = Mat6d::Zero();
+	Vec6d transverseLogX = Vec6d::Zero();
 };
 
 struct StripTopologyContext {
 	unsigned int leftRod = 0;
 	unsigned int rightRod = 0;
-	std::vector<int> active;
-	Eigen::Index m = 0;
-};
-
-struct ZetaFirst {
-	MatX6d zeta;
-	MatX6d dzetaDs;
-	MatX6d zetaStart;
 };
 
 struct TangentBlocks {
 	std::vector<MatXd> self;
 	std::vector<MatXd> crossLR;
-	std::vector<MatXd> crossRL;
+};
+
+struct BaseTangentBlocks {
+	std::vector<MatXd> qBase;
+	std::vector<Mat6d> base;
+	std::vector<bool> baseUsed;
 };
 
 struct AssemblyResult {
 	Eigen::VectorXd force;
-	MatXd tangent;
-	const MatXd *tangentAlias = nullptr;
 	std::shared_ptr<TangentBlocks> tangentBlocks;
 	Eigen::VectorXd baseForce;
 	MatXd qBaseTangent;
 	MatXd baseQTangent;
 	MatXd baseTangent;
+	std::shared_ptr<BaseTangentBlocks> baseTangentBlocks;
 	bool hasBaseTerms = false;
 	double energy = 0.0;
 	std::vector<double> cellEnergyDensity;
@@ -254,11 +265,6 @@ template<typename DataTypes>
 										  "assembleBaseFrameTangent",
 										  "Also assemble the direct q-base and base-base tangent blocks for assembleBaseFrameForces. "
 										  "This is experimental with mapped parent states; the residual remains active when this is false."))
-		, d_tipClampStiffness(initData(&d_tipClampStiffness, Real(0.0), "tipClampStiffness",
-									 "Optional rest-shape stiffness applied directly to every rod tip in the shell "
-									 "(0 disables it). This is assembled on the shell q/base coordinates, not on a mapped frame."))
-		, d_tipClampAngularStiffness(initData(&d_tipClampAngularStiffness, Real(0.0), "tipClampAngularStiffness",
-											"Rotational stiffness paired with tipClampStiffness; 0 uses tipClampStiffness."))
 		, l_drawFrameState(initLink("drawFrameState",
 									"Optional Rigid3d state used to place the forcefield overlay in world coordinates."))
 		, l_baseFrameStates(initLink("baseFrameStates",

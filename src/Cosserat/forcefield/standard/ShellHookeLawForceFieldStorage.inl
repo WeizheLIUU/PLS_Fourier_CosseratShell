@@ -5,7 +5,6 @@
 	double radius = 0.05;
 	double width = 0.10;
 	std::string geometryMode = "cylinder";
-	static constexpr bool strictTransverseSE3 = true;
 	std::vector<double> basePositions;
 	std::vector<double> baseRotations;
 	Mat12d H = Mat12d::Zero();
@@ -32,8 +31,6 @@
 	bool assemblyCacheHasTangent = false;
 	bool assemblyCacheBaseTerms = false;
 	bool assemblyCacheBaseTangent = false;
-	double tipClampStiffness = 0.0;
-	double tipClampAngularStiffness = 0.0;
 	VecCoord assemblyCacheX;
 	std::vector<Transform> assemblyCacheBases;
 	AssemblyResult assemblyCache;
@@ -44,45 +41,43 @@
 	Eigen::Index rodDofCount() const { return static_cast<Eigen::Index>(nSections * 6); }
 	unsigned int stripCount() const { return closed ? nRods : (nRods > 0 ? nRods - 1 : 0); }
 
-	const MatXd &tangentOf(const AssemblyResult &result) const
-	{
-		return result.tangentAlias ? *result.tangentAlias : result.tangent;
-	}
-
-	TangentBlocks makeEmptyTangentBlocks() const
+	TangentBlocks makeEmptyTangentBlocks(const bool lazy = false) const
 	{
 		const Eigen::Index r = rodDofCount();
 		TangentBlocks blocks;
-		blocks.self.reserve(nRods);
-		for (unsigned int rod = 0; rod < nRods; ++rod)
-			blocks.self.emplace_back(MatXd::Zero(r, r));
-		blocks.crossLR.reserve(stripCount());
-		blocks.crossRL.reserve(stripCount());
+		blocks.self.resize(nRods);
+		blocks.crossLR.resize(stripCount());
+		if (lazy)
+			return blocks;
+		for (auto &block : blocks.self)
+			block = MatXd::Zero(r, r);
 		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			blocks.crossLR.emplace_back(MatXd::Zero(r, r));
-			blocks.crossRL.emplace_back(MatXd::Zero(r, r));
+			blocks.crossLR[strip] = MatXd::Zero(r, r);
 		}
 		return blocks;
 	}
 
-	bool hasUsableTangent(const AssemblyResult &result, const Eigen::Index n) const
+	void ensureTangentBlock(MatXd &block) const
 	{
-		if (result.tangentAlias)
-			return result.tangentAlias->rows() == n && result.tangentAlias->cols() == n;
-		if (result.tangent.rows() == n && result.tangent.cols() == n)
-			return true;
-		return static_cast<bool>(result.tangentBlocks);
+		const Eigen::Index r = rodDofCount();
+		if (block.rows() != r || block.cols() != r)
+			block = MatXd::Zero(r, r);
 	}
 
 	void mergeTangentBlocks(TangentBlocks &dst, const TangentBlocks &src) const
 	{
-		for (unsigned int rod = 0; rod < nRods && rod < dst.self.size() && rod < src.self.size(); ++rod)
+		for (unsigned int rod = 0; rod < nRods && rod < dst.self.size() && rod < src.self.size(); ++rod) {
+			if (src.self[rod].size() == 0)
+				continue;
+			ensureTangentBlock(dst.self[rod]);
 			dst.self[rod].noalias() += src.self[rod];
+		}
 		for (unsigned int strip = 0; strip < stripCount()
-			 && strip < dst.crossLR.size() && strip < src.crossLR.size()
-			 && strip < dst.crossRL.size() && strip < src.crossRL.size(); ++strip) {
-			dst.crossLR[strip].noalias() += src.crossLR[strip];
-			dst.crossRL[strip].noalias() += src.crossRL[strip];
+			 && strip < dst.crossLR.size() && strip < src.crossLR.size(); ++strip) {
+			if (src.crossLR[strip].size() != 0) {
+				ensureTangentBlock(dst.crossLR[strip]);
+				dst.crossLR[strip].noalias() += src.crossLR[strip];
+			}
 		}
 	}
 
@@ -95,16 +90,16 @@
 			K.block(base, base, r, r).noalias() += blocks.self[rod];
 		}
 		for (unsigned int strip = 0; strip < stripCount()
-			 && strip < blocks.crossLR.size() && strip < blocks.crossRL.size(); ++strip) {
+			 && strip < blocks.crossLR.size(); ++strip) {
 			const auto [left, right] = stripPair(strip);
 			const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
 			const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
 			if (left == right) {
 				K.block(leftBase, leftBase, r, r).noalias() += blocks.crossLR[strip];
-				K.block(leftBase, leftBase, r, r).noalias() += blocks.crossRL[strip];
+				K.block(leftBase, leftBase, r, r).noalias() += blocks.crossLR[strip].transpose();
 			} else {
 				K.block(leftBase, rightBase, r, r).noalias() += blocks.crossLR[strip];
-				K.block(rightBase, leftBase, r, r).noalias() += blocks.crossRL[strip];
+				K.block(rightBase, leftBase, r, r).noalias() += blocks.crossLR[strip].transpose();
 			}
 		}
 		return K;
@@ -112,11 +107,9 @@
 
 	MatXd denseTangentOf(const AssemblyResult &result) const
 	{
-		if (result.tangentBlocks)
-			return denseTangentFromBlocks(*result.tangentBlocks);
-		if (result.tangentAlias)
-			return *result.tangentAlias;
-		return result.tangent;
+		return result.tangentBlocks
+			? denseTangentFromBlocks(*result.tangentBlocks)
+			: MatXd::Zero(static_cast<Eigen::Index>(qSize()), static_cast<Eigen::Index>(qSize()));
 	}
 
 	Eigen::VectorXd multiplyTangentBlocks(const TangentBlocks &blocks, const Eigen::VectorXd &dx) const
@@ -128,16 +121,16 @@
 			out.segment(base, r).noalias() += blocks.self[rod] * dx.segment(base, r);
 		}
 		for (unsigned int strip = 0; strip < stripCount()
-			 && strip < blocks.crossLR.size() && strip < blocks.crossRL.size(); ++strip) {
+			 && strip < blocks.crossLR.size(); ++strip) {
 			const auto [left, right] = stripPair(strip);
 			const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
 			const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
 			if (left == right) {
 				out.segment(leftBase, r).noalias() += blocks.crossLR[strip] * dx.segment(leftBase, r);
-				out.segment(leftBase, r).noalias() += blocks.crossRL[strip] * dx.segment(leftBase, r);
+				out.segment(leftBase, r).noalias() += blocks.crossLR[strip].transpose() * dx.segment(leftBase, r);
 			} else {
 				out.segment(leftBase, r).noalias() += blocks.crossLR[strip] * dx.segment(rightBase, r);
-				out.segment(rightBase, r).noalias() += blocks.crossRL[strip] * dx.segment(leftBase, r);
+				out.segment(rightBase, r).noalias() += blocks.crossLR[strip].transpose() * dx.segment(leftBase, r);
 			}
 		}
 		return out;
@@ -145,76 +138,9 @@
 
 	Eigen::VectorXd multiplyTangent(const AssemblyResult &result, const Eigen::VectorXd &dx) const
 	{
-		if (result.tangentBlocks)
-			return multiplyTangentBlocks(*result.tangentBlocks, dx);
-		return multiplyTangentByRodBlocks(tangentOf(result), dx);
-	}
-
-	Eigen::VectorXd multiplyTangentByRodBlocks(const MatXd &K, const Eigen::VectorXd &dx) const
-	{
-		const Eigen::Index r = rodDofCount();
-		Eigen::VectorXd out = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
-		if (K.rows() != out.size() || K.cols() != dx.size())
-			return K * dx;
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			const Eigen::Index base = static_cast<Eigen::Index>(rod) * r;
-			out.segment(base, r).noalias() += K.block(base, base, r, r) * dx.segment(base, r);
-		}
-		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			if (closed && nRods == 2 && strip == 1)
-				continue;
-			const auto [left, right] = stripPair(strip);
-			const Eigen::Index leftBase = static_cast<Eigen::Index>(left) * r;
-			const Eigen::Index rightBase = static_cast<Eigen::Index>(right) * r;
-			if (left == right)
-				continue;
-			out.segment(leftBase, r).noalias() += K.block(leftBase, rightBase, r, r) * dx.segment(rightBase, r);
-			out.segment(rightBase, r).noalias() += K.block(rightBase, leftBase, r, r) * dx.segment(leftBase, r);
-		}
-		return out;
-	}
-
-	void addTangentRodBlocksToMatrix(sofa::linearalgebra::BaseMatrix *matrix,
-									 const unsigned int offset,
-									 const double factor,
-									 const MatXd &K) const
-	{
-		const Eigen::Index r = rodDofCount();
-		const Eigen::Index expected = static_cast<Eigen::Index>(qSize());
-		if (K.rows() != expected || K.cols() != expected) {
-			for (Eigen::Index i = 0; i < K.rows(); ++i)
-				for (Eigen::Index j = 0; j < K.cols(); ++j) {
-					const double kij = K(i, j);
-					if (kij != 0.0)
-						matrix->add(offset + static_cast<unsigned int>(i),
-									offset + static_cast<unsigned int>(j),
-									static_cast<SReal>(factor * kij));
-				}
-			return;
-		}
-
-		const unsigned int ur = static_cast<unsigned int>(r);
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			const unsigned int base = offset + rod * ur;
-			addDenseBlock(matrix, base, base, factor,
-								  K.block(static_cast<Eigen::Index>(rod) * r,
-										  static_cast<Eigen::Index>(rod) * r, r, r));
-		}
-		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			if (closed && nRods == 2 && strip == 1)
-				continue;
-			const auto [left, right] = stripPair(strip);
-			if (left == right)
-				continue;
-			const Eigen::Index leftBaseEigen = static_cast<Eigen::Index>(left) * r;
-			const Eigen::Index rightBaseEigen = static_cast<Eigen::Index>(right) * r;
-			const unsigned int leftBase = offset + left * ur;
-			const unsigned int rightBase = offset + right * ur;
-			addDenseBlock(matrix, leftBase, rightBase, factor,
-								  K.block(leftBaseEigen, rightBaseEigen, r, r));
-			addDenseBlock(matrix, rightBase, leftBase, factor,
-								  K.block(rightBaseEigen, leftBaseEigen, r, r));
-		}
+		return result.tangentBlocks
+			? multiplyTangentBlocks(*result.tangentBlocks, dx)
+			: Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
 	}
 
 	void addTangentBlocksToMatrix(sofa::linearalgebra::BaseMatrix *matrix,
@@ -229,16 +155,16 @@
 			addDenseBlock(matrix, base, base, factor, blocks.self[rod]);
 		}
 		for (unsigned int strip = 0; strip < stripCount()
-			 && strip < blocks.crossLR.size() && strip < blocks.crossRL.size(); ++strip) {
+			 && strip < blocks.crossLR.size(); ++strip) {
 			const auto [left, right] = stripPair(strip);
 			const unsigned int leftBase = offset + left * ur;
 			const unsigned int rightBase = offset + right * ur;
 			if (left == right) {
 				addDenseBlock(matrix, leftBase, leftBase, factor, blocks.crossLR[strip]);
-				addDenseBlock(matrix, leftBase, leftBase, factor, blocks.crossRL[strip]);
+				addDenseBlock(matrix, leftBase, leftBase, factor, blocks.crossLR[strip].transpose());
 			} else {
 				addDenseBlock(matrix, leftBase, rightBase, factor, blocks.crossLR[strip]);
-				addDenseBlock(matrix, rightBase, leftBase, factor, blocks.crossRL[strip]);
+				addDenseBlock(matrix, rightBase, leftBase, factor, blocks.crossLR[strip].transpose());
 			}
 		}
 	}
@@ -250,8 +176,6 @@
 	{
 		if (result.tangentBlocks)
 			addTangentBlocksToMatrix(matrix, offset, factor, *result.tangentBlocks);
-		else
-			addTangentRodBlocksToMatrix(matrix, offset, factor, tangentOf(result));
 	}
 
 	void addBaseForceToMultiVec(const ShellHookeLawForceField<DataTypes> &owner,

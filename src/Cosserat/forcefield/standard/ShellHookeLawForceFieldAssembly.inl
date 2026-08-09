@@ -14,10 +14,6 @@
 		parallelAssembly = owner.d_parallelAssembly.getValue();
 		parallelAssemblyThreads = owner.d_parallelAssemblyThreads.getValue();
 		parallelAssemblyMinGaussPoints = owner.d_parallelAssemblyMinGaussPoints.getValue();
-		tipClampStiffness = std::max(0.0, static_cast<double>(owner.d_tipClampStiffness.getValue()));
-		tipClampAngularStiffness = std::max(0.0, static_cast<double>(owner.d_tipClampAngularStiffness.getValue()));
-		if (tipClampAngularStiffness == 0.0)
-			tipClampAngularStiffness = tipClampStiffness;
 		drawStrainEnergy = owner.d_drawStrainEnergy.getValue();
 		drawColorQuantity = owner.d_drawColorQuantity.getValue();
 		drawAutoRange = owner.d_drawAutoRange.getValue();
@@ -51,19 +47,6 @@
 		return nodes[sec + 1] - nodes[sec];
 	}
 
-	double localS(const GaussPoint &gp, const unsigned int rod) const
-	{
-		return gp.alpha * sectionLength(rod, gp.section);
-	}
-
-	RodState rodStateAtGauss(const SectionStrains &q,
-							 const StartPoses &starts,
-							 const unsigned int rod,
-							 const GaussPoint &gp) const
-	{
-		return rodStateAtSectionS(q, starts, rod, gp.section, localS(gp, rod));
-	}
-
 	void buildStripMaterialMatrices()
 	{
 		stripMaterialH.clear();
@@ -81,8 +64,6 @@
 			StripTopologyContext topo;
 			topo.leftRod = left;
 			topo.rightRod = right;
-			topo.active = activeDofs(nSections, left, right);
-			topo.m = static_cast<Eigen::Index>(topo.active.size());
 			stripTopologyCache.push_back(std::move(topo));
 		}
 	}
@@ -102,11 +83,11 @@
 			if (rest.size() != stateEntryCount() || referenceBases.size() != nRods)
 				return;
 			referenceXi.reserve(gaussPoints.size());
-			const auto q = toSectionStrains(rest, nRods, nSections);
-			const auto starts = Cosserat::shell::rodStartPoses(q, referenceBases, rodXNodes);
-			const auto exactPointSteps = buildExactPointStepCache(q, starts);
-			for (const auto &gp : gaussPoints)
-				referenceXi.push_back(shellStrain(exactPointSteps, gp).Xi);
+				const auto q = toSectionStrains(rest, nRods, nSections);
+				const auto exact = buildExactKinematicsCache(q, referenceBases);
+				const auto transversePairs = buildTransversePairCache(exact.points);
+				for (const auto &gp : gaussPoints)
+					referenceXi.push_back(shellStrain(transversePairs, gp).Xi);
 	}
 
 		void invalidateCache()
@@ -185,18 +166,23 @@
 
 	using ExactPointCache = std::vector<std::vector<ExactPointStep>>;
 
+	struct ExactKinematicsCache {
+		ExactStepCache sections;
+		ExactPointCache points;
+	};
+
 	struct RodCompactTrace {
 		std::vector<MatX6d> exactStarts;
+		std::vector<MatX6d> exactPoints;
 	};
 
 	using RodCompactTraceCache = std::vector<RodCompactTrace>;
+	using TransversePairCache = std::vector<std::vector<TransversePairState>>;
 
 	struct StripAssemblyContext {
 		unsigned int strip = 0;
 		unsigned int leftRod = 0;
 		unsigned int rightRod = 0;
-	std::vector<int> active;
-	Eigen::Index m = 0;
 		const RodCompactTrace *leftCompact = nullptr;
 		const RodCompactTrace *rightCompact = nullptr;
 	};
@@ -207,29 +193,26 @@
 								const bool needBaseTerms,
 								const bool needBaseTangent) const
 		{
-		const bool useTangentBlocks = needTangent;
-		AssemblyResult result = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);
+		AssemblyResult result = makeEmptyAssembly(needTangent, needBaseTerms, needBaseTangent);
 
 			const auto q = toSectionStrains(x, nRods, nSections);
-			const auto starts = Cosserat::shell::rodStartPoses(q, bases, rodXNodes);
-		const ExactStepCache exactSteps = buildExactStepCache(q);
-		const ExactPointCache exactPointSteps = buildExactPointStepCache(q, starts);
-		const RodCompactTraceCache compactTraceCache = buildRodCompactTraceCache(q, exactSteps);
+		const ExactKinematicsCache exact = buildExactKinematicsCache(q, bases);
+		const RodCompactTraceCache compactTraceCache = buildRodCompactTraceCache(exact);
+		const TransversePairCache transversePairs = buildTransversePairCache(exact.points);
 		std::vector<StripAssemblyContext> stripContexts;
 		stripContexts.reserve(stripCount());
 		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
 			stripContexts.push_back(buildStripContext(strip, compactTraceCache));
 		}
 
-			if (shouldUseParallelAssembly(needTangent)) {
-				result = assembleParallel(q, starts, exactPointSteps, stripContexts,
-										  needTangent, useTangentBlocks, needBaseTerms, needBaseTangent, bases);
-			} else {
-				addGaussRange(result, q, starts, exactPointSteps, stripContexts,
-							  needTangent, needBaseTerms, needBaseTangent, bases, 0, gaussPoints.size());
-			}
-			addTipRestShapeContribution(result, x, bases, needTangent, needBaseTangent);
-			return result;
+		if (shouldUseParallelAssembly(needTangent)) {
+					result = assembleParallel(transversePairs, stripContexts,
+										  needTangent, needBaseTerms, needBaseTangent, bases);
+				} else {
+					addGaussRange(result, transversePairs, stripContexts,
+								  needTangent, needBaseTerms, needBaseTangent, bases, 0, gaussPoints.size());
+		}
+				return result;
 			}
 
 private:
@@ -243,145 +226,10 @@ private:
 		Eigen::Index compactRows = 0;
 	};
 
-	Vec6d tipCoordinates(const VecCoord &x, const std::vector<Transform> &bases,
-						 const unsigned int rod) const
-	{
-		Vec6d value = Vec6d::Zero();
-		if (rod >= nRods || x.size() != stateEntryCount() || rod >= bases.size())
-			return value;
-		const auto q = toSectionStrains(x, nRods, nSections);
-		const auto starts = Cosserat::shell::rodStartPoses(q, bases, rodXNodes);
-		const RodState tip = rodStateAtSectionS(q, starts, rod, nSections - 1,
-				sectionLength(rod, nSections - 1));
-		value.head<3>() = tip.g.r;
-		value.tail<3>() = so3Log(tip.g.R);
-		return value;
-	}
-
-	Vec6d tipError(const VecCoord &x, const std::vector<Transform> &bases,
-					 const unsigned int rod) const
-	{
-		Vec6d error = Vec6d::Zero();
-		if (referenceRest.size() != stateEntryCount() || rod >= nRods || rod >= bases.size())
-			return error;
-		const auto q = toSectionStrains(x, nRods, nSections);
-		const auto starts = Cosserat::shell::rodStartPoses(q, bases, rodXNodes);
-		const RodState tip = rodStateAtSectionS(q, starts, rod, nSections - 1,
-				sectionLength(rod, nSections - 1));
-		const auto qRef = toSectionStrains(referenceRest, nRods, nSections);
-		const auto refStarts = Cosserat::shell::rodStartPoses(qRef, rodBases, rodXNodes);
-		const RodState referenceTip = rodStateAtSectionS(qRef, refStarts, rod, nSections - 1,
-				sectionLength(rod, nSections - 1));
-		error.head<3>() = tip.g.r - referenceTip.g.r;
-		error.tail<3>() = so3Log(tip.g.R * referenceTip.g.R.transpose());
-		return error;
-	}
-
-	Vec6d tipCoordinateDerivative(const VecCoord &x, const std::vector<Transform> &bases,
-								 const unsigned int rod, const int qDof, const int baseDof) const
-	{
-		constexpr double eps = 1.0e-7;
-		VecCoord plusX = x;
-		VecCoord minusX = x;
-		std::vector<Transform> plusBases = bases;
-		std::vector<Transform> minusBases = bases;
-		if (qDof >= 0) {
-			const std::size_t entry = static_cast<std::size_t>(qDof / 6);
-			const int component = qDof % 6;
-			if (entry >= plusX.size())
-				return Vec6d::Zero();
-			plusX[entry][component] += eps;
-			minusX[entry][component] -= eps;
-		} else if (baseDof >= 0) {
-			const unsigned int baseRod = static_cast<unsigned int>(baseDof / 6);
-			const int component = baseDof % 6;
-			if (baseRod >= plusBases.size())
-				return Vec6d::Zero();
-			if (component < 3) {
-				plusBases[baseRod].r[component] += eps;
-				minusBases[baseRod].r[component] -= eps;
-			} else {
-				Vec3d axis = Vec3d::Zero();
-				axis[component - 3] = 1.0;
-				plusBases[baseRod].R = so3Exp(eps * axis) * plusBases[baseRod].R;
-				minusBases[baseRod].R = so3Exp(-eps * axis) * minusBases[baseRod].R;
-			}
-		} else {
-			return Vec6d::Zero();
-		}
-		const Vec6d plus = tipCoordinates(plusX, plusBases, rod);
-		const Vec6d minus = tipCoordinates(minusX, minusBases, rod);
-		Vec6d derivative = (plus - minus) / (2.0 * eps);
-		// The rotation coordinates above are logarithms.  Around pi their direct
-		// subtraction is discontinuous; use the relative rotation derivative.
-		if (qDof >= 0 || baseDof >= 0) {
-			const auto qPlus = toSectionStrains(plusX, nRods, nSections);
-			const auto qMinus = toSectionStrains(minusX, nRods, nSections);
-			const auto startsPlus = Cosserat::shell::rodStartPoses(qPlus, plusBases, rodXNodes);
-			const auto startsMinus = Cosserat::shell::rodStartPoses(qMinus, minusBases, rodXNodes);
-			const RodState tipPlus = rodStateAtSectionS(qPlus, startsPlus, rod, nSections - 1,
-					sectionLength(rod, nSections - 1));
-			const RodState tipMinus = rodStateAtSectionS(qMinus, startsMinus, rod, nSections - 1,
-					sectionLength(rod, nSections - 1));
-			derivative.tail<3>() = so3Log(tipPlus.g.R * tipMinus.g.R.transpose()) / (2.0 * eps);
-		}
-		return derivative;
-	}
-
-	void addTipRestShapeContribution(AssemblyResult &result, const VecCoord &x,
-								 const std::vector<Transform> &bases,
-								 const bool needTangent, const bool needBaseTangent) const
-	{
-		if (tipClampStiffness <= 0.0 || x.size() != stateEntryCount())
-			return;
-		const Eigen::Index r = rodDofCount();
-		Mat6d stiffness = Mat6d::Zero();
-		stiffness.diagonal().head<3>().setConstant(tipClampStiffness);
-		stiffness.diagonal().tail<3>().setConstant(tipClampAngularStiffness);
-		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			const Vec6d error = tipError(x, bases, rod);
-			result.energy += 0.5 * error.dot(stiffness * error);
-			MatXd jq = MatXd::Zero(6, r);
-			for (Eigen::Index local = 0; local < r; ++local)
-				jq.col(local) = tipCoordinateDerivative(x, bases, rod,
-						static_cast<int>(static_cast<Eigen::Index>(rod) * r + local), -1);
-			const Eigen::VectorXd fq = jq.transpose() * stiffness * error;
-			result.force.segment(static_cast<Eigen::Index>(rod) * r, r).noalias() += fq;
-
-			MatXd jb;
-			if (result.hasBaseTerms) {
-				jb = MatXd::Zero(6, 6);
-				for (int local = 0; local < 6; ++local)
-					jb.col(local) = tipCoordinateDerivative(x, bases, rod, -1,
-							static_cast<int>(6 * rod + local));
-				result.baseForce.segment(static_cast<Eigen::Index>(6 * rod), 6).noalias() +=
-						jb.transpose() * stiffness * error;
-			}
-			if (!needTangent)
-				continue;
-			const MatXd kqq = jq.transpose() * stiffness * jq;
-			if (result.tangentBlocks && rod < result.tangentBlocks->self.size())
-				result.tangentBlocks->self[rod].noalias() += kqq;
-			else if (result.tangent.rows() == static_cast<Eigen::Index>(qSize()))
-				result.tangent.block(static_cast<Eigen::Index>(rod) * r,
-						static_cast<Eigen::Index>(rod) * r, r, r).noalias() += kqq;
-			if (result.hasBaseTerms && needBaseTangent
-					&& result.qBaseTangent.size() != 0 && result.baseQTangent.size() != 0
-					&& result.baseTangent.size() != 0) {
-				const MatXd kqb = jq.transpose() * stiffness * jb;
-				const Eigen::Index q0 = static_cast<Eigen::Index>(rod) * r;
-				const Eigen::Index b0 = static_cast<Eigen::Index>(6 * rod);
-				result.qBaseTangent.block(q0, b0, r, 6).noalias() += kqb;
-				result.baseQTangent.block(b0, q0, 6, r).noalias() += kqb.transpose();
-				result.baseTangent.block(b0, b0, 6, 6).noalias() += jb.transpose() * stiffness * jb;
-			}
-		}
-	}
-
 	AssemblyResult makeEmptyAssembly(const bool needTangent,
-									 const bool useTangentBlocks = false,
 									 const bool needBaseTerms = false,
-									 const bool needBaseTangent = false) const
+									 const bool needBaseTangent = false,
+									 const bool lazyTangentBlocks = false) const
 	{
 		AssemblyResult result;
 		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
@@ -391,19 +239,26 @@ private:
 			const Eigen::Index b = static_cast<Eigen::Index>(baseDofCount());
 			result.baseForce = Eigen::VectorXd::Zero(b);
 			if (needTangent && needBaseTangent) {
-				result.qBaseTangent = MatXd::Zero(n, b);
-				result.baseQTangent = MatXd::Zero(b, n);
-				result.baseTangent = MatXd::Zero(b, b);
+				if (lazyTangentBlocks) {
+					result.baseTangentBlocks = std::make_shared<BaseTangentBlocks>();
+					const std::size_t pairCount = static_cast<std::size_t>(nRods) * nRods;
+					result.baseTangentBlocks->qBase.resize(pairCount);
+					result.baseTangentBlocks->base.assign(pairCount, Mat6d::Zero());
+					result.baseTangentBlocks->baseUsed.assign(pairCount, false);
+				} else {
+					result.qBaseTangent = MatXd::Zero(n, b);
+					result.baseQTangent = MatXd::Zero(b, n);
+					result.baseTangent = MatXd::Zero(b, b);
+				}
 			}
 		}
 		const std::size_t cellCount = static_cast<std::size_t>(stripCount()) * nSections;
 		result.cellEnergyDensity.assign(cellCount, 0.0);
 		result.cellStrainNorm.assign(cellCount, 0.0);
 		result.cellMeasure.assign(cellCount, 0.0);
-		if (needTangent && useTangentBlocks)
-			result.tangentBlocks = std::make_shared<TangentBlocks>(makeEmptyTangentBlocks());
-		else if (needTangent)
-			result.tangent = MatXd::Zero(n, n);
+		if (needTangent)
+			result.tangentBlocks = std::make_shared<TangentBlocks>(
+				makeEmptyTangentBlocks(lazyTangentBlocks));
 		return result;
 	}
 
@@ -426,9 +281,7 @@ private:
 		}
 
 	void addGaussContribution(AssemblyResult &result,
-							  const SectionStrains &q,
-							  const StartPoses &starts,
-							  const ExactPointCache &exactPointSteps,
+								  const TransversePairCache &transversePairs,
 							  const std::vector<StripAssemblyContext> &stripContexts,
 							  const bool needTangent,
 								  const bool needBaseTerms,
@@ -437,7 +290,7 @@ private:
 								  const std::size_t gpIndex) const
 		{
 			const auto &gp = gaussPoints[gpIndex];
-		const ShellState state = shellStrain(exactPointSteps, gp);
+		const ShellState state = shellStrain(transversePairs, gp);
 		const Vec12d xiRef = gpIndex < referenceXi.size() ? referenceXi[gpIndex] : Vec12d::Zero();
 		const Vec12d delta = state.Xi - xiRef;
 		const Mat12d &Hg = materialMatrixForStrip(gp.strip);
@@ -453,7 +306,7 @@ private:
 
 		const auto &context = stripContexts[gp.strip];
 		if (needTangent) {
-			Cache cache = buildCacheSecond(q, starts, exactPointSteps, gp, state, context, S);
+				Cache cache = buildCacheSecond(gp, state, context, S);
 			cache.materialH = Hg;
 			addForceAndTangent(result, gp.weight, context, cache);
 				if (needBaseTerms && needBaseTangent)
@@ -461,18 +314,16 @@ private:
 				else if (needBaseTerms)
 					addBaseForceOnly(result, gp.weight, context, state, bases, S);
 		} else {
-			Cache cache = buildCacheSecond(q, starts, exactPointSteps, gp, state, context, S);
+				Cache cache = buildCacheSecond(gp, state, context, S);
 			cache.materialH = Hg;
-			addForceOnly(result, gp.weight, context.active, cache);
+			addCompactForce(result, gp.weight, context, cache);
 			if (needBaseTerms)
 				addBaseForceOnly(result, gp.weight, context, state, bases, S);
 		}
 	}
 
 	void addGaussRange(AssemblyResult &result,
-					   const SectionStrains &q,
-					   const StartPoses &starts,
-					   const ExactPointCache &exactPointSteps,
+						   const TransversePairCache &transversePairs,
 					   const std::vector<StripAssemblyContext> &stripContexts,
 					   const bool needTangent,
 					   const bool needBaseTerms,
@@ -482,16 +333,13 @@ private:
 					   const std::size_t end) const
 	{
 		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex)
-			addGaussContribution(result, q, starts, exactPointSteps, stripContexts,
+			addGaussContribution(result, transversePairs, stripContexts,
 								 needTangent, needBaseTerms, needBaseTangent, bases, gpIndex);
 	}
 
-		AssemblyResult assembleParallel(const SectionStrains &q,
-										const StartPoses &starts,
-										const ExactPointCache &exactPointSteps,
+			AssemblyResult assembleParallel(const TransversePairCache &transversePairs,
 										const std::vector<StripAssemblyContext> &stripContexts,
 										const bool needTangent,
-										const bool useTangentBlocks,
 										const bool needBaseTerms,
 										const bool needBaseTangent,
 										const std::vector<Transform> &bases) const
@@ -505,32 +353,35 @@ private:
 			for (std::size_t begin = 0; begin < n; begin += chunkSize) {
 				const std::size_t end = std::min(n, begin + chunkSize);
 				futures.emplace_back(std::async(std::launch::async,
-					[this, &q, &starts, &exactPointSteps, &stripContexts,
-					 &bases, needTangent, useTangentBlocks, needBaseTerms,
+						[this, &transversePairs, &stripContexts,
+						 &bases, needTangent, needBaseTerms,
 					 needBaseTangent, begin, end]() {
-						AssemblyResult local = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);
-						addGaussRange(local, q, starts, exactPointSteps, stripContexts,
+						AssemblyResult local = makeEmptyAssembly(
+							needTangent, needBaseTerms, needBaseTangent, true);
+							addGaussRange(local, transversePairs, stripContexts,
 										  needTangent, needBaseTerms, needBaseTangent, bases, begin, end);
 						return local;
 					}));
 			}
 
-			AssemblyResult result = makeEmptyAssembly(needTangent, useTangentBlocks, needBaseTerms, needBaseTangent);
+			AssemblyResult result = makeEmptyAssembly(needTangent, needBaseTerms, needBaseTangent);
 			for (auto &future : futures) {
 				AssemblyResult local = future.get();
 				result.force.noalias() += local.force;
 				if (result.hasBaseTerms && local.hasBaseTerms) {
 					result.baseForce.noalias() += local.baseForce;
 					if (needTangent && needBaseTangent) {
-						result.qBaseTangent.noalias() += local.qBaseTangent;
-						result.baseQTangent.noalias() += local.baseQTangent;
-						result.baseTangent.noalias() += local.baseTangent;
+						if (local.baseTangentBlocks)
+							mergeBaseTangentBlocks(result, *local.baseTangentBlocks);
+						else {
+							result.qBaseTangent.noalias() += local.qBaseTangent;
+							result.baseQTangent.noalias() += local.baseQTangent;
+							result.baseTangent.noalias() += local.baseTangent;
+						}
 					}
 				}
 				if (needTangent && result.tangentBlocks && local.tangentBlocks)
 					mergeTangentBlocks(*result.tangentBlocks, *local.tangentBlocks);
-				else if (needTangent)
-					result.tangent.noalias() += local.tangent;
 				result.energy += local.energy;
 				for (std::size_t i = 0; i < result.cellEnergyDensity.size()
 					 && i < local.cellEnergyDensity.size()
@@ -593,57 +444,92 @@ private:
 		return {left, right};
 	}
 
-	ShellState shellStateFromRods(const GaussPoint &gp,
-								 const RodState &left,
-								 const RodState &right) const
+	TransversePairState transversePairFromRods(const unsigned int strip,
+											 const RodState &left,
+											 const RodState &right) const
+	{
+		TransversePairState pair;
+		pair.strip = strip;
+		const StripTopologyContext &topo = stripTopologyCache[strip];
+		pair.leftRod = topo.leftRod;
+		pair.rightRod = topo.rightRod;
+		pair.left = left;
+		pair.right = right;
+		pair.relative = multiply(inverseTransform(left.g), right.g);
+		pair.transverseLog = se3Log(pair.relative);
+		pair.relativeInverseAdjoint = adjointSE3(inverseTransform(pair.relative));
+		pair.logJacobianInverse = rightJacobianSE3(pair.transverseLog).inverse();
+		pair.transverseLogX = pair.logJacobianInverse
+			* (right.xi - pair.relativeInverseAdjoint * left.xi);
+		pair.relativeAdjointDerivative = Cosserat::shell::adjointExpDirectionalMapSE3(
+			pair.transverseLog, -1.0, left.xi);
+		pair.logJacobianDerivative = Cosserat::shell::rightJacobianDirectionalMapSE3(
+			pair.transverseLog, pair.transverseLogX);
+		return pair;
+	}
+
+	TransversePairCache buildTransversePairCache(const ExactPointCache &exactPointSteps) const
+	{
+		TransversePairCache cache(stripCount(), std::vector<TransversePairState>(2 * nSections));
+		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
+			const StripTopologyContext &topo = stripTopologyCache[strip];
+			for (unsigned int point = 0; point < 2 * nSections; ++point) {
+				cache[strip][point] = transversePairFromRods(
+					strip,
+					exactPointSteps[topo.leftRod][point].state,
+					exactPointSteps[topo.rightRod][point].state);
+			}
+		}
+		return cache;
+	}
+
+	ShellState shellStateFromPair(const GaussPoint &gp,
+								 const TransversePairState &pair) const
 	{
 		ShellState state;
-		state.strip = gp.strip;
-		const StripTopologyContext &topo = stripTopologyCache[gp.strip];
-		state.leftRod = topo.leftRod;
-		state.rightRod = topo.rightRod;
-		state.left = left;
-		state.right = right;
+		state.strip = pair.strip;
+		state.leftRod = pair.leftRod;
+		state.rightRod = pair.rightRod;
+		state.left = pair.left;
+		state.right = pair.right;
 		state.section = gp.section;
 		state.s = gp.s;
 		state.h = gp.h;
 		state.lambda = gp.lambda;
+		state.relative = pair.relative;
+		state.transverseLog = pair.transverseLog;
+		state.relativeInverseAdjoint = pair.relativeInverseAdjoint;
+		state.logJacobianInverse = pair.logJacobianInverse;
+		state.relativeAdjointDerivative = pair.relativeAdjointDerivative;
+		state.logJacobianDerivative = pair.logJacobianDerivative;
+		state.transverseLogX = pair.transverseLogX;
 
-		const Vec6d xi0 = state.left.xi;
-		const Vec6d xi1 = state.right.xi;
-
-		{
-			const Transform relative = multiply(inverseTransform(state.left.g), state.right.g);
-			const Vec6d transverseLog = se3Log(relative);
-			const Transform transverseStep = se3Exp(transverseLog, state.lambda);
-			state.g = multiply(state.left.g, transverseStep);
-
-			// g(lambda)=g0 Exp(lambda*zeta), with zeta=log(g0^-1 g1).
-			// Differentiating in X1 gives the exact shell axial strain along
-			// this transverse SE(3) geodesic.
-			const Mat6d relativeInverseAdjoint = adjointSE3(inverseTransform(relative));
-			const Mat6d relativeLogJacobianInverse = rightJacobianSE3(transverseLog).inverse();
-			const Vec6d transverseLogX = relativeLogJacobianInverse
-				* (xi1 - relativeInverseAdjoint * xi0);
-			const Mat6d geodesicInverseAdjoint = adjointSE3(inverseTransform(transverseStep));
-			const Mat6d geodesicJacobian = rightJacobianSE3(state.lambda * transverseLog);
-			const Vec6d xi1Geodesic = geodesicInverseAdjoint * xi0
-				+ geodesicJacobian * (state.lambda * transverseLogX);
-
-			state.xi1 = xi1Geodesic;
-			state.xi2 = transverseLog / state.h;
-		}
+		const Transform transverseStep = se3Exp(state.transverseLog, state.lambda);
+		state.g = multiply(state.left.g, transverseStep);
+		state.geodesicInverseAdjoint = adjointSE3(inverseTransform(transverseStep));
+		state.geodesicJacobian = rightJacobianSE3(state.lambda * state.transverseLog);
+		state.geodesicAdjointDerivative = Cosserat::shell::adjointExpDirectionalMapSE3(
+			state.transverseLog, -state.lambda, state.left.xi);
+		state.geodesicJacobianDerivative = Cosserat::shell::rightJacobianDirectionalMapSE3(
+			state.lambda * state.transverseLog, state.lambda * state.transverseLogX);
+		state.xi1 = state.geodesicInverseAdjoint * state.left.xi
+			+ state.geodesicJacobian * (state.lambda * state.transverseLogX);
+		state.xi2 = state.transverseLog / state.h;
 		state.Xi << state.xi1, state.xi2;
 		return state;
 	}
 
-	ShellState shellStrain(const ExactPointCache &exactPointSteps,
+	ShellState shellStateFromRods(const GaussPoint &gp,
+								 const RodState &left,
+								 const RodState &right) const
+	{
+		return shellStateFromPair(gp, transversePairFromRods(gp.strip, left, right));
+	}
+
+	ShellState shellStrain(const TransversePairCache &transversePairs,
 						   const GaussPoint &gp) const
 	{
-		const StripTopologyContext &topo = stripTopologyCache[gp.strip];
-		return shellStateFromRods(gp,
-			exactPointSteps[topo.leftRod][gp.axialPoint].state,
-			exactPointSteps[topo.rightRod][gp.axialPoint].state);
+		return shellStateFromPair(gp, transversePairs[gp.strip][gp.axialPoint]);
 	}
 
 	ShellState shellStrainAt(const SectionStrains &q,

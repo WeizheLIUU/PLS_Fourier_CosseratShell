@@ -7,9 +7,14 @@ import math
 
 import Sofa
 
-from shell_scene.builders import add_linear_solver, add_required_plugins
+from shell_scene.builders import (
+    add_linear_solver,
+    add_required_plugins,
+    add_shell_gauss_mapping,
+    add_shell_mass,
+    add_shell_material,
+)
 from shell_scene.geometry import ShellGeometry
-from shell_scene.mechanics import material_value
 from shell_scene.parameters import (
     AssemblyParameters,
     BoundaryParameters,
@@ -166,43 +171,9 @@ def createScene(root):
         output=shell_q_mo.getLinkPath(),
     )
 
-    shell_q.addObject(
-        "ShellHookeLawForceField",
-        template="Vec6d",
-        name="shell_force",
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
-        closed=GEOMETRY.is_closed,
-        youngModulus=material_value(GEOMETRY, cylinder=MATERIAL.cylinder_young_modulus, plate=MATERIAL.plate_young_modulus),
-        poissonRatio=MATERIAL.poisson_ratio,
-        shellThickness=MATERIAL.thickness,
-        shearCorrection=MATERIAL.shear_correction,
-        drillingCorrection=MATERIAL.drilling_correction,
-    )
+    add_shell_material(shell_q, geometry=GEOMETRY, material=MATERIAL)
 
-    shell_q.addObject(
-        "CosseratMass",
-        template="Vec6d",
-        name="cosserat_mass",
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
-        closed=GEOMETRY.is_closed,
-        density=MASS.density,
-        shellThickness=MASS.thickness,
-        drillingAlpha=MASS.drilling_alpha,
-        massScale=material_value(GEOMETRY, cylinder=MASS.cylinder_scale, plate=MASS.plate_scale),
-        enableConsistentGravity=MASS.consistent_shell_gravity,
-    )
+    add_shell_mass(shell_q, geometry=GEOMETRY, mass=MASS)
 
     shell = solver.addChild("shell_surface")
     shell.addObject("MeshTopology", name="shell_topology", quads=GEOMETRY.surface_quads())
@@ -215,22 +186,11 @@ def createScene(root):
         showObjectScale=0.1,
         tags="NoPicking",
     )
-    shell.addObject(
-        "ShellGaussPointMapping",
-        template="Vec6d,Vec3d",
-        input=shell_q_mo.getLinkPath(),
-        output=shell_mo.getLinkPath(),
-        nRods=GEOMETRY.n_rods,
-        nSections=GEOMETRY.sections,
-        length=GEOMETRY.length,
-        radius=GEOMETRY.radius,
-        geometryMode=GEOMETRY.mode,
-        width=GEOMETRY.width,
-        basePositions=GEOMETRY.base_positions,
-        samplesPerStrip=GEOMETRY.samples_per_strip,
-        samplesPerSection=GEOMETRY.samples_per_section,
-        closed=GEOMETRY.is_closed,
-        drawPoints=False,
+    add_shell_gauss_mapping(
+        shell,
+        input_state=shell_q_mo,
+        output_state=shell_mo,
+        geometry=GEOMETRY,
     )
     shell_visual = shell.addChild("visual")
     shell_visual.addObject(

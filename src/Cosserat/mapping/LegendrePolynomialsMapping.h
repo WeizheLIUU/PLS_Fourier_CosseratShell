@@ -79,7 +79,7 @@ namespace Cosserat::mapping {
 		void applyJT(const sofa::core::ConstraintParams *cparams, Data<InMatrixDeriv> &out,
 					 const Data<OutMatrixDeriv> &in) override;
 
-		void draw(const sofa::core::visual::VisualParams *vparams) override {}
+		void draw(const sofa::core::visual::VisualParams * /*vparams*/) override {}
 	};
 
 #if !defined(SOFA_COSSERAT_CPP_LegendrePolynomialsMapping)

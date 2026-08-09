@@ -81,13 +81,6 @@ BOUNDARY = BoundaryParameters(
     mouse_stiffness=300.0,
     mouse_arrow_size=0.01,
 )
-BASE = {
-    "states_are_independent": True,
-    "clamp_stiffness": 1.0e10,
-    "assemble_forces": False,
-    "assemble_tangent": False,
-    "assemble_mass": False,
-}
 VISUAL = VisualParameters(
     show_rigid_frames=True,
     show_rod_centerlines=True,
@@ -286,8 +279,8 @@ def _add_rod_states(solver):
             base_node.addObject(
                 "RestShapeSpringsForceField",
                 name="base_spring",
-                stiffness=BASE["clamp_stiffness"],
-                angularStiffness=BASE["clamp_stiffness"],
+                stiffness=BOUNDARY.clamp_stiffness,
+                angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
                 mstate="@base_mo",
                 points=[0],
@@ -309,8 +302,8 @@ def _add_rod_states(solver):
             frame_node.addObject(
                 "RestShapeSpringsForceField",
                 name="frame_base_spring",
-                stiffness=BASE["clamp_stiffness"],
-                angularStiffness=BASE["clamp_stiffness"],
+                stiffness=BOUNDARY.clamp_stiffness,
+                angularStiffness=BOUNDARY.clamp_stiffness,
                 external_points=[0],
                 mstate="@FramesMO",
                 points=[0],
@@ -366,11 +359,6 @@ def build_scene(root, mode, output_path, max_steps=2500):
         youngModulus=material_value(GEOMETRY, cylinder=MATERIAL.cylinder_young_modulus, plate=MATERIAL.plate_young_modulus),
         poissonRatio=MATERIAL.poisson_ratio, shellThickness=MATERIAL.thickness,
         shearCorrection=MATERIAL.shear_correction, drillingCorrection=MATERIAL.drilling_correction,
-        useBaseFrameStatesInAssembly=BASE["states_are_independent"],
-        baseFrameStatesAreIndependent=BASE["states_are_independent"],
-        assembleBaseFrameForces=BASE["assemble_forces"],
-        assembleBaseFrameTangent=BASE["assemble_tangent"],
-        baseFrameStates=" ".join(base_state_paths),
     )
     shell_q.addObject(
         "CosseratMass",
@@ -382,10 +370,6 @@ def build_scene(root, mode, output_path, max_steps=2500):
         density=MASS.density, shellThickness=MASS.thickness,
         drillingAlpha=MASS.drilling_alpha, massScale=mass_scale,
         enableConsistentGravity=MASS.consistent_shell_gravity,
-        useBaseFrameStatesInAssembly=BASE["states_are_independent"],
-        baseFrameStatesAreIndependent=BASE["states_are_independent"],
-        assembleBaseFrameMass=BASE["assemble_mass"],
-        baseFrameStates=" ".join(base_state_paths),
     )
 
     shell = solver.addChild("shell_surface")
@@ -403,7 +387,6 @@ def build_scene(root, mode, output_path, max_steps=2500):
         radius=GEOMETRY.radius, geometryMode=GEOMETRY.mode, width=GEOMETRY.width,
         basePositions=GEOMETRY.base_positions, samplesPerStrip=GEOMETRY.samples_per_strip,
         samplesPerSection=GEOMETRY.samples_per_section, closed=GEOMETRY.is_closed,
-        drawPoints=False,
     )
     visual = shell.addChild("visual")
     visual.addObject(

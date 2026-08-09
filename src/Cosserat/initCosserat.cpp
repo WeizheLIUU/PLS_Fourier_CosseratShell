@@ -30,7 +30,6 @@
 #include <sofa/helper/system/PluginManager.h>
 using sofa::helper::system::PluginManager;
 
-#include <cstring>
 #include <string>
 
 namespace Cosserat {
@@ -61,6 +60,7 @@ namespace Cosserat {
 	extern void registerShellFrameGravityForceField(sofa::core::ObjectFactory *factory);
 	extern void registerShellPointWrenchForceField(sofa::core::ObjectFactory *factory);
 	extern void registerCosseratMass(sofa::core::ObjectFactory *factory);
+	extern void registerCosseratMatrixLinearSystem(sofa::core::ObjectFactory *factory);
 
 	// extern void registerDiscretDynamicCosseratMapping(sofa::core::ObjectFactory *factory);
 	extern void registerLegendrePolynomialsMapping(sofa::core::ObjectFactory *factory);
@@ -122,6 +122,7 @@ namespace Cosserat {
 		registerShellFrameGravityForceField(factory);
 		registerShellPointWrenchForceField(factory);
 		registerCosseratMass(factory);
+		registerCosseratMatrixLinearSystem(factory);
 		// registerDiscretDynamicCosseratMapping(factory);
 		registerLegendrePolynomialsMapping(factory);
 		registerRigidDistanceMapping(factory);

@@ -68,8 +68,8 @@
 						const std::vector<std::vector<Transform>> &starts,
 						const GaussPoint &gp) const
 	{
-		const auto [left, right] = stripPair(gp.strip);
-		const RodState st0 = rodStateAtSectionS(q, starts, left, gp.section, localS(gp, left));
+		const unsigned int left = stripPair(gp.strip).first;
+		const RodState st0 = rodStateAtGaussCached(q, starts, left, gp);
 		return multiply(st0.g, se3Exp(transverseLogAtCached(q, starts, gp), gp.lambda));
 	}
 
@@ -98,31 +98,19 @@
 		return {adjointSE3(inverseStep), span * rightJacobianSE3(Omega)};
 	}
 
-	std::vector<MatX6d> zetaTraceExactRod(const std::vector<std::vector<Vec6d>> &q,
-										 const unsigned int rod) const
-	{
-		const Eigen::Index r = rodDofCount();
-		MatX6d zetaStart = MatX6d::Zero(r, 6);
-		std::vector<MatX6d> starts;
-		starts.reserve(nSections);
-		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts.push_back(zetaStart);
-			const auto [A, B] = exactSectionOperators(q[rod][sec], sectionLength(rod, sec));
-			zetaStart = zetaStart * A.transpose();
-			addSectionDxiNT(zetaStart, sec, B, r);
-		}
-		return starts;
-	}
-
 	template<typename SectionStrains>
 	RodFirstTraceCache buildRodFirstTraceCache(const SectionStrains &q) const
 	{
 		RodFirstTraceCache cache(nRods);
 		for (unsigned int rod = 0; rod < nRods; ++rod) {
-			cache[rod].starts = zetaTraceExactRod(q, rod);
+			const Eigen::Index r = rodDofCount();
+			MatX6d zetaStart = MatX6d::Zero(r, 6);
+			cache[rod].starts.resize(nSections);
+			cache[rod].sectionSteps.resize(nSections);
 			cache[rod].gaussZeta.resize(2 * nSections);
 			cache[rod].gaussSteps.resize(2 * nSections);
 			for (unsigned int sec = 0; sec < nSections; ++sec) {
+				cache[rod].starts[sec] = zetaStart;
 				for (unsigned int axial = 0; axial < 2; ++axial) {
 					const double alpha = 0.5 * (1.0 + (axial == 0 ? -0.57735026918962576451 : 0.57735026918962576451));
 					const auto [A, B] = exactSectionOperators(q[rod][sec], alpha * sectionLength(rod, sec));
@@ -131,133 +119,68 @@
 					cache[rod].gaussZeta[2 * sec + axial] = std::move(zeta);
 					cache[rod].gaussSteps[2 * sec + axial] = ExactGaussStep{A, B};
 				}
+				const auto [A, B] = exactSectionOperators(q[rod][sec], sectionLength(rod, sec));
+				cache[rod].sectionSteps[sec] = ExactGaussStep{A, B};
+				zetaStart = zetaStart * A.transpose();
+				addSectionDxiNT(zetaStart, sec, B, r);
 			}
 		}
 		return cache;
 	}
 
-	std::vector<MatX6d> zetaTraceExactDirectionalRod(
+	RodMotionTrace buildRodMotionTrace(
 			const std::vector<std::vector<Vec6d>> &q,
 			const Eigen::VectorXd &qdotRod,
 			const unsigned int rod,
-			const std::vector<MatX6d> &traceStarts) const
+			const RodFirstTrace &firstTrace) const
 	{
-		const Eigen::Index r = rodDofCount();
-		MatX6d zetaDotStart = MatX6d::Zero(r, 6);
-		std::vector<MatX6d> starts;
-		starts.reserve(nSections);
-		if (traceStarts.size() < nSections || qdotRod.size() != r) {
-			starts.assign(nSections, zetaDotStart);
-			return starts;
-		}
+		RodMotionTrace trace;
+		trace.gaussVelocity.assign(2 * nSections, Vec6d::Zero());
+		trace.gaussZetaAcceleration.assign(2 * nSections, Vec6d::Zero());
+		if (qdotRod.size() != rodDofCount()
+			|| firstTrace.gaussSteps.size() != 2 * nSections
+			|| firstTrace.sectionSteps.size() != nSections)
+			return trace;
+
+		Vec6d etaStart = Vec6d::Zero();
+		Vec6d accelerationStart = Vec6d::Zero();
 		for (unsigned int sec = 0; sec < nSections; ++sec) {
-			starts.push_back(zetaDotStart);
+			const Vec6d rate = qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
+			for (unsigned int axial = 0; axial < 2; ++axial) {
+				const std::size_t index = 2 * sec + axial;
+				const double span = (axial == 0
+					? 0.21132486540518711775 : 0.78867513459481288225)
+					* sectionLength(rod, sec);
+				const Mat6d &A = firstTrace.gaussSteps[index].A;
+				const Mat6d &B = firstTrace.gaussSteps[index].B;
+				const Vec6d relativeVelocity = B * rate;
+				const Mat6d ADot = -adSE3(relativeVelocity) * A;
+				const Vec6d bDotRate = span * rightJacobianDirectionalActionSE3(
+					span * q[rod][sec], span * rate, rate);
+				trace.gaussVelocity[index] = A * etaStart + relativeVelocity;
+				trace.gaussZetaAcceleration[index] =
+					ADot * etaStart + A * accelerationStart + bDotRate;
+			}
+
 			const double span = sectionLength(rod, sec);
-			const Vec6d Omega = span * q[rod][sec];
-			const Vec6d OmegaDot = span * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
-			const auto [A, B] = exactSectionOperators(q[rod][sec], span);
-			const Vec6d relativeVelocity = B * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
+			const Mat6d &A = firstTrace.sectionSteps[sec].A;
+			const Mat6d &B = firstTrace.sectionSteps[sec].B;
+			const Vec6d relativeVelocity = B * rate;
 			const Mat6d ADot = -adSE3(relativeVelocity) * A;
-			const Mat6d BDot = span * rightJacobianDirectionalSE3(Omega, OmegaDot);
-			zetaDotStart = zetaDotStart * A.transpose() + traceStarts[sec] * ADot.transpose();
-			addSectionDxiNT(zetaDotStart, sec, BDot, r);
+			const Vec6d bDotRate = span * rightJacobianDirectionalActionSE3(
+				span * q[rod][sec], span * rate, rate);
+			accelerationStart = ADot * etaStart + A * accelerationStart + bDotRate;
+			etaStart = A * etaStart + relativeVelocity;
 		}
-		return starts;
+		return trace;
 	}
 
-	ZetaFirst zetaExactRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
-								 const unsigned int rod,
-								 const GaussPoint &gp,
-								 const std::vector<MatX6d> &traceStarts) const
+	const MatX6d &zetaRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
+									 const unsigned int rod,
+									 const GaussPoint &gp,
+									 const RodFirstTrace &trace) const
 	{
-		const unsigned int sec = gp.section;
-		const Eigen::Index r = rodDofCount();
-		ZetaFirst out;
-		if (traceStarts.size() <= sec) {
-			out.zetaStart = MatX6d::Zero(r, 6);
-			out.zeta = out.zetaStart;
-			return out;
-		}
-		out.zetaStart = traceStarts[sec];
-		const auto [A, B] = exactSectionOperators(q[rod][sec], localS(gp, rod));
-		out.zeta = out.zetaStart * A.transpose();
-		addSectionDxiNT(out.zeta, sec, B, r);
-		return out;
-	}
-
-	ZetaFirst zetaRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
-							const unsigned int rod,
-							const GaussPoint &gp,
-							const std::vector<MatX6d> &traceStarts) const
-	{
-		return zetaExactRodAtGauss(q, rod, gp, traceStarts);
-	}
-
-	MatX6d zetaRodAtGauss(const std::vector<std::vector<Vec6d>> &q,
-							const unsigned int rod,
-							const GaussPoint &gp,
-							const RodFirstTrace &trace) const
-	{
-		if (gp.axialPoint < trace.gaussZeta.size())
-			return trace.gaussZeta[gp.axialPoint];
-		return zetaRodAtGauss(q, rod, gp, trace.starts).zeta;
-	}
-
-	ZetaDirectional zetaExactDirectionalRodAtGauss(
-			const std::vector<std::vector<Vec6d>> &q,
-			const Eigen::VectorXd &qdotRod,
-			const unsigned int rod,
-			const GaussPoint &gp,
-			const std::vector<MatX6d> &traceStarts,
-			const std::vector<MatX6d> &zetaDotTraceStarts,
-			const ExactGaussStep *cachedStep = nullptr) const
-	{
-		const unsigned int sec = gp.section;
-		const Eigen::Index r = rodDofCount();
-		ZetaDirectional out;
-		if (traceStarts.size() <= sec || zetaDotTraceStarts.size() <= sec || qdotRod.size() != r) {
-			out.zeta = MatX6d::Zero(r, 6);
-			out.zetaDot = MatX6d::Zero(r, 6);
-			return out;
-		}
-		const double span = localS(gp, rod);
-		const Vec6d Omega = span * q[rod][sec];
-		const Vec6d OmegaDot = span * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
-			const Mat6d A = cachedStep ? cachedStep->A : exactSectionOperators(q[rod][sec], span).first;
-			const Mat6d B = cachedStep ? cachedStep->B : exactSectionOperators(q[rod][sec], span).second;
-			const Vec6d relativeVelocity = B * qdotRod.template segment<6>(static_cast<Eigen::Index>(6 * sec));
-		const Mat6d ADot = -adSE3(relativeVelocity) * A;
-		const Mat6d BDot = span * rightJacobianDirectionalSE3(Omega, OmegaDot);
-		out.zeta = traceStarts[sec] * A.transpose();
-		addSectionDxiNT(out.zeta, sec, B, r);
-		out.zetaDot = zetaDotTraceStarts[sec] * A.transpose() + traceStarts[sec] * ADot.transpose();
-		addSectionDxiNT(out.zetaDot, sec, BDot, r);
-		return out;
-	}
-
-	ZetaDirectional zetaDirectionalRodAtGauss(
-			const std::vector<std::vector<Vec6d>> &q,
-			const Eigen::VectorXd &qdotRod,
-			const unsigned int rod,
-			const GaussPoint &gp,
-			const std::vector<MatX6d> &traceStarts,
-			const std::vector<MatX6d> &zetaDotTraceStarts) const
-	{
-		return zetaExactDirectionalRodAtGauss(q, qdotRod, rod, gp, traceStarts, zetaDotTraceStarts);
-	}
-
-	ZetaDirectional zetaDirectionalRodAtGauss(
-			const std::vector<std::vector<Vec6d>> &q,
-			const Eigen::VectorXd &qdotRod,
-			const unsigned int rod,
-			const GaussPoint &gp,
-			const RodFirstTrace &trace,
-			const std::vector<MatX6d> &zetaDotTraceStarts) const
-	{
-		const ExactGaussStep *step = gp.axialPoint < trace.gaussSteps.size()
-			? &trace.gaussSteps[gp.axialPoint] : nullptr;
-		ZetaDirectional out = zetaExactDirectionalRodAtGauss(q, qdotRod, rod, gp, trace.starts, zetaDotTraceStarts, step);
-		if (gp.axialPoint < trace.gaussZeta.size())
-			out.zeta = trace.gaussZeta[gp.axialPoint];
-		return out;
+		SOFA_UNUSED(q);
+		SOFA_UNUSED(rod);
+		return trace.gaussZeta[gp.axialPoint];
 	}

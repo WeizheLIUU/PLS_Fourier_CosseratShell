@@ -193,29 +193,6 @@ inline Mat6d rightJacobianSE3(const Vec6d &xi)
 	return J;
 }
 
-inline Mat6d rightJacobianDirectionalSE3(const Vec6d &xi, const Vec6d &direction)
-{
-	const Mat6d A = adSE3(xi);
-	const Mat6d dA = adSE3(direction);
-	Mat6d derivative = Mat6d::Zero();
-	std::array<Mat6d, 13> powers;
-	powers[0] = Mat6d::Identity();
-	for (int n = 1; n <= 12; ++n)
-		powers[static_cast<std::size_t>(n)] = powers[static_cast<std::size_t>(n - 1)] * A;
-	double sign = -1.0;
-	double fact = 1.0;
-	for (int n = 1; n <= 12; ++n) {
-		fact *= static_cast<double>(n + 1);
-		Mat6d dPower = Mat6d::Zero();
-		for (int k = 0; k < n; ++k)
-			dPower.noalias() += powers[static_cast<std::size_t>(k)] * dA
-								* powers[static_cast<std::size_t>(n - 1 - k)];
-		derivative.noalias() += (sign / fact) * dPower;
-		sign *= -1.0;
-	}
-	return derivative;
-}
-
 // Directional derivatives are usually needed only after multiplying by a
 // vector.  Keeping the same 12-term series but propagating vectors avoids
 // constructing the full 6x6 derivative matrices.
@@ -241,6 +218,28 @@ inline Vec6d rightJacobianDirectionalActionSE3(const Vec6d &xi,
 	return result;
 }
 
+inline Mat6d rightJacobianDirectionalMapSE3(const Vec6d &xi,
+											 const Vec6d &vector)
+{
+	Vec6d powerVector = vector;
+	Mat6d dPowerVector = Mat6d::Zero();
+	Mat6d result = Mat6d::Zero();
+	double sign = -1.0;
+	double fact = 1.0;
+	for (int n = 1; n <= 12; ++n) {
+		const Vec6d nextPowerVector = adSE3Action(xi, powerVector);
+		Mat6d nextDPowerVector = -adSE3(powerVector);
+		for (int column = 0; column < 6; ++column)
+			nextDPowerVector.col(column) += adSE3Action(xi, dPowerVector.col(column));
+		fact *= static_cast<double>(n + 1);
+		result.noalias() += (sign / fact) * nextDPowerVector;
+		powerVector = nextPowerVector;
+		dPowerVector = nextDPowerVector;
+		sign *= -1.0;
+	}
+	return result;
+}
+
 inline Vec6d adjointExpDirectionalActionSE3(const Vec6d &xi,
 												const double scale,
 												const Vec6d &direction,
@@ -254,6 +253,28 @@ inline Vec6d adjointExpDirectionalActionSE3(const Vec6d &xi,
 		const Vec6d nextPowerVector = scale * adSE3Action(xi, powerVector);
 		const Vec6d nextDPowerVector = scale * (adSE3Action(direction, powerVector)
 			+ adSE3Action(xi, dPowerVector));
+		fact *= static_cast<double>(n);
+		result.noalias() += nextDPowerVector / fact;
+		powerVector = nextPowerVector;
+		dPowerVector = nextDPowerVector;
+	}
+	return result;
+}
+
+inline Mat6d adjointExpDirectionalMapSE3(const Vec6d &xi,
+											 const double scale,
+											 const Vec6d &vector)
+{
+	Vec6d powerVector = vector;
+	Mat6d dPowerVector = Mat6d::Zero();
+	Mat6d result = Mat6d::Zero();
+	double fact = 1.0;
+	for (int n = 1; n <= 12; ++n) {
+		const Vec6d nextPowerVector = scale * adSE3Action(xi, powerVector);
+		Mat6d nextDPowerVector = -adSE3(powerVector);
+		for (int column = 0; column < 6; ++column)
+			nextDPowerVector.col(column) += adSE3Action(xi, dPowerVector.col(column));
+		nextDPowerVector *= scale;
 		fact *= static_cast<double>(n);
 		result.noalias() += nextDPowerVector / fact;
 		powerVector = nextPowerVector;

@@ -13,7 +13,6 @@
 #include <sofa/component/topology/container/dynamic/TriangleSetTopologyContainer.h>
 #include <sofa/helper/AdvancedTimer.h>
 // #include <sofa/gl/template.h>
-#include <sofa/core/behavior/Constraint.h>
 
 typedef sofa::component::topology::container::dynamic::PointSetTopologyModifier PointSetTopologyModifier;
 

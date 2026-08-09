@@ -1,14 +1,14 @@
 """Stress-free forked fish-tail Cosserat shell.
 
-The rods run in the axial X direction.  Their reference bases are distributed
-across Y, while their individual lengths create a central trailing-edge notch:
-the two longer groups form the upper and lower caudal lobes.  A small symmetric
-Z offset gives the tail a shallow initial dihedral without introducing initial
-elastic stress, because the reference strain is built from the same frames.
+The rods run in the axial X direction.  Their reference bases lie on the
+straight line x=z=0 and are distributed uniformly across Y.  Their individual
+lengths create a central trailing-edge notch, so the two longer groups form the
+upper and lower caudal lobes.
 """
 
 import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import Sofa
@@ -33,17 +33,21 @@ from shell_scene.wing import WingGeometryParameters, WingShellGeometry
 # -----------------------------------------------------------------------------
 N_RODS = 9
 N_SECTIONS = 8
-TAIL_SPAN = 0.180
+TAIL_ROOT_SPAN = 0.110
+TAIL_TIP_SPAN = 0.180
 TAIL_MAX_LENGTH = 0.200
 TAIL_NOTCH_LENGTH = 0.090
 TAIL_NOTCH_WIDTH = 0.034
-BASE_SWEEP = 0.0
 DIHEDRAL_HEIGHT = 0.0
-
-THICKNESS = 0.004
-YOUNG_MODULUS = 26.0e6
-POISSON_RATIO = 0.48
-DENSITY = 1220.0
+# Bambu TPU 95A HF, printed flat with a 1.6 mm nominal thickness.
+# The modulus is a slightly stiffened initial calibration value relative to
+# the manufacturer's 9.8 MPa printed-XY tensile datum.
+# The effective density estimates the mostly solid 1.6 mm section produced by
+# the default 0.20 mm process (solid skins around a thin 15% infill core).
+THICKNESS = 0.0016
+YOUNG_MODULUS = 24.0e8
+POISSON_RATIO = 0.45
+DENSITY = 1090.0
 
 TIME_STEP = 0.01
 GRAVITY = (0.0, 0, 0)
@@ -55,17 +59,23 @@ DRILLING_CORRECTION = 0.7
 DRILLING_ALPHA = 1.0
 CLAMP_STIFFNESS = 1.0e10
 
-CABLE_MAX_DISPLACEMENT = 0.015
-CABLE_OSCILLATION_AMPLITUDE = 0.015
+CABLE_MAX_DISPLACEMENT = 0.025
+CABLE_OSCILLATION_AMPLITUDE = 0.025
 CABLE_OSCILLATION_FREQUENCY = 1
 CABLE_STARTUP_TIME = 1.0
 CABLE_MAX_VARIATION = 0.001
-CABLE_SIGNED_DIFFERENTIAL = False
+CABLE_SIGNED_DIFFERENTIAL = True
+ENABLE_AUTOMATIC_CABLE_OSCILLATION = True
 # The cable pair is rotated by 90 degrees around the center rod: the two
 # paths are placed above and below the fish-tail plane in Z.
 DISK_RADIUS_ROOT = 0.010
 DISK_RADIUS_TIP = 0.005
+# Additional radial offset from the nominal guide-hole center to the loaded
+# cable centerline. Hardware-specific scenes can override this value.
+CABLE_CONTACT_OUTWARD_OFFSET = 0.0
 DISK_VISUAL_SAMPLES = 20
+SHELL_TARGET_MASS_KG = 0.041
+GUIDE_DISK_TOTAL_MASS_KG = 0.004
 
 
 def _disk_radii():
@@ -80,6 +90,11 @@ def _disk_radii():
 DISK_RADII = _disk_radii()
 CENTER_ROD = N_RODS // 2
 
+
+def _cable_contact_radii():
+    """Return the loaded cable-center radii without changing disk visuals."""
+    return tuple(radius + CABLE_CONTACT_OUTWARD_OFFSET for radius in DISK_RADII)
+
 # Each entry is: (rod index, name, local-Z side, phase sign, frequency).
 # The default keeps the original two cables on the center rod.
 CABLE_CONFIG = (
@@ -89,25 +104,33 @@ CABLE_CONFIG = (
 
 
 def _fish_tail_base_positions():
-    """Generate a symmetric swept root edge for the two-lobed tail."""
+    """Generate the narrower, straight clamped root edge along Y."""
     positions = []
-    half_span = 0.5 * TAIL_SPAN
+    half_span = 0.5 * TAIL_ROOT_SPAN
     for rod in range(N_RODS):
         eta = rod / (N_RODS - 1)
-        y = -half_span + TAIL_SPAN * eta
-        normalized = abs(y) / half_span
-        x = BASE_SWEEP * normalized * normalized
-        z = DIHEDRAL_HEIGHT
-        positions.extend((x, y, z))
+        y = -half_span + TAIL_ROOT_SPAN * eta
+        positions.extend((0.0, y, DIHEDRAL_HEIGHT))
+    return tuple(positions)
+
+
+def _fish_tail_tip_positions():
+    """Generate a wider trailing edge, making every outer rod fan outward."""
+    positions = []
+    half_span = 0.5 * TAIL_TIP_SPAN
+    for rod, chord in enumerate(_fish_tail_rod_lengths()):
+        eta = rod / (N_RODS - 1)
+        y = -half_span + TAIL_TIP_SPAN * eta
+        positions.extend((chord, y, DIHEDRAL_HEIGHT))
     return tuple(positions)
 
 
 def _fish_tail_rod_lengths():
     """Make the center short and the two outer groups long."""
     lengths = []
-    half_span = 0.5 * TAIL_SPAN
+    half_span = 0.5 * TAIL_TIP_SPAN
     for rod in range(N_RODS):
-        y = -half_span + TAIL_SPAN * rod / (N_RODS - 1)
+        y = -half_span + TAIL_TIP_SPAN * rod / (N_RODS - 1)
         center_weight = math.exp(-((y / TAIL_NOTCH_WIDTH) ** 2))
         lengths.append(TAIL_MAX_LENGTH - TAIL_NOTCH_LENGTH * center_weight)
     return tuple(lengths)
@@ -121,12 +144,12 @@ GEOMETRY = WingShellGeometry(WingGeometryParameters(
     rod_radius=0.0015,
     mode="custom",
     closed=False,
-    width=TAIL_SPAN,
+    width=TAIL_ROOT_SPAN,
     length=TAIL_MAX_LENGTH,
     layout_enabled=False,
     layout_preset="custom",
     root_y=0.0,
-    span=TAIL_SPAN,
+    span=TAIL_TIP_SPAN,
     root_chord=TAIL_MAX_LENGTH,
     tip_chord=TAIL_MAX_LENGTH,
     leading_edge_sweep=0.0,
@@ -135,9 +158,31 @@ GEOMETRY = WingShellGeometry(WingGeometryParameters(
     span_distribution_exponent=1.0,
     base_positions=_fish_tail_base_positions(),
     rod_lengths=_fish_tail_rod_lengths(),
+    tip_positions=_fish_tail_tip_positions(),
     samples_per_strip=3,
     samples_per_section=3,
 ))
+NOMINAL_GEOMETRY = GEOMETRY
+CLAMPED_ROOT_LENGTH = 0.0
+
+
+def _cosserat_reference_area():
+    """Return the area measure used by the current CosseratMass quadrature."""
+    area = 0.0
+    lengths = GEOMETRY.rod_lengths()
+    for rod in range(N_RODS - 1):
+        left = GEOMETRY.rod_base_position(rod)
+        right = GEOMETRY.rod_base_position(rod + 1)
+        strip_width = math.sqrt(
+            sum((right[axis] - left[axis]) ** 2 for axis in range(3))
+        )
+        area += strip_width * 0.5 * (lengths[rod] + lengths[rod + 1])
+    return area
+
+
+SHELL_REFERENCE_MASS_KG = DENSITY * THICKNESS * _cosserat_reference_area()
+SHELL_MASS_SCALE = SHELL_TARGET_MASS_KG / SHELL_REFERENCE_MASS_KG
+ACTIVE_SHELL_MASS_KG = SHELL_TARGET_MASS_KG
 
 DYNAMICS = DynamicsParameters(
     time_step=TIME_STEP,
@@ -162,7 +207,7 @@ MASS = MassParameters(
     thickness=THICKNESS,
     drilling_alpha=DRILLING_ALPHA,
     cylinder_scale=1.0,
-    plate_scale=1.0,
+    plate_scale=SHELL_MASS_SCALE,
     consistent_shell_gravity=True,
 )
 
@@ -183,8 +228,62 @@ VISUAL = VisualParameters(
 )
 
 
+def configure_clamped_root_length(clamped_length):
+    """Start the deformable shell at a physical clamp-exit plane.
+
+    The nominal printed tips remain fixed in world coordinates. Each rod base
+    is moved to ``x = clamped_length`` along its nominal centerline, so all
+    rod lengths, shell quadrature domains, cable paths, and moving shell mass
+    use only the exposed part of the print.
+    """
+    global GEOMETRY
+    global CLAMPED_ROOT_LENGTH
+    global SHELL_REFERENCE_MASS_KG
+    global ACTIVE_SHELL_MASS_KG
+
+    offset = max(0.0, float(clamped_length))
+    nominal = NOMINAL_GEOMETRY
+    if offset <= 0.0:
+        GEOMETRY = nominal
+        CLAMPED_ROOT_LENGTH = 0.0
+    else:
+        bases = []
+        tips = []
+        for rod in range(nominal.n_rods):
+            base = nominal.rod_base_position(rod)
+            tip = nominal.rod_tip_position(rod)
+            axial_span = tip[0] - base[0]
+            if axial_span <= offset:
+                raise ValueError(
+                    f"clamped root length {offset} m reaches rod {rod} tip"
+                )
+            fraction = offset / axial_span
+            bases.extend(
+                base[axis] + fraction * (tip[axis] - base[axis])
+                for axis in range(3)
+            )
+            tips.extend(tip)
+
+        effective_lengths = [
+            math.dist(bases[3 * rod:3 * rod + 3], tips[3 * rod:3 * rod + 3])
+            for rod in range(nominal.n_rods)
+        ]
+        parameters = replace(
+            nominal.parameters,
+            length=max(effective_lengths),
+            base_positions=tuple(bases),
+            rod_lengths=tuple(effective_lengths),
+            tip_positions=tuple(tips),
+        )
+        GEOMETRY = WingShellGeometry(parameters)
+        CLAMPED_ROOT_LENGTH = offset
+
+    SHELL_REFERENCE_MASS_KG = DENSITY * THICKNESS * _cosserat_reference_area()
+    ACTIVE_SHELL_MASS_KG = SHELL_REFERENCE_MASS_KG * SHELL_MASS_SCALE
+
+
 class FishTailOscillationController(Sofa.Core.Controller):
-    """Cyclically pull configured cables with non-negative displacements."""
+    """Drive configured cables with signed wind-in and pay-out displacements."""
 
     def __init__(self, cable_specs):
         super().__init__()
@@ -214,8 +313,9 @@ def add_fish_tail_center_cable(frame_node, frames_mo, base_mo, geometry, rod_ind
     """Attach one cable above or below a rod with shrinking disk radii."""
     frame_positions = geometry.rod_frame_positions(rod_index)
     frame_indices = list(range(geometry.sections + 1))
+    cable_contact_radii = _cable_contact_radii()
     cable_positions = [
-        [pose[0], pose[1], pose[2] + side * DISK_RADII[index]]
+        [pose[0], pose[1], pose[2] + side * cable_contact_radii[index]]
         for index, pose in enumerate(frame_positions)
     ]
 
@@ -245,7 +345,7 @@ def add_fish_tail_center_cable(frame_node, frames_mo, base_mo, geometry, rod_ind
         position=[[
             frame_positions[0][0],
             frame_positions[0][1],
-            frame_positions[0][2] + side * DISK_RADII[0],
+            frame_positions[0][2] + side * cable_contact_radii[0],
         ]],
         showObject=True,
         showObjectScale=0.002,
@@ -393,6 +493,12 @@ def createScene(root):
     base_states = []
     cable_specs = []
     guide_disk_rods = set()
+    configured_disk_rods = {entry[0] for entry in CABLE_CONFIG}
+    disk_mass_per_rod = (
+        GUIDE_DISK_TOTAL_MASS_KG / len(configured_disk_rods)
+        if configured_disk_rods
+        else 0.0
+    )
 
     for rod in range(GEOMETRY.n_rods):
         rod_node = solver.addChild(f"rod_{rod}")
@@ -446,6 +552,13 @@ def createScene(root):
                 continue
             if rod not in guide_disk_rods:
                 add_fish_tail_cable_guide_disks(frame_node, frames_mo, GEOMETRY, rod)
+                frame_node.addObject(
+                    "UniformMass",
+                    template="Rigid3d",
+                    name="guide_disk_mass",
+                    totalMass=disk_mass_per_rod,
+                    showAxisSizeFactor=0.0,
+                )
                 guide_disk_rods.add(rod)
             cable = add_fish_tail_center_cable(
                 frame_node,
@@ -504,6 +617,8 @@ def createScene(root):
         geometryMode="custom",
         width=GEOMETRY.width,
         basePositions=GEOMETRY.base_positions,
+        baseRotations=GEOMETRY.base_rotation_matrices(),
+        baseFrameStates=" ".join(base_states),
         closed=False,
     )
     shell_q.addObject(
@@ -550,10 +665,10 @@ def createScene(root):
         geometryMode="custom",
         width=GEOMETRY.width,
         basePositions=GEOMETRY.base_positions,
+        baseFrameStates=" ".join(base_states),
         samplesPerStrip=GEOMETRY.samples_per_strip,
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=False,
-        drawPoints=False,
     )
     visual = surface.addChild("visual")
     visual.addObject(
@@ -565,15 +680,43 @@ def createScene(root):
     )
     visual.addObject("IdentityMapping", input=surface_mo.getLinkPath(), output="@fish_tail_visual")
 
-    if cable_specs:
+    if cable_specs and ENABLE_AUTOMATIC_CABLE_OSCILLATION:
         root.addObject(FishTailOscillationController(cable_specs))
 
     print("Fish-tail Cosserat shell")
     print(f"Discretization: rods={N_RODS}, sections={N_SECTIONS}")
-    print(f"Tail span={TAIL_SPAN} m, maximum lobe length={TAIL_MAX_LENGTH} m")
+    print(f"Tail root span={TAIL_ROOT_SPAN} m, tip span={TAIL_TIP_SPAN} m, maximum lobe length={TAIL_MAX_LENGTH} m")
     print(f"Rod lengths: min={min(GEOMETRY.rod_lengths()):.6g} m, max={max(GEOMETRY.rod_lengths()):.6g} m")
-    print("The central short rods create the trailing-edge notch; all base frames are clamped.")
+    print(
+        f"Clamped root length={1.0e3 * CLAMPED_ROOT_LENGTH:.3f} mm; "
+        f"deformable domain starts at x={1.0e3 * CLAMPED_ROOT_LENGTH:.3f} mm."
+    )
+    print("The narrower root and wider tip form a stress-free fan; central short rods create the trailing-edge notch.")
+    print("Reference rod endpoints [m]:")
+    for rod in range(N_RODS):
+        print(
+            f"  rod {rod}: base={GEOMETRY.rod_base_position(rod)}, "
+            f"tip={GEOMETRY.rod_tip_position(rod)}"
+        )
+    print("Configured cable path points [m]:")
+    cable_contact_radii = _cable_contact_radii()
+    for rod, cable_name, side, _phase_sign, _frequency in CABLE_CONFIG:
+        points = [
+            [pose[0], pose[1], pose[2] + side * cable_contact_radii[frame]]
+            for frame, pose in enumerate(GEOMETRY.rod_frame_positions(rod))
+        ]
+        print(f"  {cable_name} (rod={rod}, local-Z side={side:+.0f}): {points}")
     print(f"Configured cables: {len(CABLE_CONFIG)}; guide disks follow the corresponding frames.")
     print(f"Guide-disc radii: {DISK_RADIUS_ROOT} m -> {DISK_RADIUS_TIP} m")
     print("Guide-disc radii by frame [mm]: " + ", ".join(f"{1.0e3 * radius:.3f}" for radius in DISK_RADII))
+    print(
+        "Loaded cable-center radii by frame [mm]: "
+        + ", ".join(f"{1.0e3 * radius:.3f}" for radius in cable_contact_radii)
+    )
+    print(
+        f"Mass calibration: active shell={1.0e3 * ACTIVE_SHELL_MASS_KG:.1f} g, "
+        f"guide disks={1.0e3 * GUIDE_DISK_TOTAL_MASS_KG:.1f} g, "
+        f"active total={1.0e3 * (ACTIVE_SHELL_MASS_KG + GUIDE_DISK_TOTAL_MASS_KG):.1f} g; "
+        f"shell massScale={SHELL_MASS_SCALE:.6f}."
+    )
     return root

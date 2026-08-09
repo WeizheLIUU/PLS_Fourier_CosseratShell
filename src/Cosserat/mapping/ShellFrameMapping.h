@@ -49,6 +49,8 @@ public:
 	using SE3Type = sofa::component::cosserat::liegroups::SE3<double>;
 	using SE3Vector3 = typename SE3Type::Vector3;
 	using SpatialJacobian = Eigen::Matrix<double, 3, 6>;
+	using PoseJacobian = Eigen::Matrix<double, 6, 6>;
+	using SpatialVector = Eigen::Matrix<double, 6, 1>;
 
 	sofa::Data<unsigned int> d_samplesPerStrip;
 	sofa::Data<unsigned int> d_samplesPerSection;
@@ -114,6 +116,13 @@ protected:
 		FrameEndpoint right1;
 	};
 
+	struct PointJacobians {
+		SpatialJacobian left0;
+		SpatialJacobian left1;
+		SpatialJacobian right0;
+		SpatialJacobian right1;
+	};
+
 	unsigned int samplesPerStrip() const;
 	unsigned int samplesPerSection() const;
 	std::size_t frameRodCount(std::size_t inputCount) const;
@@ -135,19 +144,22 @@ protected:
 	SE3Type coordToSE3(const InCoord &pose) const;
 	OutCoord outCoordFromSE3Vector(const SE3Vector3 &v) const;
 	typename InCoord::Vec3 inVecFromSE3Vector(const SE3Vector3 &v) const;
+	SpatialVector derivToSpatialVector(const InDeriv &value) const;
+	InDeriv spatialVectorToDeriv(const SpatialVector &value) const;
 	SE3Type interpolateFrameTransform(const SE3Type &a, const SE3Type &b, double alpha) const;
 	SE3Vector3 interpolateFrameTranslation(const SE3Type &a, const SE3Type &b, double alpha) const;
-	void interpolateFrameJacobians(const InCoord &a,
-								 const InCoord &b,
-								 double alpha,
-								 SpatialJacobian &ja,
-								 SpatialJacobian &jb) const;
-	OutCoord interpolateFrameCenter(const InCoord &a, const InCoord &b, double alpha) const;
-	OutCoord interpolateFrameVelocity(const InCoord &a,
-									  const InCoord &b,
-									  const InDeriv &va,
-									  const InDeriv &vb,
-									  double alpha) const;
+	void interpolatePoseJacobians(const SE3Type &a,
+								const SE3Type &b,
+								double alpha,
+								PoseJacobian &ja,
+								PoseJacobian &jb) const;
+	void pointJacobians(const InCoord &left0,
+						const InCoord &left1,
+						const InCoord &right0,
+						const InCoord &right1,
+						double axialAlpha,
+						double lambda,
+						PointJacobians &jacobians) const;
 	InCoord commonBasePose(const InCoord &commonBase, unsigned int rod) const;
 	typename InCoord::Vec3 commonBaseOffset(const InCoord &commonBase, unsigned int rod) const;
 	InDeriv commonBaseVelocity(const InCoord &commonBase,
@@ -160,13 +172,9 @@ protected:
 	InDeriv commonBaseConstraint(const InDeriv &effective,
 								 const InCoord &commonBase,
 								 unsigned int rod) const;
-	void addPCSPointForce(InDeriv &fa,
-						  InDeriv &fb,
-						  const InCoord &a,
-						  const InCoord &b,
-						  const OutDeriv &pointForce,
-						  double alpha,
-						  SReal weight) const;
+	void addPointForce(InDeriv &force,
+					   const SpatialJacobian &jacobian,
+					   const OutDeriv &pointForce) const;
 };
 
 #if !defined(SOFA_COSSERAT_CPP_ShellFrameMapping)

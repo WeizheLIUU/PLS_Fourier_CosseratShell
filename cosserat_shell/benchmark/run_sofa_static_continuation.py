@@ -3,8 +3,8 @@
 Example
 -------
 python3 run_sofa_static_continuation.py \
-  Example_benchmark_slit_annular_plate_collision2_alpha080_10x80.py \
-  benchmark_outputs/slit_annular_plate/slit_annular_plate_collision2_shear080_10x80_restart.json
+  <continuation-scene.py> \
+  <restart-state.json>
 """
 
 import sys
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 
-RUNSOFA = Path("/home/weizliu/sofa2/build/bin/runSofa")
+RUNSOFA = Path(__file__).resolve().parents[4] / "build" / "bin" / "runSofa"
 
 
 def main():

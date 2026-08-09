@@ -16,199 +16,145 @@
 	}
 
 	template<typename SectionStrains>
-	std::vector<StripVelocityContext>
-	buildStripVelocityContexts(const SectionStrains &q,
-							   const Eigen::VectorXd &qdot,
-							   const std::vector<StripAssemblyContext> &stripContexts) const
+	VelocityContext buildVelocityContext(const SectionStrains &q,
+									 const Eigen::VectorXd &qdot) const
 	{
-		std::vector<StripVelocityContext> contexts;
-		contexts.reserve(stripCount());
-		auto rodVelocities = std::make_shared<RodVelocityCache>(nRods);
+		VelocityContext context;
+		context.rodVelocities.resize(nRods);
 		for (unsigned int rod = 0; rod < nRods; ++rod)
-			(*rodVelocities)[rod] = rodSegment(qdot, rod);
+			context.rodVelocities[rod] = rodSegment(qdot, rod);
 
-		std::shared_ptr<RodDirectionalTraceCache> zetaDotRodStarts;
 		if (includeZDot && firstRodTraceCache.size() == nRods) {
-			zetaDotRodStarts = std::make_shared<RodDirectionalTraceCache>(nRods);
-			for (unsigned int rod = 0; rod < nRods; ++rod) {
-				const auto &trace = firstRodTraceCache[rod].starts;
-				(*zetaDotRodStarts)[rod] = zetaTraceExactDirectionalRod(
-					q, (*rodVelocities)[rod], rod, trace);
-			}
+			context.rodMotion.resize(nRods);
+			for (unsigned int rod = 0; rod < nRods; ++rod)
+				context.rodMotion[rod] = buildRodMotionTrace(
+					q, context.rodVelocities[rod], rod, firstRodTraceCache[rod]);
+			context.hasMotionTrace = true;
 		}
-		for (unsigned int strip = 0; strip < stripCount(); ++strip) {
-			const StripAssemblyContext &stripContext = stripContexts[strip];
-			if (!stripContext.firstCompactLeft || !stripContext.firstCompactRight)
-				continue;
+		return context;
+	}
 
-			StripVelocityContext velocityContext;
-			velocityContext.rodVelocities = rodVelocities;
-			velocityContext.zetaDotRodStarts = zetaDotRodStarts;
-			contexts.push_back(std::move(velocityContext));
-		}
-		return contexts;
+	ForceTerms makeEmptyForceTerms() const
+	{
+		const Eigen::Index n = static_cast<Eigen::Index>(qSize());
+		return {Eigen::VectorXd::Zero(n), Eigen::VectorXd::Zero(n)};
 	}
 
 	template<typename SectionStrains>
-	void addConvectiveRange(Eigen::VectorXd &result,
+	void addForceTermsRange(ForceTerms &result,
 							const SectionStrains &q,
 							const StartPoses &starts,
 							const std::vector<StripAssemblyContext> &stripContexts,
-							const std::vector<StripVelocityContext> &velocityContexts,
+							const VelocityContext *velocityContext,
+							const Vec3d *spatialGravity,
 							const Mat6d &M6,
 							const std::size_t begin,
 							const std::size_t end) const
 	{
+		const bool hasConvective = velocityContext && (includeZDot || includeAd);
 		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
 			const auto &gp = gaussPoints[gpIndex];
 			const auto [left, right] = stripPair(gp.strip);
 			const StripAssemblyContext &context = stripContexts[gp.strip];
-			const StripVelocityContext &velocityContext = velocityContexts[gp.strip];
 			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
-			if (!velocityContext.rodVelocities)
-				continue;
-			const auto &qdotLeft = (*velocityContext.rodVelocities)[left];
-			const auto &qdotRight = (*velocityContext.rodVelocities)[right];
+			const MatX6d &z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
+			const MatX6d &z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
+			const TransverseOperators baseOps = transverseOperatorsAt(q, starts, gp);
 
-			MatX6d zLeft;
-			MatX6d zRight;
-			MatX6d zLeftDot;
-			MatX6d zRightDot;
-			if (includeZDot) {
-				if (!velocityContext.zetaDotRodStarts)
-					continue;
-				const auto &zetaDotLeft = (*velocityContext.zetaDotRodStarts)[left];
-				const auto &zetaDotRight = (*velocityContext.zetaDotRodStarts)[right];
-				const ZetaDirectional z0 = zetaDirectionalRodAtGauss(
-					q, qdotLeft, left, gp, *context.firstCompactLeft, zetaDotLeft);
-				const ZetaDirectional z1 = zetaDirectionalRodAtGauss(
-					q, qdotRight, right, gp, *context.firstCompactRight, zetaDotRight);
-					{
-						const Vec6d zeta = transverseLogAtCached(q, starts, gp);
-						const Vec6d etaLeft = z0.zeta.transpose() * qdotLeft;
-						const Vec6d etaRight = z1.zeta.transpose() * qdotRight;
-						const Mat6d Aminus = adjointSE3(inverseTransform(se3Exp(zeta, 1.0)));
-						const Vec6d zetaDot = rightJacobianSE3(zeta).inverse()
-							* (etaRight - Aminus * etaLeft);
-						const TransverseOperators baseOps = transverseOperatorsAt(q, starts, gp);
-						const TransverseOperators ops = transverseOperatorsDirectional(baseOps, zeta, zetaDot);
-						zLeft = z0.zeta * ops.left.transpose();
-						zRight = z1.zeta * ops.right.transpose();
-						zLeftDot = z0.zetaDot * ops.left.transpose() + z0.zeta * ops.leftDot.transpose();
-						zRightDot = z1.zetaDot * ops.right.transpose() + z1.zeta * ops.rightDot.transpose();
-					}
+			const Eigen::Index r = rodDofCount();
+			const Eigen::Index p = static_cast<Eigen::Index>(6 * (gp.section + 1));
+			const bool directional = hasConvective && includeZDot
+				&& velocityContext->hasMotionTrace;
+			if (hasConvective && (!includeZDot || directional)) {
+				const auto &qdotLeft = velocityContext->rodVelocities[left];
+				const auto &qdotRight = velocityContext->rodVelocities[right];
+				Vec6d etaLeft;
+				Vec6d etaRight;
+				if (directional) {
+					etaLeft = velocityContext->rodMotion[left].gaussVelocity[gp.axialPoint];
+					etaRight = velocityContext->rodMotion[right].gaussVelocity[gp.axialPoint];
 				} else {
-					const MatX6d z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
-					const MatX6d z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
-					{
-						const TransverseOperators ops = transverseOperatorsAt(q, starts, gp);
-						zLeft = z0 * ops.left.transpose();
-						zRight = z1 * ops.right.transpose();
-					}
+					etaLeft.noalias() = z0.topRows(p).transpose() * qdotLeft.head(p);
+					etaRight.noalias() = z1.topRows(p).transpose() * qdotRight.head(p);
+				}
+				Vec6d transverseAcceleration = Vec6d::Zero();
+				if (directional) {
+					const Vec6d zetaDot = baseOps.Jinv
+						* (etaRight - baseOps.Aminus * etaLeft);
+					transverseAcceleration = transverseOperatorDotVelocity(
+						baseOps, transverseLogAtCached(q, starts, gp), zetaDot,
+						etaLeft, etaRight);
+				}
+				const Vec6d eta = baseOps.left * etaLeft + baseOps.right * etaRight;
+				Vec6d generalized = Vec6d::Zero();
+				if (includeZDot) {
+					const Vec6d aLeft = velocityContext->rodMotion[left]
+						.gaussZetaAcceleration[gp.axialPoint];
+					const Vec6d aRight = velocityContext->rodMotion[right]
+						.gaussZetaAcceleration[gp.axialPoint];
+					const Vec6d aZ = transverseAcceleration + baseOps.left * aLeft
+						+ baseOps.right * aRight;
+					generalized.noalias() += M6 * aZ;
+				}
+				if (includeAd)
+					generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
+				result.convective.segment(static_cast<Eigen::Index>(left) * r, p).noalias()
+					+= gp.weight * (z0.topRows(p) * (baseOps.left.transpose() * generalized));
+				result.convective.segment(static_cast<Eigen::Index>(right) * r, p).noalias()
+					+= gp.weight * (z1.topRows(p) * (baseOps.right.transpose() * generalized));
 			}
 
-			const Vec6d eta = zLeft.transpose() * qdotLeft + zRight.transpose() * qdotRight;
-			Vec6d generalized = Vec6d::Zero();
-			if (includeZDot) {
-				const Vec6d aZ = zLeftDot.transpose() * qdotLeft + zRightDot.transpose() * qdotRight;
-				generalized.noalias() += M6 * aZ;
+			if (spatialGravity) {
+				const Transform pose = shellPose(q, starts, gp);
+				Vec6d bodyAcceleration = Vec6d::Zero();
+				bodyAcceleration.template segment<3>(3) = pose.R.transpose() * (*spatialGravity);
+				const Vec6d bodyWrench = M6 * bodyAcceleration;
+				result.gravity.segment(static_cast<Eigen::Index>(left) * r, p).noalias()
+					+= gp.weight * (z0.topRows(p) * (baseOps.left.transpose() * bodyWrench));
+				result.gravity.segment(static_cast<Eigen::Index>(right) * r, p).noalias()
+					+= gp.weight * (z1.topRows(p) * (baseOps.right.transpose() * bodyWrench));
 			}
-			if (includeAd)
-				generalized.noalias() -= adSE3(eta).transpose() * (M6 * eta);
-
-			const Eigen::Index r = rodDofCount();
-			result.segment(static_cast<Eigen::Index>(left) * r, r).noalias() += gp.weight * (zLeft * generalized);
-			result.segment(static_cast<Eigen::Index>(right) * r, r).noalias() += gp.weight * (zRight * generalized);
 		}
 	}
 
 	template<typename SectionStrains>
-	Eigen::VectorXd assembleConvectiveParallel(const SectionStrains &q,
-											   const StartPoses &starts,
-											   const std::vector<StripAssemblyContext> &stripContexts,
-											   const std::vector<StripVelocityContext> &velocityContexts,
-											   const Mat6d &M6) const
+	ForceTerms assembleForceTerms(const SectionStrains &q,
+								 const StartPoses &starts,
+								 const std::vector<StripAssemblyContext> &stripContexts,
+								 const VelocityContext *velocityContext,
+								 const Vec3d *spatialGravity,
+								 const Mat6d &M6) const
 	{
+		if (!shouldUseParallelAssembly()) {
+			ForceTerms result = makeEmptyForceTerms();
+			addForceTermsRange(result, q, starts, stripContexts, velocityContext,
+				spatialGravity, M6, 0, gaussPoints.size());
+			return result;
+		}
+
 		const unsigned int threadCount = assemblyThreadCount();
 		const std::size_t n = gaussPoints.size();
 		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
-		std::vector<std::future<Eigen::VectorXd>> futures;
-		futures.reserve(threadCount);
-
-		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
-			const std::size_t end = std::min(n, begin + chunkSize);
-			futures.emplace_back(std::async(std::launch::async,
-												[this, &q, &starts, &stripContexts, &velocityContexts, &M6, begin, end]() {
-													Eigen::VectorXd local = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
-													addConvectiveRange(local, q, starts, stripContexts, velocityContexts, M6, begin, end);
-												return local;
-											}));
-		}
-
-		Eigen::VectorXd result = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
-		for (auto &future : futures)
-			result.noalias() += future.get();
-		return result;
-	}
-
-	template<typename SectionStrains>
-	void addGravityRange(Eigen::VectorXd &result,
-						 const SectionStrains &q,
-						 const StartPoses &starts,
-						 const std::vector<StripAssemblyContext> &stripContexts,
-						 const Vec3d &spatialGravity,
-						 const std::size_t begin,
-						 const std::size_t end) const
-	{
-		const Vec6d massDiag = areaInertiaDiagonal();
-		for (std::size_t gpIndex = begin; gpIndex < end; ++gpIndex) {
-			const auto &gp = gaussPoints[gpIndex];
-			const auto [left, right] = stripPair(gp.strip);
-			const StripAssemblyContext &context = stripContexts[gp.strip];
-			if (!context.firstCompactLeft || !context.firstCompactRight)
-				continue;
-			const MatX6d z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
-			const MatX6d z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
-			const TransverseOperators ops = transverseOperatorsAt(q, starts, gp);
-			const MatX6d zLeft = z0 * ops.left.transpose();
-			const MatX6d zRight = z1 * ops.right.transpose();
-
-			const Transform pose = shellPose(q, starts, gp);
-			Vec6d bodyAcceleration = Vec6d::Zero();
-			bodyAcceleration.template segment<3>(3) = pose.R.transpose() * spatialGravity;
-			const Vec6d bodyWrench = massDiag.asDiagonal() * bodyAcceleration;
-			const Eigen::Index r = rodDofCount();
-			result.segment(static_cast<Eigen::Index>(left) * r, r).noalias() += gp.weight * (zLeft * bodyWrench);
-			result.segment(static_cast<Eigen::Index>(right) * r, r).noalias() += gp.weight * (zRight * bodyWrench);
-		}
-	}
-
-	template<typename SectionStrains>
-	Eigen::VectorXd assembleGravityParallel(
-			const SectionStrains &q,
-			const StartPoses &starts,
-			const std::vector<StripAssemblyContext> &stripContexts,
-			const Vec3d &spatialGravity) const
-	{
-		const unsigned int threadCount = assemblyThreadCount();
-		const std::size_t n = gaussPoints.size();
-		const std::size_t chunkSize = (n + threadCount - 1) / threadCount;
-		std::vector<std::future<Eigen::VectorXd>> futures;
+		std::vector<std::future<ForceTerms>> futures;
 		futures.reserve(threadCount);
 		for (std::size_t begin = 0; begin < n; begin += chunkSize) {
 			const std::size_t end = std::min(n, begin + chunkSize);
 			futures.emplace_back(std::async(
-					std::launch::async,
-					[this, &q, &starts, &stripContexts, &spatialGravity, begin, end]() {
-						Eigen::VectorXd local = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
-						addGravityRange(local, q, starts, stripContexts, spatialGravity, begin, end);
-						return local;
-					}));
+				std::launch::async,
+				[this, &q, &starts, &stripContexts, velocityContext, spatialGravity, &M6, begin, end]() {
+					ForceTerms local = makeEmptyForceTerms();
+					addForceTermsRange(local, q, starts, stripContexts, velocityContext,
+						spatialGravity, M6, begin, end);
+					return local;
+				}));
 		}
-		Eigen::VectorXd result = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(qSize()));
-		for (auto &future : futures)
-			result.noalias() += future.get();
+		ForceTerms result = makeEmptyForceTerms();
+		for (auto &future : futures) {
+			ForceTerms local = future.get();
+			result.convective.noalias() += local.convective;
+			result.gravity.noalias() += local.gravity;
+		}
 		return result;
 	}
 
@@ -221,10 +167,8 @@
 		const StartPoses starts = rodStartPoses(q, rodBases, rodXNodes);
 		prepareTransverseCache(x, q, starts);
 		const auto &stripContexts = stripContextsCached(x, q);
-		if (shouldUseParallelAssembly())
-			return assembleGravityParallel(q, starts, stripContexts, spatialGravity);
-		addGravityRange(result, q, starts, stripContexts, spatialGravity, 0, gaussPoints.size());
-		return result;
+		return assembleForceTerms(q, starts, stripContexts, nullptr,
+			&spatialGravity, areaInertiaMatrix()).gravity;
 	}
 
 	double consistentGravityPotential(const VecCoord &x, const Vec3d &spatialGravity) const
@@ -274,11 +218,12 @@
 			const StripAssemblyContext &context = stripContexts[gp.strip];
 			if (!context.firstCompactLeft || !context.firstCompactRight)
 				continue;
-			const MatX6d z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
-			const MatX6d z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
+			const MatX6d &z0 = zetaRodAtGauss(q, left, gp, *context.firstCompactLeft);
+			const MatX6d &z1 = zetaRodAtGauss(q, right, gp, *context.firstCompactRight);
 			const TransverseOperators ops = transverseOperatorsAt(q, starts, gp);
-			MatX6d zLeft = z0 * ops.left.transpose();
-			MatX6d zRight = z1 * ops.right.transpose();
+			const Eigen::Index p = static_cast<Eigen::Index>(6 * (gp.section + 1));
+			MatX6d zLeft = z0.topRows(p) * ops.left.transpose();
+			MatX6d zRight = z1.topRows(p) * ops.right.transpose();
 			MatX6d wLeft = zLeft;
 			MatX6d wRight = zRight;
 			for (int c = 0; c < 6; ++c) {
@@ -286,9 +231,9 @@
 				wLeft.col(c) *= scale;
 				wRight.col(c) *= scale;
 			}
-			blocks.self[left].noalias() += zLeft * wLeft.transpose();
-			blocks.self[right].noalias() += zRight * wRight.transpose();
-			blocks.cross[gp.strip].noalias() += zLeft * wRight.transpose();
+			blocks.self[left].topLeftCorner(p, p).noalias() += zLeft * wLeft.transpose();
+			blocks.self[right].topLeftCorner(p, p).noalias() += zRight * wRight.transpose();
+			blocks.cross[gp.strip].topLeftCorner(p, p).noalias() += zLeft * wRight.transpose();
 		}
 	}
 

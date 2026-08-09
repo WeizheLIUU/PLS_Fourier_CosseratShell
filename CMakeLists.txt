@@ -9,7 +9,8 @@ find_package(Sofa.Config REQUIRED)
 sofa_find_package(Sofa.Component.Constraint.Lagrangian.Model REQUIRED)
 sofa_find_package(Sofa.Component.StateContainer REQUIRED)
 sofa_find_package(Sofa.Component.Mapping.NonLinear REQUIRED)
-sofa_find_package(Sofa.GL QUIET)
+sofa_find_package(Sofa.Component.LinearSystem REQUIRED)
+sofa_find_package(Sofa.GL REQUIRED)
 sofa_find_package(Sofa.Component.Topology.Container.Dynamic REQUIRED)
 
 sofa_find_package(STLIB QUIET)
@@ -61,6 +62,7 @@ set(HEADER_FILES
   ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.inl
   ${SRC_ROOT_DIR}/mapping/ShellFrameMapping.h
   ${SRC_ROOT_DIR}/mapping/ShellFrameMapping.inl
+  ${SRC_ROOT_DIR}/linearsystem/CosseratMatrixLinearSystem.h
   ${SRC_ROOT_DIR}/mapping/BaseCosseratMapping.h
   ${SRC_ROOT_DIR}/mapping/BaseCosseratMapping.inl
   ${SRC_ROOT_DIR}/mapping/DiscreteCosseratMapping.h
@@ -108,6 +110,7 @@ set(SOURCE_FILES
     ${SRC_ROOT_DIR}/mapping/RodCenterlineMapping.cpp
     ${SRC_ROOT_DIR}/mapping/ShellGaussPointMapping.cpp
     ${SRC_ROOT_DIR}/mapping/ShellFrameMapping.cpp
+    ${SRC_ROOT_DIR}/linearsystem/CosseratMatrixLinearSystem.cpp
 
     ${SRC_ROOT_DIR}/mapping/DiscreteCosseratMapping.cpp
     # ${SRC_ROOT_DIR}/mapping/DiscreteDynamicCosseratMapping.cpp
@@ -165,14 +168,50 @@ target_link_libraries(${PROJECT_NAME}
     Sofa.Component.Constraint.Lagrangian.Model
     Sofa.Component.StateContainer
     Sofa.Component.Mapping.NonLinear
+    Sofa.Component.LinearSystem
     Sofa.GL
     Sofa.Component.Topology.Container.Dynamic
 )
 
-
-if(Sofa.GL_FOUND)
-  target_link_libraries(${PROJECT_NAME} Sofa.GL)
+# Tight Inclusion expects a wrapper introduced by newer spdlog releases. Keep
+# the system spdlog used by ROS 2 and provide only the missing forwarding header.
+if(TARGET tight_inclusion)
+  target_include_directories(tight_inclusion PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/compat"
+  )
 endif()
+
+option(COSSERAT_ENABLE_STRICT_WARNINGS "Enable additional compiler warnings for Cosserat" ON)
+if(COSSERAT_ENABLE_STRICT_WARNINGS)
+  if(MSVC)
+    target_compile_options(${PROJECT_NAME} PRIVATE /W4)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endif()
+
+set(COSSERAT_CLANG_FORMAT_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fast/ShellFrameMappingConsistencyTest.cpp
+)
+find_program(COSSERAT_CLANG_FORMAT_EXECUTABLE NAMES clang-format)
+if(COSSERAT_CLANG_FORMAT_EXECUTABLE)
+  add_custom_target(Cosserat_format
+    COMMAND ${COSSERAT_CLANG_FORMAT_EXECUTABLE} -i ${COSSERAT_CLANG_FORMAT_FILES}
+    COMMENT "Formatting audited Cosserat C++ sources"
+    VERBATIM
+  )
+  add_custom_target(Cosserat_format_check
+    COMMAND ${CMAKE_COMMAND}
+      -DCLANG_FORMAT_EXECUTABLE=${COSSERAT_CLANG_FORMAT_EXECUTABLE}
+      "-DFORMAT_FILES=${COSSERAT_CLANG_FORMAT_FILES}"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_clang_format.cmake
+    COMMENT "Checking audited Cosserat C++ source formatting"
+    VERBATIM
+  )
+else()
+  message(STATUS "clang-format not found; Cosserat format targets are unavailable")
+endif()
+
 
 if(SoftRobots_FOUND)
   target_link_libraries(${PROJECT_NAME} SoftRobots)
@@ -196,20 +235,41 @@ sofa_create_package_with_targets(
 
 
 # Tests
-# If SOFA_BUILD_TESTS exists and is OFF, then these tests will be auto-disabled
-
-cmake_dependent_option(COSSERAT_BUILD_TESTS "Compile the tests" ON "SOFA_BUILD_TESTS OR NOT DEFINED SOFA_BUILD_TESTS" OFF)
+set(_cosserat_build_tests_default ON)
+if(DEFINED SOFA_BUILD_TESTS AND NOT SOFA_BUILD_TESTS)
+  set(_cosserat_build_tests_default OFF)
+endif()
+option(COSSERAT_BUILD_TESTS "Build the fast and regression Cosserat tests" ${_cosserat_build_tests_default})
+option(COSSERAT_BUILD_EXTENDED_TESTS "Build legacy and research-oriented Cosserat tests" OFF)
 if(COSSERAT_BUILD_TESTS)
   message(STATUS "Building Cosserat tests")
   enable_testing()
-
-  # Tests for liegroups are in their own directory
-  add_subdirectory(src/liegroups/Tests)
   add_subdirectory(tests)
-
+  add_custom_target(Cosserat_fast_tests
+    COMMAND ${CMAKE_CTEST_COMMAND}
+      --test-dir ${CMAKE_CURRENT_BINARY_DIR}/tests
+      --label-regex fast
+      --output-on-failure
+    DEPENDS Cosserat_fast_cpp_tests
+    USES_TERMINAL
+  )
+  add_custom_target(Cosserat_regression_tests
+    COMMAND ${CMAKE_CTEST_COMMAND}
+      --test-dir ${CMAKE_CURRENT_BINARY_DIR}/tests
+      --label-regex regression
+      --output-on-failure
+    DEPENDS Cosserat
+    USES_TERMINAL
+  )
+  if(TARGET runSofa)
+    add_dependencies(Cosserat_fast_tests runSofa)
+    add_dependencies(Cosserat_regression_tests runSofa)
+  endif()
+  if(COSSERAT_BUILD_EXTENDED_TESTS)
+    add_subdirectory(src/liegroups/Tests)
+  endif()
 else()
-  message(STATUS "Cosserat tests will be disabled")
-
+  message(STATUS "Cosserat tests are disabled (enable with -DCOSSERAT_BUILD_TESTS=ON)")
 endif()
 
 # Benchmarks

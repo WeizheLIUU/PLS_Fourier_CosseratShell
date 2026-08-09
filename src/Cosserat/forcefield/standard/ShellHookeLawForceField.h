@@ -110,8 +110,6 @@ protected:
 	sofa::Data<bool> d_baseFrameStatesAreIndependent;
 	sofa::Data<bool> d_assembleBaseFrameForces;
 	sofa::Data<bool> d_assembleBaseFrameTangent;
-	sofa::Data<Real> d_tipClampStiffness;
-	sofa::Data<Real> d_tipClampAngularStiffness;
 	sofa::SingleLink<ShellHookeLawForceField<DataTypes>, DrawFrameState,
 					 sofa::BaseLink::FLAG_STOREPATH | sofa::BaseLink::FLAG_STRONGLINK>
 		l_drawFrameState;

@@ -62,7 +62,7 @@ python3 external/Cosserat/cosserat_shell/benchmark/plot_benchmark_figures_4_8.py
 
 ### Slit Annular Plate
 
-![Slit annular plate benchmark](../benchmark/benchmark_outputs/slit_annular_plate/Figure_4b_slit_annular_plate_collision2_comparison.png)
+![Slit annular plate benchmark](../benchmark/benchmark_outputs/slit_annular_plate/slit_annular_plate_sze_comparison.png)
 
 
 ```text

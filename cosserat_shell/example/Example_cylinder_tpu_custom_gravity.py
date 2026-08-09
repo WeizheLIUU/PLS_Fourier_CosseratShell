@@ -401,7 +401,6 @@ def createScene(root):
         samplesPerStrip=GEOMETRY.samples_per_strip,
         samplesPerSection=GEOMETRY.samples_per_section,
         closed=True,
-        drawShell=False,
     )
     visual = surface.addChild("visual")
     visual.addObject(

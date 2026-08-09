@@ -20,7 +20,7 @@ Cosserat shell implementation.
 | Cantilever end moment | [`Example_benchmark_cantilever_end_moment.py`](../benchmark/Example_benchmark_cantilever_end_moment.py) | [`cantilever_end_moment_sze_comparison.png`](../benchmark/benchmark_outputs/cantilever_end_moment/cantilever_end_moment_sze_comparison.png) |
 | Cantilever end shear | [`Example_benchmark_cantilever_end_shear.py`](../benchmark/Example_benchmark_cantilever_end_shear.py) | [`cantilever_end_shear_sze_comparison.png`](../benchmark/benchmark_outputs/cantilever_end_shear/cantilever_end_shear_sze_comparison.png) |
 | Pinched semi-cylinder | [`Example_benchmark_pinched_semi_cylinder.py`](../benchmark/Example_benchmark_pinched_semi_cylinder.py) | [`Figure_8b_pinched_semi_cylinder.png`](../benchmark/benchmark_outputs/pinched_semi_cylinder/Figure_8b_pinched_semi_cylinder.png) |
-| Slit annular plate | [`Example_benchmark_slit_annular_plate.py`](../benchmark/Example_benchmark_slit_annular_plate.py) | [`Figure_4b_slit_annular_plate_collision2_comparison.png`](../benchmark/benchmark_outputs/slit_annular_plate/Figure_4b_slit_annular_plate_collision2_comparison.png) |
+| Slit annular plate | [`Example_benchmark_slit_annular_plate.py`](../benchmark/Example_benchmark_slit_annular_plate.py) | [`slit_annular_plate_sze_comparison.png`](../benchmark/benchmark_outputs/slit_annular_plate/slit_annular_plate_sze_comparison.png) |
 | Dynamics performance | [`run_dynamics_performance.py`](../benchmark/run_dynamics_performance.py) | 1200-step average timing |
 
 ### Cantilever Moment
@@ -37,7 +37,7 @@ Cosserat shell implementation.
 
 ### Slit Annular Plate
 
-![Slit annular plate](../benchmark/benchmark_outputs/slit_annular_plate/Figure_4b_slit_annular_plate_collision2_comparison.png)
+![Slit annular plate](../benchmark/benchmark_outputs/slit_annular_plate/slit_annular_plate_sze_comparison.png)
 
 ### Shell Visual Evidence
 

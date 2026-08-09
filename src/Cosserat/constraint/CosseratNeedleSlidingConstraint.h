@@ -32,14 +32,14 @@
 
 #include <sofa/defaulttype/VecTypes.h>
 #include <sofa/helper/OptionsGroup.h>
-#include <sofa/core/behavior/Constraint.h>
+#include <sofa/core/behavior/LagrangianConstraint.h>
 
 namespace sofa::component::constraintset
 {
 
     using sofa::core::ConstraintParams;
     using sofa::core::VecCoordId;
-    using sofa::core::behavior::Constraint;
+    using sofa::core::behavior::LagrangianConstraint;
     using sofa::core::objectmodel::Data;
     using sofa::core::visual::VisualParams;
     using sofa::helper::ReadAccessor;
@@ -50,10 +50,10 @@ namespace sofa::component::constraintset
      * This class contains common implementation of cable constraints
      */
     template <class DataTypes>
-    class CosseratNeedleSlidingConstraint : public Constraint<DataTypes>
+    class CosseratNeedleSlidingConstraint : public LagrangianConstraint<DataTypes>
     {
     public:
-        SOFA_CLASS(SOFA_TEMPLATE(CosseratNeedleSlidingConstraint, DataTypes), SOFA_TEMPLATE(Constraint, DataTypes));
+        SOFA_CLASS(SOFA_TEMPLATE(CosseratNeedleSlidingConstraint, DataTypes), SOFA_TEMPLATE(LagrangianConstraint, DataTypes));
         typedef typename DataTypes::VecCoord VecCoord;
         typedef typename DataTypes::VecDeriv VecDeriv;
         typedef typename DataTypes::Coord Coord;
@@ -130,11 +130,11 @@ namespace sofa::component::constraintset
         /// Bring inherited attributes and function in the current lookup context.
         /// otherwise any access to the base::attribute would require
         /// the "this->" approach.
-        using Constraint<DataTypes>::d_componentState;
+        using LagrangianConstraint<DataTypes>::d_componentState;
         ////////////////////////////////////////////////////////////////////////////
         /// \brief internalInit
         unsigned m_nbLines{} ;
-        using Constraint<DataTypes>::d_constraintIndex;
+        using LagrangianConstraint<DataTypes>::d_constraintIndex;
 
         void internalInit();
     };
