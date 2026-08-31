@@ -161,24 +161,33 @@ namespace Cosserat::mapping {
 			return;
 		}
         
-        //Get base config g(0)
-		const auto &base_rigid = rigidBase[baseIndex];
-		Vector3 base_trans(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
-
-		// Convert SOFA quaternion to Eigen quaternion (SOFA: x,y,z,w; Eigen: w,x,y,z)
-		const auto &base_sofa_quat = base_rigid.getOrientation();
-		Eigen::Quaternion<double> base_rot(base_sofa_quat[3], base_sofa_quat[0], base_sofa_quat[1], base_sofa_quat[2]);
-		const auto &baseLocalPose = d_baseLocalPose.getValue();
-		if (baseLocalPose.size() >= 7) {
-			const Vector3 local_trans(baseLocalPose[0], baseLocalPose[1], baseLocalPose[2]);
-			const Eigen::Quaternion<double> local_rot(
-				baseLocalPose[6], baseLocalPose[3], baseLocalPose[4], baseLocalPose[5]);
-			base_trans += base_rot * local_trans;
-			base_rot = (base_rot * local_rot).normalized();
+		// With an explicit base frame, FramesMO[0] is the actual free base.
+		// input2 is used only by the compact, separate-base layout.
+		SE3Types g_base;
+		if (d_useExplicitBaseFrame.getValue()) {
+			const auto &baseFrame = framePositions[0];
+			const Vector3 translation(baseFrame.getCenter()[0], baseFrame.getCenter()[1], baseFrame.getCenter()[2]);
+			const auto &quat = baseFrame.getOrientation();
+			g_base = SE3Types(SE3Types::SO3Type(Eigen::Quaternion<double>(quat[3], quat[0], quat[1], quat[2])), translation);
+		} else {
+			if (baseIndex >= rigidBase.size()) {
+				dataVecOutPos[0]->endEdit();
+				return;
+			}
+			const auto &baseRigid = rigidBase[baseIndex];
+			Vector3 translation(baseRigid.getCenter()[0], baseRigid.getCenter()[1], baseRigid.getCenter()[2]);
+			const auto &quat = baseRigid.getOrientation();
+			Eigen::Quaternion<double> rotation(quat[3], quat[0], quat[1], quat[2]);
+			const auto &baseLocalPose = d_baseLocalPose.getValue();
+			if (baseLocalPose.size() >= 7) {
+				const Vector3 localTranslation(baseLocalPose[0], baseLocalPose[1], baseLocalPose[2]);
+				const Eigen::Quaternion<double> localRotation(
+					baseLocalPose[6], baseLocalPose[3], baseLocalPose[4], baseLocalPose[5]);
+				translation += rotation * localTranslation;
+				rotation = (rotation * localRotation).normalized();
+			}
+			g_base = SE3Types(SE3Types::SO3Type(rotation), translation);
 		}
-
-		// Create SE3 transformation
-		SE3Types g_base(SE3Types::SO3Type(base_rot), base_trans);
 
         // g(X) = g(L_{n-1})*exp((X-L_{n-1})*strain_n)
         // for each frame (except the base frame), compute  g(L_{n-1}).inverse * g(X) = g_rel
@@ -467,7 +476,11 @@ namespace Cosserat::mapping {
 		
 
 			//Projection (global -> local)
-			if (i == 0) {
+			if (i == 0 && !d_useExplicitBaseFrame.getValue()) {
+				if (base_index >= rigidBase.size() || base_index >= base_vel.size()) {
+					dataVecOutVel[0]->endEdit();
+					return;
+				}
 				const auto &base_rigid = rigidBase[base_index];
 				Vector3 base_trans(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
 				const auto &base_quat = base_rigid.getOrientation();
@@ -549,7 +562,8 @@ namespace Cosserat::mapping {
 
 
 		const sofa::VecDeriv_t<Out> &strainForces = dataVecInForce[0]->getValue();
-		const bool sameForceData =
+		const bool sameForceData = d_useExplicitBaseFrame.getValue()
+				||
 				static_cast<const void *>(dataVecOut1Force[0])
 				== static_cast<const void *>(dataVecOut2Force[0]);
 		sofa::VecDeriv_t<In1> &frameForces = *dataVecOut1Force[0]->beginEdit();
@@ -652,7 +666,13 @@ namespace Cosserat::mapping {
 			SE3Types ga;
 			Vector3 base_offset_world = Vector3::Zero();
 			bool has_base_local_pose = false;
-			if (i == 0) {
+			if (i == 0 && !d_useExplicitBaseFrame.getValue()) {
+				if (baseIndex >= rigidBase.size()) {
+					dataVecOut1Force[0]->endEdit();
+					if (!sameForceData)
+						dataVecOut2Force[0]->endEdit();
+					return;
+				}
 				const auto &base_rigid = rigidBase[baseIndex];
 				Vector3 base_trans(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
 				const auto &base_quat = base_rigid.getOrientation();
@@ -694,7 +714,9 @@ namespace Cosserat::mapping {
 
 			for(int k=0; k<6; k++){
 				if (i == 0) {
-					if (sameForceData)
+					if (d_useExplicitBaseFrame.getValue())
+						frameForces[0][k] += fa_global[k];
+					else if (sameForceData)
 						frameForces[baseIndex][k] += fa_parent[k];
 					else
 						(*baseForces)[baseIndex][k] += fa_parent[k];
@@ -741,7 +763,8 @@ namespace Cosserat::mapping {
 
 		
 		// Prepare input and output data matrices
-		const bool sameConstraintData =
+		const bool sameConstraintData = d_useExplicitBaseFrame.getValue()
+				||
 				static_cast<const void *>(dataMatOut1Const[0])
 				== static_cast<const void *>(dataMatOut2Const[0]);
 		sofa::MatrixDeriv_t<In1> &out1 = *dataMatOut1Const[0]->beginEdit(); // frames
@@ -819,7 +842,17 @@ namespace Cosserat::mapping {
 				Vector3 base_offset_world = Vector3::Zero();
 				bool has_base_local_pose = false;
 				if (strainIndex == 0) {
-					const auto& base_rigid = rigidBase[baseIndex];
+					if (d_useExplicitBaseFrame.getValue()) {
+						const auto &baseFrame = framePositions[0];
+						const Vector3 translation(baseFrame.getCenter()[0], baseFrame.getCenter()[1], baseFrame.getCenter()[2]);
+						const auto &quat = baseFrame.getOrientation();
+						ga = SE3Types(SE3Types::SO3Type(Eigen::Quaternion<double>(quat[3], quat[0], quat[1], quat[2])), translation);
+					} else {
+						if (baseIndex >= rigidBase.size()) {
+							colIt++;
+							continue;
+						}
+						const auto& base_rigid = rigidBase[baseIndex];
 					Vector3 trans_a(base_rigid.getCenter()[0], base_rigid.getCenter()[1], base_rigid.getCenter()[2]);
 					const auto &quat_a = base_rigid.getOrientation();
 					Eigen::Quaternion<double> rot_a(quat_a[3], quat_a[0], quat_a[1], quat_a[2]);
@@ -834,6 +867,7 @@ namespace Cosserat::mapping {
 						rot_a = (rot_a * local_rot).normalized();
 					}
 					ga = SE3Types(SE3Types::SO3Type(rot_a), trans_a);
+					}
 				} else {
 					const auto& frame_a = framePositions[strainIndex - 1 + frameOffset];
 					Vector3 trans_a(frame_a.getCenter()[0], frame_a.getCenter()[1], frame_a.getCenter()[2]);
@@ -873,7 +907,9 @@ namespace Cosserat::mapping {
 				}
 				
 				if (strainIndex == 0) {
-					if (sameConstraintData)
+					if (d_useExplicitBaseFrame.getValue())
+						o1.addCol(0, fa_vec);
+					else if (sameConstraintData)
 						o1.addCol(baseIndex, fa_vec); // Impact on frame 0 when input2 aliases input1.
 					else
 						o2.addCol(baseIndex, fa_vec); // Impact sur base input
