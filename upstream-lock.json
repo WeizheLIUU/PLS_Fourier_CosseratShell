@@ -1,0 +1,43 @@
+{
+  "sofa_version": "26.06.00",
+  "modify_upstream": false,
+  "build_directory": "build_26.06",
+  "repositories": [
+    {
+      "name": "SOFA",
+      "path": "upstream/sofa-v26.06.00",
+      "tag": "v26.06.00",
+      "commit": "7c18e95d5c5f2839079892c69e7d89a313c79603",
+      "url": "https://github.com/sofa-framework/sofa.git"
+    },
+    {
+      "name": "SofaPython3",
+      "path": "upstream/SofaPython3-v26.06",
+      "commit": "727ce05f6956369a04f67e3f98da73de33f37a4a",
+      "branch": "v26.06",
+      "url": "https://github.com/sofa-framework/SofaPython3.git"
+    },
+    {
+      "name": "SoftRobots",
+      "path": "upstream/SoftRobots-v26.06",
+      "commit": "a90daf240cce8d159fc2a6493f7808b86c99d857",
+      "branch": "v26.06",
+      "url": "https://github.com/SofaDefrost/SoftRobots.git"
+    },
+    {
+      "name": "SofaGLFW",
+      "path": "upstream/SofaGLFW-v26.06",
+      "commit": "270bdce0df7dc75f3ef8dd3df7afd7b939bfc786",
+      "branch": "v26.06",
+      "url": "https://github.com/sofa-framework/SofaGLFW.git"
+    },
+    {
+      "name": "Sofa.Qt",
+      "path": "upstream/Sofa.Qt-08dc281",
+      "commit": "08dc281c2477016dfb3e3dd38813c184bcdb1aad",
+      "branch": "master",
+      "url": "https://github.com/sofa-framework/Sofa.Qt.git",
+      "note": "Pinned official commit used by sofa2; rebuilt against SOFA 26.06.00. No v26.06 branch was advertised by origin during this audit."
+    }
+  ]
+}

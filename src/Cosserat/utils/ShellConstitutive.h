@@ -18,7 +18,11 @@ inline Mat12d makeShellMaterialMatrix(const double youngModulus,
 									  const double thickness,
 									  const double shearCorrection,
 									  const double drillingCorrection,
-									  std::string constitutiveModel = "legacy")
+									  std::string constitutiveModel = "legacy",
+									  const double membraneStiffnessScale = 1.0,
+									  const double bendingStiffnessScale = 1.0,
+									  const double shearStiffnessScale = 1.0,
+									  const double drillingStiffnessScale = 1.0)
 {
 	std::transform(constitutiveModel.begin(), constitutiveModel.end(), constitutiveModel.begin(),
 				   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -34,22 +38,26 @@ inline Mat12d makeShellMaterialMatrix(const double youngModulus,
 	membrane.diagonal() << 1.0, 1.0, 0.5 * (1.0 - poissonRatio),
 		(sixParameter ? 0.5 * (1.0 - poissonRatio)
 					  : drillingCorrection * 0.5 * (1.0 - poissonRatio));
-	membrane *= membraneScale;
-	membrane(0, 1) = membrane(1, 0) = membraneScale * poissonRatio;
+	membrane *= membraneScale * std::max(0.0, membraneStiffnessScale);
+	membrane(0, 1) = membrane(1, 0) = membraneScale * poissonRatio
+		* std::max(0.0, membraneStiffnessScale);
 
 	Eigen::Matrix<double, 4, 4> bending = Eigen::Matrix<double, 4, 4>::Zero();
 	bending.diagonal() << 1.0, 1.0, 0.5 * (1.0 - poissonRatio),
 		(sixParameter ? 0.5 * (1.0 - poissonRatio)
 					  : drillingCorrection * 0.5 * (1.0 - poissonRatio));
-	bending *= bendingScale;
-	bending(0, 1) = bending(1, 0) = bendingScale * poissonRatio;
+	bending *= bendingScale * std::max(0.0, bendingStiffnessScale);
+	bending(0, 1) = bending(1, 0) = bendingScale * poissonRatio
+		* std::max(0.0, bendingStiffnessScale);
 
 	const double shearScale = sixParameter
 		? shearCorrection * membraneScale * (1.0 - poissonRatio)
 		: shearCorrection * shearModulus * thickness;
-	const Eigen::Matrix2d shear = shearScale * Eigen::Matrix2d::Identity();
+	const Eigen::Matrix2d shear = shearScale * std::max(0.0, shearStiffnessScale)
+		* Eigen::Matrix2d::Identity();
 	const Eigen::Matrix2d drilling = drillingCorrection * bendingScale * (1.0 - poissonRatio)
-								 * Eigen::Matrix2d::Identity();
+									 * std::max(0.0, drillingStiffnessScale)
+									 * Eigen::Matrix2d::Identity();
 
 	Eigen::Matrix<double, 4, 12> membraneSelector = Eigen::Matrix<double, 4, 12>::Zero();
 	membraneSelector(0, 3) = 1.0;

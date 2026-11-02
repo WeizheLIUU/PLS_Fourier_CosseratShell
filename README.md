@@ -1,184 +1,302 @@
-# Cosserat Shell 
+# Cosserat Shell
 
-This repository contains a rod-based Cosserat shell implementation.
-The shell is assembled from several Cosserat rods arranged along the transverse
-direction. Each rod is represented by `Rigid3d` frames and piecewise-constant
-Cosserat strain states. Adjacent rods define shell strips, which are integrated
-at shell Gauss points.
+Compatible Cosserat shells via longitudinal PLS and transverse Fourier strain
+parameterization, with Maurer–Cartan-compatible reconstruction of the transverse
+strain. The plugin provides SOFA force fields, mappings, inertia and a Cholesky
+linear solver, with tendon-driven fish-tail examples.
 
-The implementation supports open plates, custom rod layouts, semi-cylinders,
-and closed cylindrical shells. It provides analytical geometry, force, mass,
-mapping, gravity, collision, and visualization components for SOFA scenes.
+## Build
 
+Use **SOFA 26.06**, matching **SofaPython3**, **SoftRobots** and **Sofa.Qt**.
+Place this repository at `ext/CosseratShell` inside your SOFA workspace.
+The commands below are relative to that workspace root and use `build_26.06`
+as the build-directory name. 
+The build requires C++20 and CMake 3.22 or newer. Configure in CMake-GUI:
 
-![Shell deformation field](cosserat_shell/doc/figures/deformation.png)
-
-## Repository Layout
-
-```text
-Cosserat/
-├── src/Cosserat/       C++ SOFA plugin implementation
-├── cosserat_shell/     Complete Cosserat shell Python package and docs
-│   ├── shell_scene/    Shared Python scene library
-│   ├── example/        Directly runnable shell scenes
-│   ├── benchmark/      Benchmark scenes, runners, plots, and outputs
-│   ├── getting_started/ Minimal shell tutorials
-│   └── doc/            Validation and benchmark documentation
-├── scripts/             Cable and standalone utilities
-├── examples/            Existing rod and Lie-group examples
-└── tests/               Plugin and Python tests
-```
-
-## Shell Components
-
-- `ShellHookeLawForceField`: shell elastic energy, internal force, and tangent
-  assembly at Gauss points.
-- `CosseratMass`: configuration-dependent shell mass, inertia, consistent
-  gravity, and convective inertia contributions.
-- `Frames2StrainCosseratMapping`: analytical frame-to-strain conversion.
-- `Strain2RigidCosseratMapping`: strain-to-frame rod reconstruction.
-- `ShellFrameMapping`: frame-based surface interpolation for open and custom
-  shell layouts.
-- `ShellGaussPointMapping`: shell surface reconstruction from shell states.
-- Shell collision mappings and collision helpers for triangle, line, and point
-  collision models.
-
-The shell does not use `BeamHookeLawForceField` as its constitutive model. The
-rod frames provide the mechanical state, while shell energy and inertia are
-assembled from the interpolated strip kinematics.
-
-## Run an Example
-
-Use the SOFA binary from the build directory:
-
-```bash
-cd /home/weizliu/sofa3/build
-./bin/runSofa ../external/Cosserat/cosserat_shell/example/Example_plate_gravity.py
-```
-
-Other useful scenes include:
+1. Select the SOFA source and a separate build directory.
+2. Add the absolute path to this plugin to `SOFA_EXTERNAL_DIRECTORIES`.
+3. Enable SofaPython3, SoftRobots and the native Qt GUI; Configure and Generate.
+4. Build with Ninja. From the workspace root:
 
 ```text
-cosserat_shell/example/Example_cylinder_gravity.py
-cosserat_shell/example/Example_cylinder_twist.py
-cosserat_shell/example/Example_plate_wings.py
-cosserat_shell/example/Example_plate_sphere_with_collision.py
-cosserat_shell/example/Example_Paper_airplane_with_cable.py
-cosserat_shell/example/Example_shell_gripper_with_cable.py
-cosserat_shell/example/Example_vine_robot.py
+ninja -C build_26.06
 ```
 
-## Run a Benchmark
+The plugin and shared library are named **CosseratShell**. Python dependencies
+are listed in [requirements.txt](requirements.txt). LP64 BLAS/LAPACK is optional;
+Eigen supplies the same Cholesky algorithm when LAPACK is unavailable. Reconfigure
+and compile on a new computer rather than copying an existing build directory.
 
-```bash
-cd /home/weizliu/sofa3/build
-./bin/runSofa ../external/Cosserat/cosserat_shell/benchmark/Example_benchmark_cantilever_end_moment.py
-```
+## Run
 
-Benchmark scripts and their saved data are located in `cosserat_shell/benchmark/`. The
-dynamic/static plate-gravity comparison can be reproduced with:
+Every example below is a complete Python scene with an explicit `createScene(root)`.
+Run its command from your SOFA workspace root. The native SOFA Qt interface opens paused;
+click **Animate** to start. Edit `PARAMETERS` at the top of the scene to change
+geometry, material, loads or discretization. All examples use **dt = 0.02 s**.
+Ordinary simulations require no ROS or connected motors.
 
-```bash
-cd /home/weizliu/sofa3
-python3 external/Cosserat/cosserat_shell/benchmark/compare_plate_gravity_dynamic_static.py
-```
+Examples have animated GIF previews linked to complete videos; the six fish-tail cases share one
+compact video. Videos show the current scenes
+solved by SOFA and rendered using its native Qt viewer. Playback is 1× except for
+the 70-second free-fish simulation, shown at 1.5×. Preview images and videos use a
+fixed view within each clip; the free-fish view follows the body.
+Orange arrows indicate applied load directions (or prescribed rotation for the
+twist example). A distributed edge load is represented by its resultant.
+Gravity uses a fixed direction indicator, separate from the deforming surface.
+The world-coordinate arrows use red for X, green for Y and blue for Z; small
+triads on the surface are the reconstructed material frames.
 
-Saved figures and JSON files are written to:
+## Plate deformations
+
+### Plate: gravity
+
+Gravity g: distributed body load (-Z). Simulated duration: 10 s.
 
 ```text
-cosserat_shell/benchmark/benchmark_outputs/
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/plate/Example_plate_gravity.py
 ```
 
-The dynamics performance benchmark runs each case in a separate `runSofa`
-process, so one scene cannot retain memory or state from another scene:
+[![Plate: gravity](docs/images/plate_gravity.gif)](videos/scenes/plate_gravity.mp4)
 
-```bash
-cd /home/weizliu/sofa3
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case plate
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case cylinder
-python3 external/Cosserat/cosserat_shell/benchmark/run_dynamics_performance.py --case complex_wing
+[Watch video](videos/scenes/plate_gravity.mp4)
+
+### Plate: bending
+
+Force F: transverse free-edge loading (-Z). Simulated duration: 10 s.
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/plate/Example_plate_bending.py
 ```
 
-Each command runs exactly 1200 steps in a separate SOFA process and reports the
-average animation-step time.
+[![Plate: bending](docs/images/plate_bending.gif)](videos/scenes/plate_bending.mp4)
 
-## Documentation
+[Watch video](videos/scenes/plate_bending.mp4)
 
-- `cosserat_shell/COSSERAT_SHELL_THEORY_AND_SOFA_IMPLEMENTATION.md`: shell kinematics,
-  constitutive law, dynamics, SOFA integration, mappings, and collision.
-- `cosserat_shell/doc/PYTHON_SCENE_API.md`: detailed scene-writing instructions,
-  mechanical-state ownership, mapping graphs, loads, collision, and component snippets.
-- `cosserat_shell/doc/SOFA_TESTING.md`: executable SOFA batch tests, benchmark commands,
-  collision diagnostics, and reproducibility records.
-- `cosserat_shell/getting_started/`: minimal tutorials for geometry, strain, energy, and
-  dynamics.
-- `cosserat_shell/doc/BENCHMARK_VALIDATION.md`: benchmark setup, reference data, and
-  comparison procedures.
-- `cosserat_shell/PROJECT_CONTEXT.md`: project-level implementation context for continued
-  development and manuscript work.
+### Plate: stretching
 
-## Build and Test
+Force F: axial free-edge loading (+X). Simulated duration: 10 s.
 
-Build the plugin from the main SOFA build directory, then verify that the
-plugin is available as `libCosserat.so`. Python scene syntax can be checked
-without launching SOFA:
-
-```bash
-find external/Cosserat/cosserat_shell/example external/Cosserat/cosserat_shell/benchmark \
-     external/Cosserat/cosserat_shell/getting_started -maxdepth 1 -type f -name '*.py' -print0 \
-  | xargs -0 python3 -m py_compile
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/plate/Example_plate_tension.py
 ```
 
-The analytical shell implementation is intended to preserve the physical
-model when changing scene resolution, visualization sampling, or solver
-settings. Benchmark results should therefore be compared using the same
-geometry, material parameters, boundary conditions, and load path.
+[![Plate: stretching](docs/images/plate_tension.gif)](videos/scenes/plate_tension.mp4)
 
-## Validation Results
+[Watch video](videos/scenes/plate_tension.mp4)
 
-The repository contains saved SOFA benchmark results. The following figures
-are generated from the scenes and plotting scripts in
-`cosserat_shell/benchmark/`.
+### Plate: corner loading
 
-### Cantilever End Moment
+Force F: localized free-corner loading (-Z). Simulated duration: 10 s.
 
-![Cantilever end-moment comparison](cosserat_shell/benchmark/benchmark_outputs/cantilever_end_moment/cantilever_end_moment_sze_comparison.png)
-
-### Cantilever End Shear
-
-![Cantilever end-shear comparison](cosserat_shell/benchmark/benchmark_outputs/cantilever_end_shear/cantilever_end_shear_sze_comparison.png)
-
-
-### Slit Annular Plate
-
-<p align="center">
-  <img src="cosserat_shell/benchmark/benchmark_outputs/slit_annular_plate/Figure_4b_slit_annular_plate_collision2_comparison.png" width="49%">
-  <img src="cosserat_shell/benchmark/benchmark_outputs/slit_annular_plate/slit.png" width="49%">
-</p>
-
-### Shell Collision Demo
-
-
-![Mapped shell collision](cosserat_shell/doc/figures/collision.png)
-
-
-
-
-
-The corresponding scene sources are:
-
-- [Basic plate gravity scene](cosserat_shell/example/Example_plate_gravity.py)
-- [Cantilever moment benchmark](cosserat_shell/benchmark/Example_benchmark_cantilever_end_moment.py)
-- [Cantilever shear benchmark](cosserat_shell/benchmark/Example_benchmark_cantilever_end_shear.py)
-- [Slit annular plate benchmark](cosserat_shell/benchmark/Example_benchmark_slit_annular_plate.py)
-- [Dynamic/static comparison runner](cosserat_shell/benchmark/compare_plate_gravity_dynamic_static.py)
-
-The Python syntax check is separate from the SOFA load test:
-
-```bash
-find external/Cosserat/cosserat_shell/example \
-     external/Cosserat/cosserat_shell/benchmark \
-     external/Cosserat/cosserat_shell/getting_started \
-     -maxdepth 1 -type f -name '*.py' -print0 \
-  | xargs -0 python3 -m py_compile
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/plate/Example_plate_corner.py
 ```
+
+[![Plate: corner loading](docs/images/plate_corner.gif)](videos/scenes/plate_corner.mp4)
+
+[Watch video](videos/scenes/plate_corner.mp4)
+
+### Plate: 180-degree twist
+
+Prescribed free-edge rotation: 0 to 180 degrees about +X. Simulated duration: 10 s.
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/plate/Example_plate_twist180.py
+```
+
+[![Plate: 180-degree twist](docs/images/plate_twist180.gif)](videos/scenes/plate_twist180.mp4)
+
+[Watch video](videos/scenes/plate_twist180.mp4)
+
+## Cylindrical shells
+
+### Cylinder: bending
+
+Force F: transverse free-end loading (+Z). Simulated duration: 10 s.
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/cylinder/Example_cylinder_bending.py
+```
+
+[![Cylinder: bending](docs/images/cylinder_bending.gif)](videos/scenes/cylinder_bending.mp4)
+
+[Watch video](videos/scenes/cylinder_bending.mp4)
+
+### Cylinder: end pinching
+
+Opposed forces F: radial pinching at the free end (+Z / -Z). Simulated duration: 10 s.
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/cylinder/Example_cylinder_pinching.py
+```
+
+[![Cylinder: end pinching](docs/images/cylinder_pinching.gif)](videos/scenes/cylinder_pinching.mp4)
+
+[Watch video](videos/scenes/cylinder_pinching.mp4)
+
+### Half-cylinder: bending
+
+Force F: transverse free-end loading (+Z). Simulated duration: 10 s.
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/cylinder/Example_half_cylinder_bending.py
+```
+
+[![Half-cylinder: bending](docs/images/half_cylinder_bending.gif)](videos/scenes/half_cylinder_bending.mp4)
+
+[Watch video](videos/scenes/half_cylinder_bending.mp4)
+
+## Fish-tail examples
+
+Upper, lower and bilateral cable actuation (top row), and three bare-shell
+loading cases (bottom row). The synchronized overview shows the first 10 s of
+each simulation at 1× speed.
+
+[![Fish-tail examples](docs/images/fish_tail.gif)](videos/scenes/fish_tail.mp4)
+
+[Watch video](videos/scenes/fish_tail.mp4)
+
+<details>
+<summary>Run a fish-tail scene</summary>
+
+Fixed fish tail: upper cables
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fixed_upper.py
+```
+
+Fixed fish tail: lower cables
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fixed_lower.py
+```
+
+Fixed fish tail: both cable pairs
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fixed_both.py
+```
+
+Bare fish tail: two corner loads
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fish_fem_validation.py
+```
+
+Bare fish tail: single corner load
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fish_fem_single_corner.py
+```
+
+Bare fish tail: opposite corner loads
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fish_fem_opposite_corners.py
+```
+
+</details>
+
+## Free swimming
+
+### Free fish: synchronized tail actuation
+
+Synchronous upper/lower cables | Green: normal drag; orange: friction; purple: opposite water force (arrow scales are separate). Simulated duration: 70 s.
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_swimming.py
+```
+
+[![Free fish: synchronized tail actuation](docs/images/fish_swimming.gif)](videos/scenes/fish_swimming.mp4)
+
+[Watch video](videos/scenes/fish_swimming.mp4)
+
+## Prototype experiments
+
+Four separate recordings show upper, lower, bilateral and independent manual tendon actuation,
+with the physical TPU tail and simulation visible together. All four clips
+play at **2.5× speed**, with the full HD frame preserved.
+
+### Upper cable actuation
+
+[![Upper cable actuation](docs/images/experiment_upper.gif)](videos/experiments/upper.mp4)
+
+### Lower cable actuation
+
+[![Lower cable actuation](docs/images/experiment_lower.gif)](videos/experiments/lower.mp4)
+
+### Bilateral cable actuation
+
+[![Bilateral cable actuation](docs/images/experiment_both.gif)](videos/experiments/both.mp4)
+
+### Independent manual tendon control
+
+[![Independent manual tendon control](docs/images/experiment_manual.gif)](videos/experiments/manual.mp4)
+
+## Interactive fish-tail control
+
+The two interactive scenes use separate ROS 2 control programs. Install ROS 2
+Humble with `rclpy` and `std_msgs`, and Tk for the GUI. The hardware driver also
+requires the Dynamixel SDK. ROS is optional for all other examples.
+
+### Simulation control GUI
+
+Start the control GUI in one terminal:
+
+```text
+python3 ext/CosseratShell/CosseratShell/hardware/ros_motor_sofa/motor_control_gui.py
+```
+
+Start its SOFA scene in another:
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fish_gui.py
+```
+
+Click **Animate**, then use **Apply Cable Travel** or **Start Oscillation** in
+the control GUI. Motor 1 controls the upper cable pair; Motor 2 the lower pair.
+This GUI mode publishes simulation inputs only and does not open a serial port.
+
+### Motor feedback
+
+With the physical setup connected and externally powered, the operator starts
+these three programs in separate terminals, in the order shown:
+
+```text
+python3 ext/CosseratShell/CosseratShell/hardware/ros_motor_sofa/run_motor_driver.py
+```
+
+```text
+python3 ext/CosseratShell/CosseratShell/hardware/ros_motor_sofa/motor_hardware_gui.py
+```
+
+```text
+./build_26.06/bin/runSofa ext/CosseratShell/CosseratShell/example/strain2frame/fish_tail/Example_fish_motor_feedback.py
+```
+
+The driver starts with torque disabled. Confirm the mechanical reference before
+enabling a motor; **Set Current as Zero** records its reference while disabled,
+whereas **Set Target to Zero** requests motion. Begin direction checks at ±1 mm.
+Existing travel limits, emergency stop and communication timeouts remain active.
+SOFA follows measured encoder feedback; starting a scene does not connect to the
+serial port, enable torque or launch the driver.
+
+Edit the effective spool radius, serial device and motor configuration in
+`CosseratShell/hardware/ros_motor_sofa/motor_config.py`. The saved zero file is
+specific to the physical assembly and must be confirmed after remounting.
+
+## Source layout
+
+- `src/Cosserat/`: SOFA components and compatible-shell/Lie-group kernels.
+- `src/Cosserat/solver/`: the Cholesky linear solver.
+- `src/Cosserat/linearsystem/`: matrix assembly and mapping projection.
+- `CosseratShell/shell_scene/`: reusable scene assembly.
+- `CosseratShell/example/strain2frame/`: the 15 simulation examples, robot helpers
+  and two ROS input scenes.
+- `CosseratShell/hardware/ros_motor_sofa/`: independent motor/GUI programs.
+- `docs/images/` and `videos/`: simulation and experimental media.
+
+`distribution_manifest.json` explicitly lists the files used for source export
+and installation. Movies are supplied as separate example media; they are not
+required to compile or run a scene. The plugin uses native SOFA integration,
+constraints and Qt controls, without changes to SOFA or dependency source.

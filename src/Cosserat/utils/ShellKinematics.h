@@ -17,6 +17,7 @@ namespace Cosserat::shell {
 
 using Vec3d = Eigen::Vector3d;
 using Vec6d = Eigen::Matrix<double, 6, 1>;
+using Vec12d = Eigen::Matrix<double, 12, 1>;
 using Mat3d = Eigen::Matrix3d;
 using Mat6d = Eigen::Matrix<double, 6, 6>;
 
@@ -24,6 +25,24 @@ struct Transform {
 	Mat3d R = Mat3d::Identity();
 	Vec3d r = Vec3d::Zero();
 };
+
+enum class TransverseInterpolationMode {
+	SE3Geodesic,
+	SeparateRotationTranslation,
+};
+
+inline TransverseInterpolationMode transverseInterpolationMode(const std::string &value)
+{
+	std::string mode = value;
+	std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	if (mode == "separate" || mode == "split" || mode == "rotationtranslation"
+		|| mode == "separaterotationtranslation") {
+		return TransverseInterpolationMode::SeparateRotationTranslation;
+	}
+	return TransverseInterpolationMode::SE3Geodesic;
+}
 
 inline bool sameTransforms(const std::vector<Transform> &a, const std::vector<Transform> &b)
 {
@@ -96,7 +115,7 @@ inline std::vector<Mat3d> makeRodBaseRotations(const std::vector<Vec3d> &positio
 											const bool closed)
 {
 	std::vector<Mat3d> rotations(positions.size(), Mat3d::Identity());
-	if (isPlateGeometry(geometryMode) || positions.size() < 2)
+	if ((!closed && isPlateGeometry(geometryMode)) || positions.size() < 2)
 		return rotations;
 
 	const Vec3d axial = Vec3d::UnitX();
@@ -147,6 +166,42 @@ inline RodAxialDiscretization makeRodAxialDiscretization(const unsigned int nRod
 		for (unsigned int section = 0; section <= sectionCount; ++section)
 			result.nodes[rod][section] = result.lengths[rod] * static_cast<double>(section)
 				/ static_cast<double>(sectionCount);
+	return result;
+}
+
+template<class RodValues, class SectionValues>
+inline RodAxialDiscretization makeRodAxialDiscretization(
+	const unsigned int nRods,
+	const unsigned int nSections,
+	const double defaultLength,
+	const RodValues &requestedRodLengths,
+	const SectionValues &requestedSectionLengths)
+{
+	const unsigned int rodCount = std::max(1u, nRods);
+	const unsigned int sectionCount = std::max(1u, nSections);
+	if (requestedSectionLengths.size() != sectionCount)
+		return makeRodAxialDiscretization(
+			nRods, nSections, defaultLength, requestedRodLengths);
+
+	std::vector<double> sectionLengths(sectionCount, 0.0);
+	double totalLength = 0.0;
+	for (unsigned int section = 0; section < sectionCount; ++section) {
+		const double value = static_cast<double>(requestedSectionLengths[section]);
+		if (value <= 1.0e-12)
+			return makeRodAxialDiscretization(
+				nRods, nSections, defaultLength, requestedRodLengths);
+		sectionLengths[section] = value;
+		totalLength += value;
+	}
+
+	RodAxialDiscretization result;
+	result.lengths.assign(rodCount, totalLength);
+	result.nodes.assign(
+		rodCount, std::vector<double>(static_cast<std::size_t>(sectionCount) + 1, 0.0));
+	for (unsigned int rod = 0; rod < rodCount; ++rod)
+		for (unsigned int section = 0; section < sectionCount; ++section)
+			result.nodes[rod][section + 1] = result.nodes[rod][section]
+				+ sectionLengths[section];
 	return result;
 }
 
@@ -252,6 +307,108 @@ inline Vec3d so3Log(const Mat3d &R)
 	return vee3((th / (2.0 * std::sin(th))) * (R - R.transpose()));
 }
 
+// Select the logarithm branch closest to an already selected neighbouring
+// axial sample.  This keeps the transverse director field continuous when a
+// relative rod rotation crosses pi.  The caller must provide samples in axial
+// order; the exponential map is still singular at multiples of 2*pi.
+inline Vec3d so3LogNear(const Mat3d &R, const Vec3d &reference)
+{
+	// Recover the signed principal axis from the skew part whenever possible.
+	// The diagonal near-pi construction in so3Log() necessarily loses this
+	// sign, which would otherwise select opposite branches on the two sides
+	// of pi.  Exactly at pi, orient its arbitrary-sign axis toward the
+	// neighbouring axial sample.
+	double cosine = 0.5 * (R.trace() - 1.0);
+	cosine = std::max(-1.0, std::min(1.0, cosine));
+	const double principalAngle = std::acos(cosine);
+	const Vec3d skewAxis = vee3(R - R.transpose());
+	Vec3d principal;
+	constexpr double pi = 3.141592653589793238462643383279502884;
+	if (pi - principalAngle >= 1.0e-4) {
+		principal = so3Log(R);
+	} else if (skewAxis.norm() > 1.0e-10) {
+		principal = principalAngle * skewAxis.normalized();
+	} else {
+		principal = so3Log(R);
+		if (reference.allFinite() && principal.dot(reference) < 0.0)
+			principal = -principal;
+	}
+	const double theta = principal.norm();
+	if (theta < 1.0e-10 || !reference.allFinite())
+		return principal;
+	const Vec3d axis = principal / theta;
+	constexpr double twoPi = 6.283185307179586476925286766559005768;
+	const double winding = std::round((axis.dot(reference) - theta) / twoPi);
+	return (theta + twoPi * winding) * axis;
+}
+
+// Continue the selected logarithm from the preceding axial sample. Do not
+// extrapolate its winding: at a turn reversal a linear prediction can select
+// one extra 2*pi branch, then keep inventing turns on a constant-rotation tail.
+// Resolved rotation increments (less than pi between samples) retain genuine
+// multiple turns by choosing the representative nearest the last selected log.
+struct AxialRotationLogUnwrapper {
+    Vec3d last = Vec3d::Zero();
+    double lastX = 0.0;
+    bool initialized = false;
+
+    void reset(const Vec3d &baseLog, const double baseX = 0.0)
+    {
+        last = baseLog;
+        lastX = baseX;
+        initialized = true;
+    }
+
+    Vec3d select(const Mat3d &R, const double x)
+    {
+        if (!initialized)
+            reset(Vec3d::Zero());
+        const Vec3d selected = so3LogNear(R, last);
+        // Repeated transverse samples share the branch at this axial point.
+        last = selected;
+        lastX = x;
+        return selected;
+    }
+};
+
+inline Mat3d rightJacobianSO3(const Vec3d &phi)
+{
+	const Mat3d A = hat3(phi);
+	Mat3d J = Mat3d::Identity();
+	Mat3d term = Mat3d::Identity();
+	double sign = -1.0;
+	double fact = 1.0;
+	for (int n = 1; n <= 32; ++n) {
+		term = term * A;
+		fact *= static_cast<double>(n + 1);
+		J += sign * term / fact;
+		sign *= -1.0;
+	}
+	return J;
+}
+
+inline Vec3d rightJacobianDirectionalActionSO3(const Vec3d &phi,
+												const Vec3d &direction,
+												const Vec3d &vector)
+{
+	Vec3d powerVector = vector;
+	Vec3d dPowerVector = Vec3d::Zero();
+	Vec3d result = Vec3d::Zero();
+	double sign = -1.0;
+	double fact = 1.0;
+	for (int n = 1; n <= 32; ++n) {
+		const Vec3d nextPowerVector = phi.cross(powerVector);
+		const Vec3d nextDPowerVector = direction.cross(powerVector)
+			+ phi.cross(dPowerVector);
+		fact *= static_cast<double>(n + 1);
+		result.noalias() += (sign / fact) * nextDPowerVector;
+		powerVector = nextPowerVector;
+		dPowerVector = nextDPowerVector;
+		sign *= -1.0;
+	}
+	return result;
+}
+
 inline Transform multiply(const Transform &a, const Transform &b)
 {
 	Transform out;
@@ -280,10 +437,29 @@ inline Vec6d se3Log(const Transform &g)
 	if (theta < 1.0e-10) {
 		VInv = Mat3d::Identity() - 0.5 * W + (1.0 / 12.0) * W * W;
 	} else {
-		const double sine = std::sin(theta);
-		const double cosine = std::cos(theta);
+		// (1 + cos(theta)) / sin(theta) = cot(theta / 2).  The
+		// half-angle form avoids catastrophic cancellation at theta = pi,
+		// which is precisely where an unwrapped logarithm changes branch.
 		const double coefficient = 1.0 / (theta * theta)
-			- (1.0 + cosine) / (2.0 * theta * sine);
+			- 1.0 / (2.0 * theta * std::tan(0.5 * theta));
+		VInv = Mat3d::Identity() - 0.5 * W + coefficient * W * W;
+	}
+	Vec6d result;
+	result << omega, VInv * g.r;
+	return result;
+}
+
+inline Vec6d se3LogNear(const Transform &g, const Vec3d &angularReference)
+{
+	const Vec3d omega = so3LogNear(g.R, angularReference);
+	const Mat3d W = hat3(omega);
+	const double theta = omega.norm();
+	Mat3d VInv;
+	if (theta < 1.0e-10) {
+		VInv = Mat3d::Identity() - 0.5 * W + (1.0 / 12.0) * W * W;
+	} else {
+		const double coefficient = 1.0 / (theta * theta)
+			- 1.0 / (2.0 * theta * std::tan(0.5 * theta));
 		VInv = Mat3d::Identity() - 0.5 * W + coefficient * W * W;
 	}
 	Vec6d result;
@@ -312,6 +488,187 @@ inline Transform se3Exp(const Vec6d &xi, const double x)
 	out.R = R;
 	out.r = V * (x * v);
 	return out;
+}
+
+struct SeparateTransverseState {
+	double lambda = 0.0;
+	Mat3d Q = Mat3d::Identity();
+	Mat3d Qlambda = Mat3d::Identity();
+	Mat3d Jinv = Mat3d::Identity();
+	Mat3d Jlambda = Mat3d::Identity();
+	Vec3d phi = Vec3d::Zero();
+	Vec3d phiX = Vec3d::Zero();
+	Transform g;
+	Vec6d xi1 = Vec6d::Zero();
+	Vec6d xi2 = Vec6d::Zero();
+};
+
+inline SeparateTransverseState separateTransverseState(
+	const Transform &left,
+	const Transform &right,
+	const Vec6d &leftXi,
+	const Vec6d &rightXi,
+	const double lambda,
+	const Vec3d &unwrappedPhi)
+{
+	SeparateTransverseState state;
+	state.lambda = lambda;
+	state.Q = left.R.transpose() * right.R;
+	state.phi = unwrappedPhi;
+	state.Qlambda = so3Exp(lambda * state.phi);
+	state.Jinv = rightJacobianSO3(state.phi).inverse();
+	state.Jlambda = rightJacobianSO3(lambda * state.phi);
+	state.phiX = state.Jinv
+		* (rightXi.head<3>() - state.Q.transpose() * leftXi.head<3>());
+	state.g.R = left.R * state.Qlambda;
+	state.g.r = (1.0 - lambda) * left.r + lambda * right.r;
+	state.xi1.head<3>() = state.Qlambda.transpose() * leftXi.head<3>()
+		+ state.Jlambda * (lambda * state.phiX);
+	const Vec3d worldX = (1.0 - lambda) * (left.R * leftXi.tail<3>())
+		+ lambda * (right.R * rightXi.tail<3>());
+	state.xi1.tail<3>() = state.g.R.transpose() * worldX;
+	state.xi2.head<3>() = state.phi;
+	state.xi2.tail<3>() = state.g.R.transpose() * (right.r - left.r);
+	return state;
+}
+
+// Analytic directional derivative of the separate SO(3)+R3 shell strain.
+// Pose perturbations and endpoint axial strains use body [omega,v] ordering.
+inline Vec12d separateTransverseStateDirectional(
+	const SeparateTransverseState &state,
+	const Transform &left,
+	const Transform &right,
+	const Vec6d &leftXi,
+	const Vec6d &rightXi,
+	const Vec6d &dLeftPose,
+	const Vec6d &dRightPose,
+	const Vec6d &dLeftXi,
+	const Vec6d &dRightXi)
+{
+	const double lambda = state.lambda;
+	const Vec3d dRelativeRotation = dRightPose.head<3>()
+		- state.Q.transpose() * dLeftPose.head<3>();
+	const Vec3d dPhi = state.Jinv * dRelativeRotation;
+	const Vec3d dLambdaRotation = state.Jlambda * (lambda * dPhi);
+	const Vec3d dShellRotation = state.Qlambda.transpose() * dLeftPose.head<3>()
+		+ dLambdaRotation;
+
+	const Vec3d qTw0 = state.Q.transpose() * leftXi.head<3>();
+	const Vec3d dRelativeXi = dRightXi.head<3>()
+		- (hat3(qTw0) * dRelativeRotation + state.Q.transpose() * dLeftXi.head<3>());
+	const Vec3d dPhiX = state.Jinv * (
+		dRelativeXi
+		- rightJacobianDirectionalActionSO3(state.phi, dPhi, state.phiX));
+
+	Vec12d result = Vec12d::Zero();
+	const Vec3d qLambdaTw0 = state.Qlambda.transpose() * leftXi.head<3>();
+	result.head<3>() = hat3(qLambdaTw0) * dLambdaRotation
+		+ state.Qlambda.transpose() * dLeftXi.head<3>()
+		+ rightJacobianDirectionalActionSO3(
+			lambda * state.phi, lambda * dPhi, lambda * state.phiX)
+		+ state.Jlambda * (lambda * dPhiX);
+
+	const Vec3d worldX = (1.0 - lambda) * (left.R * leftXi.tail<3>())
+		+ lambda * (right.R * rightXi.tail<3>());
+	const Vec3d dWorldX = (1.0 - lambda) * left.R
+		* (-hat3(leftXi.tail<3>()) * dLeftPose.head<3>() + dLeftXi.tail<3>())
+		+ lambda * right.R
+		* (-hat3(rightXi.tail<3>()) * dRightPose.head<3>() + dRightXi.tail<3>());
+	result.segment<3>(3) = hat3(state.g.R.transpose() * worldX) * dShellRotation
+		+ state.g.R.transpose() * dWorldX;
+	result.segment<3>(6) = dPhi;
+	const Vec3d chord = right.r - left.r;
+	const Vec3d dChord = right.R * dRightPose.tail<3>()
+		- left.R * dLeftPose.tail<3>();
+	result.tail<3>() = hat3(state.g.R.transpose() * chord) * dShellRotation
+		+ state.g.R.transpose() * dChord;
+	return result;
+}
+
+struct SeparateTransverseOperators {
+	double lambda = 0.0;
+	Mat3d Q = Mat3d::Identity();
+	Mat3d Qlambda = Mat3d::Identity();
+	Mat3d Jinv = Mat3d::Identity();
+	Mat3d Jlambda = Mat3d::Identity();
+	Vec3d phi = Vec3d::Zero();
+	Mat6d left = Mat6d::Zero();
+	Mat6d right = Mat6d::Zero();
+};
+
+inline SeparateTransverseOperators separateTransverseOperators(
+	const Transform &left,
+	const Transform &right,
+	const double lambda,
+	const Vec3d &unwrappedPhi)
+{
+	SeparateTransverseOperators result;
+	result.lambda = lambda;
+	result.Q = left.R.transpose() * right.R;
+	result.phi = unwrappedPhi;
+	result.Qlambda = so3Exp(lambda * result.phi);
+	result.Jinv = rightJacobianSO3(result.phi).inverse();
+	result.Jlambda = rightJacobianSO3(lambda * result.phi);
+	const Mat3d T = lambda * result.Jlambda * result.Jinv;
+	result.left.block<3, 3>(0, 0) = result.Qlambda.transpose() - T * result.Q.transpose();
+	result.right.block<3, 3>(0, 0) = T;
+	result.left.block<3, 3>(3, 3) = (1.0 - lambda) * result.Qlambda.transpose();
+	result.right.block<3, 3>(3, 3) = lambda * result.Qlambda.transpose() * result.Q;
+	return result;
+}
+
+inline Vec6d separateTransverseOperatorDotVelocity(
+	const SeparateTransverseOperators &ops,
+	const Vec6d &etaLeft,
+	const Vec6d &etaRight)
+{
+	const Vec3d qTw0 = ops.Q.transpose() * etaLeft.head<3>();
+	const Vec3d delta = etaRight.head<3>() - qTw0;
+	const Vec3d phiDot = ops.Jinv * delta;
+	const Vec3d lambdaRotation = ops.Jlambda * (ops.lambda * phiDot);
+	const Vec3d deltaDot = delta.cross(qTw0);
+	const Vec3d phiDDot = ops.Jinv * (
+		deltaDot - rightJacobianDirectionalActionSO3(ops.phi, phiDot, phiDot));
+	const Vec3d qLambdaTw0 = ops.Qlambda.transpose() * etaLeft.head<3>();
+	const Vec3d omega = ops.left.block<3, 3>(0, 0) * etaLeft.head<3>()
+		+ ops.right.block<3, 3>(0, 0) * etaRight.head<3>();
+	const Vec3d omegaDot = qLambdaTw0.cross(lambdaRotation)
+		+ rightJacobianDirectionalActionSO3(
+			ops.lambda * ops.phi, ops.lambda * phiDot, ops.lambda * phiDot)
+		+ ops.Jlambda * (ops.lambda * phiDDot);
+	const Vec3d velocity = ops.left.block<3, 3>(3, 3) * etaLeft.tail<3>()
+		+ ops.right.block<3, 3>(3, 3) * etaRight.tail<3>();
+	const Vec3d worldAccelerationInShell =
+		(1.0 - ops.lambda) * ops.Qlambda.transpose()
+			* etaLeft.head<3>().cross(etaLeft.tail<3>())
+		+ ops.lambda * ops.Qlambda.transpose() * ops.Q
+			* etaRight.head<3>().cross(etaRight.tail<3>());
+	Vec6d result;
+	result.head<3>() = omegaDot;
+	result.tail<3>() = -omega.cross(velocity) + worldAccelerationInShell;
+	return result;
+}
+
+inline Transform interpolateTransverseTransform(const Transform &a,
+												const Transform &b,
+												const double alpha,
+												const TransverseInterpolationMode mode)
+{
+	if (alpha <= 0.0)
+		return a;
+	if (alpha >= 1.0)
+		return b;
+
+	if (mode == TransverseInterpolationMode::SeparateRotationTranslation) {
+		Transform out;
+		const Vec3d rotationLog = so3Log(a.R.transpose() * b.R);
+		out.R = a.R * so3Exp(alpha * rotationLog);
+		out.r = (1.0 - alpha) * a.r + alpha * b.r;
+		return out;
+	}
+
+	const Transform relative = multiply(inverseTransform(a), b);
+	return multiply(a, se3Exp(se3Log(relative), alpha));
 }
 
 inline Mat6d adjointSE3(const Transform &g)

@@ -17,6 +17,7 @@
 #include <array>
 #include <cctype>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Cosserat::shell {
@@ -28,6 +29,38 @@ using SectionStrains = std::vector<std::vector<Vec6d>>;
 using StartPoses = std::vector<std::vector<Transform>>;
 using AdCache = std::vector<std::vector<Mat6d>>;
 using FirstTrace = std::pair<std::vector<MatX6d>, std::vector<MatX6d>>;
+using ShellStripPair = std::pair<unsigned int, unsigned int>;
+
+template<class IndexContainer>
+inline std::vector<ShellStripPair> makeShellStripPairs(const unsigned int nRods,
+													const bool closed,
+													const IndexContainer &explicitPairs)
+{
+	std::vector<ShellStripPair> pairs;
+	if (!explicitPairs.empty()) {
+		if (explicitPairs.size() % 2 != 0)
+			return pairs;
+		pairs.reserve(explicitPairs.size() / 2);
+		for (std::size_t i = 0; i < explicitPairs.size(); i += 2) {
+			const unsigned int left = static_cast<unsigned int>(explicitPairs[i]);
+			const unsigned int right = static_cast<unsigned int>(explicitPairs[i + 1]);
+			if (left >= nRods || right >= nRods || left == right) {
+				pairs.clear();
+				return pairs;
+			}
+			pairs.emplace_back(left, right);
+		}
+		return pairs;
+	}
+
+	if (nRods < 2)
+		return pairs;
+	const unsigned int count = closed ? nRods : nRods - 1;
+	pairs.reserve(count);
+	for (unsigned int left = 0; left < count; ++left)
+		pairs.emplace_back(left, (left + 1) % nRods);
+	return pairs;
+}
 
 template<class VecCoord>
 inline bool sameVec6Coordinates(const VecCoord &a, const VecCoord &b)
@@ -59,7 +92,8 @@ struct ShellReferenceMetric {
 // parametricStrain stores the body derivatives with respect to (u, lambda).
 inline ShellReferenceMetric shellReferenceMetric(const Transform &g,
 											  const Vec6d &xiU,
-											  const Vec6d &xiLambda)
+											  const Vec6d &xiLambda,
+											  const bool alignBodyToMaterialDirectors = false)
 {
 	ShellReferenceMetric metric;
 	const Vec3d aU = g.R * xiU.template tail<3>();
@@ -80,15 +114,26 @@ inline ShellReferenceMetric shellReferenceMetric(const Transform &g,
 		return metric;
 
 	const Eigen::Matrix2d inverseCoordinates = coordinates.inverse();
+	Mat6d twistToMaterial = Mat6d::Identity();
+	if (alignBodyToMaterialDirectors) {
+		Mat3d materialBasis;
+		materialBasis.col(0) = e1;
+		materialBasis.col(1) = e2;
+		materialBasis.col(2) = normal;
+		const Mat3d bodyToMaterial = materialBasis.transpose() * g.R;
+		twistToMaterial.setZero();
+		twistToMaterial.template block<3, 3>(0, 0) = bodyToMaterial;
+		twistToMaterial.template block<3, 3>(3, 3) = bodyToMaterial;
+	}
 	metric.parameterToMaterial.setZero();
 	metric.parameterToMaterial.template block<6, 6>(0, 0)
-		= inverseCoordinates(0, 0) * Mat6d::Identity();
+		= inverseCoordinates(0, 0) * twistToMaterial;
 	metric.parameterToMaterial.template block<6, 6>(0, 6)
-		= inverseCoordinates(1, 0) * Mat6d::Identity();
+		= inverseCoordinates(1, 0) * twistToMaterial;
 	metric.parameterToMaterial.template block<6, 6>(6, 0)
-		= inverseCoordinates(0, 1) * Mat6d::Identity();
+		= inverseCoordinates(0, 1) * twistToMaterial;
 	metric.parameterToMaterial.template block<6, 6>(6, 6)
-		= inverseCoordinates(1, 1) * Mat6d::Identity();
+		= inverseCoordinates(1, 1) * twistToMaterial;
 	metric.valid = true;
 	return metric;
 }
@@ -285,6 +330,19 @@ inline Mat6d rightJacobianDirectionalMapSE3(const Vec6d &xi,
 	return result;
 }
 
+inline Mat6d rightJacobianDirectionalSE3(const Vec6d &xi,
+										 const Vec6d &direction)
+{
+	Mat6d result = Mat6d::Zero();
+	for (int column = 0; column < 6; ++column) {
+		Vec6d basis = Vec6d::Zero();
+		basis[column] = 1.0;
+		result.col(column) = rightJacobianDirectionalActionSE3(
+			xi, direction, basis);
+	}
+	return result;
+}
+
 inline Vec6d adjointExpDirectionalActionSE3(const Vec6d &xi,
 												const double scale,
 												const Vec6d &direction,
@@ -339,6 +397,39 @@ inline Mat6d adjointExpDirectionalSE3(const Vec6d &xi,
 		result.col(column) = adjointExpDirectionalActionSE3(xi, scale, direction, basis);
 	}
 	return result;
+}
+
+// A compact second-order directional container for 6x6 Lie-group operators.
+// It represents F, D_a F, D_b F and D_{ab} F for the mass configuration
+// derivative. The structured SE(3) series implementation lives in ShellSE3Jet.h.
+struct MatrixJet2 {
+	Mat6d value = Mat6d::Zero();
+	Mat6d a = Mat6d::Zero();
+	Mat6d b = Mat6d::Zero();
+	Mat6d ab = Mat6d::Zero();
+};
+
+inline MatrixJet2 matrixJetProduct(const MatrixJet2 &left, const MatrixJet2 &right)
+{
+	MatrixJet2 out;
+	out.value.noalias() = left.value * right.value;
+	out.a.noalias() = left.a * right.value + left.value * right.a;
+	out.b.noalias() = left.b * right.value + left.value * right.b;
+	out.ab.noalias() = left.ab * right.value + left.a * right.b
+		+ left.b * right.a + left.value * right.ab;
+	return out;
+}
+
+inline MatrixJet2 matrixJetInverse(const MatrixJet2 &input)
+{
+	MatrixJet2 out;
+	out.value = input.value.inverse();
+	out.a.noalias() = -out.value * input.a * out.value;
+	out.b.noalias() = -out.value * input.b * out.value;
+	out.ab.noalias() = out.value * input.b * out.value * input.a * out.value
+		+ out.value * input.a * out.value * input.b * out.value
+		- out.value * input.ab * out.value;
+	return out;
 }
 
 inline Mat6d adjointSE3FromPose(const Mat3d &R, const Vec3d &r)
@@ -492,31 +583,6 @@ inline FirstTrace buildTaylor1LocalTrace(const SectionStrains &q,
 	return {std::move(starts), std::move(ends)};
 }
 
-template<class SectionLength>
-inline std::vector<MatX6d> buildTaylor1RodTrace(const SectionStrains &q,
-												 const unsigned int rod,
-												 const Eigen::Index rodDofCount,
-												 const AdCache &adCache,
-												 SectionLength sectionLength)
-{
-	SOFA_UNUSED(q);
-	MatX6d zetaStart = MatX6d::Zero(rodDofCount, 6);
-	std::vector<MatX6d> starts;
-	const unsigned int nSections = static_cast<unsigned int>(adCache[rod].size());
-	starts.reserve(nSections);
-	for (unsigned int section = 0; section < nSections; ++section) {
-		starts.push_back(zetaStart);
-		const double length = sectionLength(rod, section);
-		const Mat6d &A = adCache[rod][section];
-		const Mat6d M = Mat6d::Identity() - length * A;
-		const Mat6d N = length * Mat6d::Identity() - 0.5 * length * length * A;
-		MatX6d zetaEnd = zetaStart * M.transpose();
-		addSectionDxiNT(zetaEnd, section, N, rodDofCount);
-		zetaStart = std::move(zetaEnd);
-	}
-	return starts;
-}
-
 inline MatX6d evaluateTaylor1Local(const MatX6d &zetaStart,
 										const Mat6d &A,
 										const double s,
@@ -526,19 +592,6 @@ inline MatX6d evaluateTaylor1Local(const MatX6d &zetaStart,
 	const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
 	MatX6d zeta = zetaStart * M.transpose();
 	addLocalDxiNT(zeta, sectionIndices, N);
-	return zeta;
-}
-
-inline MatX6d evaluateTaylor1Rod(const MatX6d &zetaStart,
-									  const Mat6d &A,
-									  const double s,
-									  const unsigned int section,
-									  const Eigen::Index rodDofCount)
-{
-	const Mat6d M = Mat6d::Identity() - s * A;
-	const Mat6d N = s * Mat6d::Identity() - 0.5 * s * s * A;
-	MatX6d zeta = zetaStart * M.transpose();
-	addSectionDxiNT(zeta, section, N, rodDofCount);
 	return zeta;
 }
 
@@ -792,19 +845,6 @@ void writeVectorData(sofa::Data<sofa::type::vector<Real>> &data,
 	out.resize(static_cast<std::size_t>(values.size()));
 	for (Eigen::Index i = 0; i < values.size(); ++i)
 		out[static_cast<std::size_t>(i)] = static_cast<Real>(scale * values[i]);
-	data.endEdit();
-}
-
-template<typename Real>
-void writeMatrixData(sofa::Data<sofa::type::vector<Real>> &data,
-					 const MatXd &values,
-					 const double scale = 1.0)
-{
-	auto &out = *data.beginEdit();
-	out.resize(static_cast<std::size_t>(values.rows() * values.cols()));
-	for (Eigen::Index r = 0; r < values.rows(); ++r)
-		for (Eigen::Index c = 0; c < values.cols(); ++c)
-			out[static_cast<std::size_t>(r * values.cols() + c)] = static_cast<Real>(scale * values(r, c));
 	data.endEdit();
 }
 

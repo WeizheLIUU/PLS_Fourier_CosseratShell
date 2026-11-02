@@ -33,38 +33,19 @@ using sofa::helper::system::PluginManager;
 #include <string>
 
 namespace Cosserat {
+    extern void registerCompatibleShellMatrixProjection(sofa::core::ObjectFactory*);
+	extern void registerCosseratMatrixLinearSystem(sofa::core::ObjectFactory*);
 
 
-#ifdef COSSERAT_USES_SOFTROBOTS
-	extern void registerQPSlidingConstraint(sofa::core::ObjectFactory *factory);
-	extern void registerCosseratActuatorConstraint(sofa::core::ObjectFactory *factory);
-#endif
+    extern void registerCableConstraintIntegration(sofa::core::ObjectFactory *factory);
+    extern void registerShellCentroidBodyMapping(sofa::core::ObjectFactory*);
+    extern void registerCompatibleShellMapping(sofa::core::ObjectFactory *factory);
+    extern void registerCompatibleShellFluidForceField(sofa::core::ObjectFactory *factory);
+    extern void registerCompatibleShellMassProperties(sofa::core::ObjectFactory *factory);
+    extern void registerCompatibleShell(sofa::core::ObjectFactory *factory);
+	extern void registerSurfaceForceArrowVisualModel(sofa::core::ObjectFactory *factory);
+	extern void registerCosseratBlockCholeskySolver(sofa::core::ObjectFactory *factory);
 
-	extern void registerCosseratNeedleSlidingConstraint(sofa::core::ObjectFactory *factory);
-	extern void registerCosseratSlidingConstraint(sofa::core::ObjectFactory *factory);
-	extern void registerPointsManager(sofa::core::ObjectFactory *factory);
-	extern void registerProjectionEngine(sofa::core::ObjectFactory *factory);
-	extern void registerBeamHookeLawForceField(sofa::core::ObjectFactory *factory);
-	extern void registerBeamHookeLawForceFieldRigid(sofa::core::ObjectFactory *factory);
-	extern void registerHookeSeratPCSForceField(sofa::core::ObjectFactory *factory);
-	extern void registerCosseratInternalActuation(sofa::core::ObjectFactory *factory);
-	extern void registerDifferenceMultiMapping(sofa::core::ObjectFactory *factory);
-	extern void registerDiscreteCosseratMapping(sofa::core::ObjectFactory *factory);
-	extern void registerStrain2RigidCosseratMapping(sofa::core::ObjectFactory *factory);
-	extern void registerFrames2StrainCosseratMapping(sofa::core::ObjectFactory *factory);
-	extern void registerStrainAssemblyMapping(sofa::core::ObjectFactory *factory);
-	extern void registerRodCenterlineMapping(sofa::core::ObjectFactory *factory);
-	extern void registerShellGaussPointMapping(sofa::core::ObjectFactory *factory);
-	extern void registerShellFrameMapping(sofa::core::ObjectFactory *factory);
-	extern void registerShellHookeLawForceField(sofa::core::ObjectFactory *factory);
-	extern void registerShellFrameGravityForceField(sofa::core::ObjectFactory *factory);
-	extern void registerShellPointWrenchForceField(sofa::core::ObjectFactory *factory);
-	extern void registerCosseratMass(sofa::core::ObjectFactory *factory);
-	extern void registerCosseratMatrixLinearSystem(sofa::core::ObjectFactory *factory);
-
-	// extern void registerDiscretDynamicCosseratMapping(sofa::core::ObjectFactory *factory);
-	extern void registerLegendrePolynomialsMapping(sofa::core::ObjectFactory *factory);
-	extern void registerRigidDistanceMapping(sofa::core::ObjectFactory *factory);
 
 	extern "C" {
 	SOFA_COSSERAT_API void initExternalModule();
@@ -85,47 +66,24 @@ namespace Cosserat {
 			sofa::helper::system::PluginManager::getInstance().registerPlugin(MODULE_NAME);
 			first = false;
 		}
-		// Automatically load the STLIB plugin if available.
-		if (!PluginManager::getInstance().findPlugin("STLIB").empty()) {
-			PluginManager::getInstance().loadPlugin("STLIB");
-		}
 
-#ifdef SOFTROBOTS_PYTHON
-		PythonEnvironment::addPythonModulePathsForPluginsByName("Cosserat");
-#endif
+
 	}
 
 	void registerObjects(sofa::core::ObjectFactory *factory) {
+        registerCosseratMatrixLinearSystem(factory);
 
-#ifdef COSSERAT_USES_SOFTROBOTS
-		registerQPSlidingConstraint(factory);
-		registerCosseratActuatorConstraint(factory);
-#endif
-		registerCosseratNeedleSlidingConstraint(factory);
-		registerCosseratSlidingConstraint(factory);
-		registerPointsManager(factory);
-		registerProjectionEngine(factory);
-		registerBeamHookeLawForceField(factory);
-		registerBeamHookeLawForceFieldRigid(factory);
 
-		registerHookeSeratPCSForceField(factory);
-		registerCosseratInternalActuation(factory);
-		registerDifferenceMultiMapping(factory);
-		registerDiscreteCosseratMapping(factory);
-		registerStrain2RigidCosseratMapping(factory);
-		registerFrames2StrainCosseratMapping(factory);
-		registerStrainAssemblyMapping(factory);
-		registerRodCenterlineMapping(factory);
-		registerShellGaussPointMapping(factory);
-		registerShellFrameMapping(factory);
-		registerShellHookeLawForceField(factory);
-		registerShellFrameGravityForceField(factory);
-		registerShellPointWrenchForceField(factory);
-		registerCosseratMass(factory);
-		registerCosseratMatrixLinearSystem(factory);
-		// registerDiscretDynamicCosseratMapping(factory);
-		registerLegendrePolynomialsMapping(factory);
-		registerRigidDistanceMapping(factory);
+
+        registerCompatibleShell(factory);
+        registerCompatibleShellMapping(factory);
+        registerShellCentroidBodyMapping(factory);
+        registerCableConstraintIntegration(factory);
+        registerCompatibleShellFluidForceField(factory);
+        registerCompatibleShellMassProperties(factory);
+        registerCompatibleShellMatrixProjection(factory);
+		registerSurfaceForceArrowVisualModel(factory);
+		registerCosseratBlockCholeskySolver(factory);
 	}
 
 	const char *getModuleLicense() { return "LGPL"; }
@@ -134,7 +92,7 @@ namespace Cosserat {
 
 	const char *getModuleVersion() { return Cosserat::MODULE_VERSION; }
 
-	const char *getModuleDescription() { return "This plugin is used to implement slender object"; }
+	const char *getModuleDescription() { return "Cosserat shells with compatible strain parametrization, native dynamics and cable interaction"; }
 
 	const char *getModuleComponentList() {
 		// string containing the names of the classes provided by the plugin

@@ -1,63 +1,59 @@
 /******************************************************************************
- *       SOFA, Simulation Open-Framework Architecture                         *
- *                                                                            *
- * This library is free software; you can redistribute it and/or modify it    *
- * under the terms of the GNU Lesser General Public License as published by   *
- * the Free Software Foundation; either version 2.1 of the License, or        *
- * (at your option) any later version.                                        *
- ******************************************************************************/
+*                 SOFA, Simulation Open-Framework Architecture                *
+*                    (c) 2006 INRIA, USTL, UJF, CNRS, MGH                     *
+*                                                                             *
+* This program is free software; you can redistribute it and/or modify it     *
+* under the terms of the GNU Lesser General Public License as published by    *
+* the Free Software Foundation; either version 2.1 of the License, or (at     *
+* your option) any later version.                                             *
+*                                                                             *
+* This program is distributed in the hope that it will be useful, but WITHOUT *
+* ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or       *
+* FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License *
+* for more details.                                                           *
+*                                                                             *
+* You should have received a copy of the GNU Lesser General Public License    *
+* along with this program. If not, see <http://www.gnu.org/licenses/>.        *
+*******************************************************************************
+* Authors: The SOFA Team and external contributors (see Authors.txt)          *
+*                                                                             *
+* Contact information: contact@sofa-framework.org                             *
+******************************************************************************/
 #pragma once
 
 #include <Cosserat/config.h>
-
 #include <sofa/component/linearsystem/MatrixLinearSystem.h>
-#include <sofa/component/linearsystem/MatrixProjectionMethod.h>
-#include <sofa/linearalgebra/CompressedRowSparseMatrix.h>
-#include <sofa/linearalgebra/FullVector.h>
 
-namespace Cosserat::linearsystem {
+namespace sofa::component::linearsystem {
 
-using ScalarMatrix = sofa::linearalgebra::CompressedRowSparseMatrix<SReal>;
-using ScalarVector = sofa::linearalgebra::FullVector<SReal>;
-using ProjectionBase = sofa::component::linearsystem::MatrixProjectionMethod<ScalarMatrix>;
-using LinearSystemBase = sofa::component::linearsystem::MatrixLinearSystem<ScalarMatrix, ScalarVector>;
-
-/**
- * Deterministic J^T K J projection that reuses identical K J products within
- * one assembly call. Matrix blocks are accumulated in the same order as in
- * SOFA's standard MatrixProjectionMethod.
- */
-class SOFA_COSSERAT_API CosseratMatrixProjectionMethod final : public ProjectionBase {
+// Extend native SOFA assembly only where shell mass exposes independent state
+// pairs. SOFA owns accumulator storage, projection, constraints and dispatch.
+template<class TMatrix, class TVector>
+class CosseratMatrixLinearSystem : public MatrixLinearSystem<TMatrix, TVector>
+{
 public:
-	SOFA_CLASS(CosseratMatrixProjectionMethod,
-			   SOFA_TEMPLATE(sofa::component::linearsystem::MatrixProjectionMethod, ScalarMatrix));
-
-	using PairMechanicalStates = typename ProjectionBase::PairMechanicalStates;
-
-	CosseratMatrixProjectionMethod();
-	explicit CosseratMatrixProjectionMethod(const PairMechanicalStates &states);
+    SOFA_CLASS(SOFA_TEMPLATE2(CosseratMatrixLinearSystem, TMatrix, TVector),
+               SOFA_TEMPLATE2(MatrixLinearSystem, TMatrix, TVector));
+    using Base = MatrixLinearSystem<TMatrix, TVector>;
+    using Real = typename Base::Real;
+    using PairMechanicalStates = typename Base::PairMechanicalStates;
 
 protected:
-	void computeMatrixProduct(const sofa::simulation::MappingGraph &mappingGraph,
-						  ScalarMatrix *matrixToProject,
-						  sofa::linearalgebra::BaseMatrix *globalMatrix) override;
+    CosseratMatrixLinearSystem() = default;
+    using IndependentContributors = typename Base::IndependentContributors;
+
+    void assembleSystem(const core::MechanicalParams* mparams) override;
+    typename BaseMatrixProjectionMethod<LocalMappedMatrixType<Real>>::SPtr
+        createMatrixMapping(const PairMechanicalStates& pair) override;
+    void associateLocalMatrixToComponents(const core::MechanicalParams* mparams) override;
+    void makeLocalMatrixGroups(const core::MechanicalParams* mparams);
+    void buildGroupsOfComponentAssociatedToMechanicalStates(
+        std::map<PairMechanicalStates, GroupOfComponentsAssociatedToAPairOfMechanicalStates>& groups);
+    template<Contribution c>
+    void contribute(const core::MechanicalParams* mparams, IndependentContributors& contributors);
+    template<Contribution c>
+    void associateLocalMatrixTo(core::matrixaccumulator::get_component_type<c>* component,
+                                const core::MechanicalParams* mparams);
 };
 
-/**
- * Standard SOFA assembled linear system using the deterministic cached
- * projection above. The assembled matrix is passed unchanged to EigenSparseLU.
- */
-class SOFA_COSSERAT_API CosseratMatrixLinearSystem final : public LinearSystemBase {
-public:
-	SOFA_CLASS(CosseratMatrixLinearSystem,
-			   SOFA_TEMPLATE2(sofa::component::linearsystem::MatrixLinearSystem,
-						  ScalarMatrix, ScalarVector));
-
-	CosseratMatrixLinearSystem() = default;
-
-protected:
-	typename sofa::component::linearsystem::BaseMatrixProjectionMethod<ScalarMatrix>::SPtr
-	createMatrixMapping(const PairMechanicalStates &pair) override;
-};
-
-} // namespace Cosserat::linearsystem
+} // namespace sofa::component::linearsystem

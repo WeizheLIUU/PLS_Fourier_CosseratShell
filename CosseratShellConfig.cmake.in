@@ -1,0 +1,12 @@
+@PACKAGE_GUARD@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(Sofa.Config 26.06.00 EXACT)
+find_dependency(SoftRobots)
+foreach(dependency IN ITEMS Sofa.Component.Constraint.Lagrangian.Model Sofa.Component.StateContainer Sofa.Component.SolidMechanics.Spring Sofa.Component.Mapping.NonLinear Sofa.Component.LinearSolver.Iterative Sofa.Component.LinearSystem Sofa.Component.ODESolver.Backward Sofa.GL Sofa.Component.Topology.Container.Dynamic)
+    find_dependency(${dependency})
+endforeach()
+if(NOT TARGET CosseratShell)
+    include("${CMAKE_CURRENT_LIST_DIR}/CosseratShellTargets.cmake")
+endif()
+check_required_components(CosseratShell)
