@@ -433,7 +433,9 @@
         "prototype_and_simulation_together": true,
         "lossless_stream_copy": true,
         "video_sha256": "3858d67969de3ae26787ccb7ed6841dd217c8422f84fcb43213478e5120da6d7",
-        "full_decode_passed": true
+        "full_decode_passed": true,
+        "gif_duration_s": 6.8,
+        "gif_full_video": true
       }
     ],
     "original_compilation_preserved": "videos/EXP_Simu_PLS_Fourier_cosserat_shell_video.mp4"
