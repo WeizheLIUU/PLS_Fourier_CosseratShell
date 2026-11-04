@@ -7,14 +7,21 @@ linear solver, with tendon-driven fish-tail examples.
 
 ## Build
 
-Use **SOFA 26.06**, matching **SofaPython3**, **SoftRobots** and **Sofa.Qt**.
+Use the following versions and plugins:
+
+- **SOFA 26.06.00**.
+- **SofaPython3**, branch `v26.06`, for Python scenes.
+- **SoftRobots**, branch `v26.06`, for cable actuation.
+- **Sofa.Qt**, built against SOFA 26.06, for the native Qt GUI.
+- **Cosserat**, branch `painless/frames2strain-decouple`, when using the rod plugin alongside CosseratShell (optional).
+
 Place this repository at `ext/CosseratShell` inside your SOFA workspace.
 The commands below are relative to that workspace root and use `build_26.06`
 as the build-directory name. 
 The build requires C++20 and CMake 3.22 or newer. Configure in CMake-GUI:
 
 1. Select the SOFA source and a separate build directory.
-2. Add the absolute path to this plugin to `SOFA_EXTERNAL_DIRECTORIES`.
+2. Add the absolute path to this plugin to `SOFA_EXTERNAL_DIRECTORIES`; add the Cosserat plugin path too if used.
 3. Enable SofaPython3, SoftRobots and the native Qt GUI; Configure and Generate.
 4. Build with Ninja. From the workspace root:
 
